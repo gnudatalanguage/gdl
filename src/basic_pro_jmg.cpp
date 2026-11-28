@@ -74,8 +74,18 @@ namespace lib {
     return NULL;
   }
 
+  struct DlmCallCleanup {
+    ~DlmCallCleanup() {
+      PassedVariables.clear();
+      PassedVariablesNames.clear();
+      MimickedHeap.clear();
+      GDL_FreeResources();
+    }
+  };
+
 #define MEDIATIZER_TYPE EXPORT_SYSRTN_FUN
   BaseGDL* CallDllFunc(EnvT* e) {
+    DlmCallCleanup cleanup;
 
     TRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
     SizeT pos = (SizeT) (static_cast<DLibFun*> (e->GetPro())->GetFunAddress());
@@ -86,24 +96,20 @@ namespace lib {
     EXPORT_VPTR ret;
     int jumpret = setjmp(callerEnv); //point to return instead of a Throw when something bad happened inside called export functions.
     if (jumpret != 0) goto early_return;
-    ret = calldllentry(argc, argv, argk);
+    ret = calldllentry(argc, argv.data(), argk);
     if (ret->type == GDL_TYP_UNDEF) e->Throw("Variable is undefined: <UNDEFINED>.");
     function_return_variable = VPTR_ToGDL(ret, PROTECT_SHARED_DATA); //protect data against destruction at function exit
 
 #include "snippets/mediatizer_bottom.incc"
 
 early_return:
-      if (kws) free(kws);
-      PassedVariables.clear(); //remove vector
-      PassedVariablesNames.clear(); //remove map entries
-      MimickedHeap.clear();
-      GDL_FreeResources();
       if (jumpret == JUMP_RETURN) e->Throw("returning to MAIN.");
       if (jumpret == JUMP_THROW) e->Throw("unexpected problem in " + MyFunName((size_t) calldllentry));
     return function_return_variable;
   }
     
   BaseGDL* CallDllUDFunc(EnvUDT* e, void* target) {
+    DlmCallCleanup cleanup;
     TRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
     DStructGDL* self = GetOBJ(e->GetParDefined(0), e);
     EXPORT_SYSRTN_FUN calldllfunc = (EXPORT_SYSRTN_FUN) (target);
@@ -122,7 +128,6 @@ early_return:
     }
     char *argk = NULL;
     GDL_PASS_KEYWORDS_LIST passed;
-    GDL_KEYWORDS_LIST* kws = NULL;
     DStringGDL* refextra;
     //we cannot directly use the _EXTRA mechanism as some passed values should be writeable or are not defined at the time of calling this function
     // keywords are passed as _REF_EXTRA struct, we just populate argk with our GDL_KEYWORDS_LIST struct
@@ -130,12 +135,12 @@ early_return:
       refextra = (DStringGDL*) (e->GetKW(0));
     }
     // create argv adding space for all keywords
-    EXPORT_VPTR argv[nparams + nkw];
+    std::vector<EXPORT_VPTR> argv(nparams + nkw);
+    std::vector<GDL_KEYWORDS_LIST> kws(nkw);
     int argc = 0;
     for (; argc < nparams; ++argc) argv[argc] = PassedVariables[argc].v;
     if (nkw > 0) { // some KW present and defined
       // Note: this implies that the _REF_EXTRA list of Keywords is sorted alphabetically!
-      kws = (GDL_KEYWORDS_LIST*) calloc(nkw, sizeof (GDL_KEYWORDS_LIST));
       for (auto i = 0; i < nkw; ++i) {
         kws[i].name = (*refextra)[i].c_str();
         BaseGDL** gvarp = e->GetRefExtraListPtr((*refextra)[i]); //check as Ptr as the variable may not exist
@@ -162,7 +167,7 @@ early_return:
       }
     }
     passed.npassed = nkw;
-    passed.passed = kws;
+    passed.passed = kws.data();
     argk = (char*) (&passed);
 
     BaseGDL* function_return_variable;
@@ -170,7 +175,7 @@ early_return:
 
     int jumpret = setjmp(callerEnv); //point to return instead of a Throw when something bad happened inside called export functions.
     if (jumpret != 0) goto early_return;
-    ret = calldllfunc(argc, argv, argk);
+    ret = calldllfunc(argc, argv.data(), argk);
     if (ret->type == GDL_TYP_UNDEF) e->Throw("Variable is undefined: <UNDEFINED>.");
     function_return_variable = VPTR_ToGDL(ret, PROTECT_SHARED_DATA); //protect data, ignore if ret is TEMP
     // due to IDL_FindNamedVariable() PassedVariable.size may be greater than nparams
@@ -195,10 +200,6 @@ early_return:
       }
     }
 early_return:
-    PassedVariables.clear(); //remove vector
-    PassedVariablesNames.clear(); //remove map entries
-    MimickedHeap.clear();
-    GDL_FreeResources();
     if (jumpret == JUMP_THROW) e->Throw("unexpected problem in function " + MyFunName((size_t) calldllfunc));
     if (jumpret == JUMP_RETURN) e->Throw("returning to MAIN.");
 
@@ -208,27 +209,24 @@ early_return:
 
 #define MEDIATIZER_TYPE EXPORT_SYSRTN_PRO
   void CallDllPro(EnvT* e) {
+    DlmCallCleanup cleanup;
     TRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
     SizeT pos = (SizeT) (static_cast<DLibPro*> (e->GetPro())->GetProAddress());
     MEDIATIZER_TYPE calldllentry = (MEDIATIZER_TYPE) CollectedDLMSymbols[pos].symbol;
 #include "snippets/mediatizer_head.incc"
     int jumpret = setjmp(callerEnv); //point to return instead of a Throw when something bad happened inside called export functions.
     if (jumpret != 0) goto early_return;
-    calldllentry(argc, argv, argk);
+    calldllentry(argc, argv.data(), argk);
 
 #include "snippets/mediatizer_bottom.incc"
 
 early_return:
-      if (kws) free(kws);
-      PassedVariables.clear(); //remove vector
-      PassedVariablesNames.clear(); //remove map entries
-      MimickedHeap.clear();
-      GDL_FreeResources();
       if (jumpret == JUMP_RETURN) e->Throw("returning to MAIN.");
       if (jumpret == JUMP_THROW) e->Throw("unexpected problem in " + MyProName((size_t) calldllentry));
     }
 
   void CallDllUDPro(EnvUDT* e, void* target) {
+    DlmCallCleanup cleanup;
     TRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
     DStructGDL* self = GetOBJ(e->GetParDefined(0), e);
     EXPORT_SYSRTN_PRO calldllpro = (EXPORT_SYSRTN_PRO) (target);
@@ -249,19 +247,18 @@ early_return:
     //we cannot directly use the _EXTRA mechanism as some passed values should be writeable or are not defined at the time of calling this function
     // keywords are passed as _REF_EXTRA struct, we just populate argk with our GDL_KEYWORDS_LIST struct
     GDL_PASS_KEYWORDS_LIST passed;
-    GDL_KEYWORDS_LIST* kws = NULL;
     DStringGDL* refextra;
     nkw = e->GetExtraCount();
     if (nkw > 0) {
       refextra = (DStringGDL*) (e->GetKW(0));
     }
     // create argv adding space for all keywords
-    EXPORT_VPTR argv[nparams + nkw];
+    std::vector<EXPORT_VPTR> argv(nparams + nkw);
+    std::vector<GDL_KEYWORDS_LIST> kws(nkw);
     int argc = 0;
     for (; argc < nparams; ++argc) argv[argc] = PassedVariables[argc].v;
     if (nkw > 0) { // some KW present and defined
       // Note: this implies that the _REF_EXTRA list of Keywords is sorted alphabetically!
-      kws = (GDL_KEYWORDS_LIST*) calloc(nkw, sizeof (GDL_KEYWORDS_LIST));
       for (auto i = 0; i < nkw; ++i) {
         kws[i].name = (*refextra)[i].c_str();
         BaseGDL** gvarp = e->GetRefExtraListPtr((*refextra)[i]); //check as Ptr as the variable may not exist
@@ -288,12 +285,12 @@ early_return:
       }
     }
     passed.npassed = nkw;
-    passed.passed = kws;
+    passed.passed = kws.data();
     argk = (char*) (&passed);
 
     int jumpret = setjmp(callerEnv); //point to return instead of a Throw when something bad happened inside called export functions.
     if (jumpret != 0) goto early_return;
-    calldllpro(argc, argv, argk);
+    calldllpro(argc, argv.data(), argk);
     // due to IDL_FindNamedVariable() PassedVariable.size may be greater than nparams
     for (auto i = nparams; i < PassedVariables.size(); ++i) {
       std::cerr << "extra variable " << i << ": " << IDL_VarName(PassedVariables[i].v) << std::endl;
@@ -316,10 +313,6 @@ early_return:
       }
     }
 early_return:
-    PassedVariables.clear(); //remove vector
-    PassedVariablesNames.clear(); //remove map entries
-    MimickedHeap.clear();
-    GDL_FreeResources();
     if (jumpret == JUMP_THROW) e->Throw("unexpected problem in procedure " + MyFunName((size_t) calldllpro));
     if (jumpret == JUMP_RETURN) e->Throw("returning to MAIN.");
   }
@@ -1209,15 +1202,11 @@ early_return:
     e->AssureStringScalarPar( (SizeT)1, entry);
 
     int argc      = nParam-2;
-    // must be void** for dl... stuff
-    void **argv   = (void**)malloc((nParam-2) * sizeof(void*) );
-    if (argv == NULL) {
-      e->Throw("Internal error allocating memory for argv");
-    }
-    GDLGuard<void*,void,void> argvGuard(argv, free);
-    
+    std::vector<void*> args(argc);
+    void** argv = args.data();
+
     // test if we pass sufficently wide values in case some INT values are shorter than this machine's C "int".
-    bool upgrade[nParam-2];
+    std::vector<bool> upgrade(argc);
     bool small_int= (sizeof(DInt) < sizeof(int));
     bool small_uint= (sizeof(DUInt) < sizeof(int)); //expendable, UInt and Int have same size!
     for(SizeT i =2; i < nParam; i++){
