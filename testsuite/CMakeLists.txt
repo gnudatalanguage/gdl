@@ -16,7 +16,9 @@ add_test(NAME test_build_libtest_ce COMMAND "${CMAKE_COMMAND}"
   --config "$<CONFIG>"
   --target test_ce
 )
-set_tests_properties(test_build_libtest_ce PROPERTIES FIXTURES_SETUP call_external_library)
+# Ninja does not lock its build tree, so test library builds share a lock.
+set_tests_properties(test_build_libtest_ce PROPERTIES FIXTURES_SETUP call_external_library
+  RESOURCE_LOCK gdl_build_tree)
 file(COPY ${CMAKE_SOURCE_DIR}/testsuite/example.grib DESTINATION ${CMAKE_BINARY_DIR}/testsuite/)
 
 set(GDL_BINARY "${GDL_BUILD_LAUNCHER}")
@@ -47,6 +49,26 @@ if(TEST test_finite.pro)
   set_tests_properties(test_finite.pro PROPERTIES TIMEOUT 300)
 endif()
 set_tests_properties(${TESTS} PROPERTIES ENVIRONMENT "LC_COLLATE=C;GDL_PATH=${BASE_SOURCE}/testsuite/${PATH_SEP}${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/CMprocedures/${PATH_SEP}${BASE_SOURCE}/src/pro/dicom/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
+
+if(UNIX AND USE_EIGEN)
+  add_library(test_eigen_maps MODULE EXCLUDE_FROM_ALL eigen_maps.cpp)
+  target_compile_definitions(test_eigen_maps PRIVATE "$<TARGET_PROPERTY:gdl,COMPILE_DEFINITIONS>")
+  target_include_directories(test_eigen_maps PRIVATE "$<TARGET_PROPERTY:gdl,INCLUDE_DIRECTORIES>")
+  target_compile_options(test_eigen_maps PRIVATE "$<TARGET_PROPERTY:gdl,COMPILE_OPTIONS>")
+  if(APPLE)
+    target_link_options(test_eigen_maps PRIVATE "-undefined" "dynamic_lookup")
+  endif()
+  add_test(NAME test_build_eigen_maps COMMAND "${CMAKE_COMMAND}"
+    --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --target test_eigen_maps)
+  set_tests_properties(test_build_eigen_maps PROPERTIES FIXTURES_SETUP eigen_maps_library
+    RESOURCE_LOCK gdl_build_tree)
+  string(CONCAT check_eigen_maps
+    "linkimage, 'CHECK_EIGEN_MAPS', '$<TARGET_FILE:test_eigen_maps>', 1, 'check_eigen_maps', /native"
+    " & if call_function('CHECK_EIGEN_MAPS') eq 1 then print, 'Eigen maps passed'")
+  add_test(NAME test_eigen_maps COMMAND ${GDL_BINARY} -quiet -e "${check_eigen_maps}")
+  set_tests_properties(test_eigen_maps PROPERTIES FIXTURES_REQUIRED eigen_maps_library
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])Eigen maps passed[\r\n]")
+endif()
 
 # These isolated build-system tests need no optional GDL libraries. Their C
 # executable fixture uses POSIX APIs, so register them on POSIX hosts only.

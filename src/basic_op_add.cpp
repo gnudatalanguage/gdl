@@ -47,8 +47,8 @@ BaseGDL* Data_<Sp>::Add( BaseGDL* r)
     }
 #ifdef USE_EIGEN
 
-        Eigen::Map<Eigen::Array<Ty,Eigen::Dynamic,1> ,Eigen::Aligned> mThis(&(*this)[0], nEl);
-        Eigen::Map<Eigen::Array<Ty,Eigen::Dynamic,1> ,Eigen::Aligned> mRight(&(*right)[0], nEl);
+        Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+        Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRight(&(*right)[0], nEl);
 	mThis += mRight;
 	return this;
 #else
@@ -304,7 +304,7 @@ BaseGDL* Data_<Sp>::AddS( BaseGDL* r)
   Ty s = (*right)[0];
 #ifdef USE_EIGEN
 
-        Eigen::Map<Eigen::Array<Ty,Eigen::Dynamic,1> ,Eigen::Aligned> mThis(&(*this)[0], nEl);
+        Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
 	mThis += s;
 	return this;
 #else
