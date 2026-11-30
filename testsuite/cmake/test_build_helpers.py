@@ -378,7 +378,8 @@ include("''' + str(REPO / "CMakeModules/FindGSL.cmake") + '''")
         if not self.have_multi_config:
             self.skipTest("Ninja Multi-Config needs CMake 3.17 or newer")
         suite = self.source / "testsuite"
-        suite.mkdir()
+        (suite / "dlm").mkdir(parents=True)
+        (suite / "dlm/memory_api.cpp").touch()
         shutil.copy2(REPO / "testsuite/CMakeLists.txt", suite / "CMakeLists.txt")
         (suite / "LIST").write_text("test_call_external.pro\n")
         (suite / "example.grib").touch()
