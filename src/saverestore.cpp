@@ -1833,9 +1833,9 @@ bool_t xdr_set_gdl_pos(XDR *x, long int y){
     //write variable back
     EnvStackT& callStack = e->Interpreter()->CallStack();
     DLong curlevnum = callStack.size();
-    DSubUD* pro = static_cast<DSubUD*> (callStack[curlevnum - 1]->GetPro());
-    int nKey = pro->NKey();
-    //    cout << "nKey:" << nKey << endl;
+    // the caller is $MAIN$ or a user routine (EnvUDT, not EnvT)
+    EnvUDT* caller = callStack[curlevnum - 1];
+    DSubUD* pro = static_cast<DSubUD*> (caller->GetPro());
     //    cout << "nVar:" << nVar << endl;
     //    cout << pro->Name() << endl;
     int xI = pro->FindVar(varName);
@@ -1845,9 +1845,11 @@ bool_t xdr_set_gdl_pos(XDR *x, long int y){
     {
       s = xI;
       //      cout << "Found Already existing Var \""<< varName <<" s=" << s << endl;
+      // with recursion, an inner call may have added this variable but not its entry in this call
+      while (caller->EnvSize() <= s) caller->AddEnv();
       //the existing var is deleted (including heap if it pointed to heap values), and restored anew.
-     GDLDelete( ((EnvT*) (callStack[curlevnum - 1]))->GetPar(s - nKey));
-      ((EnvT*) (callStack[curlevnum - 1]))->GetPar(s - nKey) = ret;
+      GDLDelete(caller->GetTheKW(s));
+      caller->GetTheKW(s) = ret;
 
     } else
     {
@@ -1857,11 +1859,9 @@ bool_t xdr_set_gdl_pos(XDR *x, long int y){
         pro->ReplaceExistingCommonVar(varName, ret);
       } else
       {
-        SizeT u = pro->AddVar(varName);
-        s = callStack[curlevnum - 1]->AddEnv();
-        //        cout << "AddVar u: " << u << endl;
-        //        cout << "AddEnv s: " << s << endl;
-        ((EnvT*) (callStack[curlevnum - 1]))->GetPar(s - nKey) = ret;
+        s = pro->AddVar(varName);
+        while (caller->EnvSize() <= s) caller->AddEnv(); // same as above
+        caller->GetTheKW(s) = ret;
       }
     }
   }
@@ -2706,8 +2706,9 @@ endoffile:
         }
         if (nVar > 0 )
         {
-          for (SizeT i = 0; i < nVar; ++i) {
-            BaseGDL* var = ((EnvT*) (callStack[curlevnum - 1]))->GetTheKW(i); //NULL variables must be saved too
+          // with recursion, this call may have fewer entries than the routine has variables
+          for (SizeT i = 0; i < nVar && i < callStack[curlevnum - 1]->EnvSize(); ++i) {
+            BaseGDL* var = callStack[curlevnum - 1]->GetTheKW(i); //NULL variables must be saved too
             if (var != NULL) varNameList.push(make_pair(pro->GetVarName(i),var));
           }
         }
