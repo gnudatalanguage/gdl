@@ -56,6 +56,7 @@ class CUSTOM_API GDLParser : public antlr::LLkParser, public GDLTokenTypes
     private:
     std::string subName; // name of procedure function to be compiled ("" -> all file)
     bool   searchForPro; // true -> procedure subName, false -> function subName 
+    bool   searchForEither = false;
     bool   SearchedRoutineFound; 
     unsigned int compileOpt=0;
 	bool allowInteractiveSyntax=false;
@@ -100,6 +101,9 @@ class CUSTOM_API GDLParser : public antlr::LLkParser, public GDLTokenTypes
     }
 
     public:
+    bool RoutineFound() const { return SearchedRoutineFound; }
+    void SetSearchForEither(bool value) { searchForEither = value; }
+
     GDLParser(antlr::TokenStream& selector, 
               const std::string& sName, 
               bool searchPro, // true -> search for procedure sName, false -> for function

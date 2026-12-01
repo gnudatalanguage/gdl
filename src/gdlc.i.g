@@ -231,11 +231,12 @@ protected:
     bool interruptEnable;
 public:
     bool InterruptEnable() const { return interruptEnable;}
+    static bool MainProgramActive() { return mainProgramActive; }
     // procedure (searchForPro == true) or function (searchForPro == false)
     static bool CompileFile(const std::string& f, 
 			    const std::string& untilPro="",
 			    bool searchForPro=true,
-				bool inlined=false); 
+				bool inlined=false, bool searchForEither=false);
     static bool CompileSaveFile(RefDNode theAST); 
     typedef RefHeap<BaseGDL> RefBaseGDL;
     typedef RefHeap<DStructGDL> RefDStructGDL;
@@ -259,6 +260,7 @@ protected:
     static EnvStackT  callStack; 
     static bool noInteractive;
     static bool InBatchProcedureAtMain;
+    static bool mainProgramActive;
     static DLong stepCount;
     static std::string MyProName;
 

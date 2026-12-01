@@ -2303,15 +2303,22 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
 
     SizeT nEl = p0S->N_Elements();
     for (int i = 0; i < nEl; ++i) {
-      DString routine_name = (*p0S)[i];
+      // Accept a routine name, filename, or path, but search the compiled
+      // routine lists using only the basename without its source/save suffix.
+      string source = (*p0S)[i];
+      size_t base = source.find_last_of("/" + lib::PathSeparator());
+      if (base == string::npos) source = StrLowCase(source);
+      DString routine_name = StrUpCase(source.substr(base == string::npos ? 0 : base + 1));
+      string suffix = routine_name.size() >= 4 ? routine_name.substr(routine_name.size() - 4) : "";
+      bool isAsave = suffix == ".SAV";
+      bool hasSuffix = isAsave || suffix == ".PRO";
+      if (hasSuffix) routine_name.resize(routine_name.size() - 4);
 
-      string filename =StrLowCase(routine_name);
-      bool isAsave=false; 
-      bool added=AppendIfNeeded(filename, ".pro"); //look for .pro //Resolve_routine needs to find .sav also
+      string filename = source;
+      if (!hasSuffix) filename += ".pro";
       bool found = CompleteFileName(filename);
-      if (!found  && added) {
-        filename = StrLowCase(routine_name);
-        AppendIfNeeded(filename, ".sav"); //Resolve_routine needs to find .sav also. 
+      if (!found && !hasSuffix) {
+        filename = source + ".sav";
         found = CompleteFileName(filename);
         if (found) isAsave=true;
       }
@@ -2323,9 +2330,9 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
 
       //routine already compiled? NATCHKEBIA Ilia 24.06.2015
       bool exists = false;
-      if (findDProIx(StrUpCase(routine_name)) != -1) exists = true; //OK just for testing existence
-	  if (!exists && (isfunctionKeyword || eitherKeyword)) { //give a chance that the FUNC is already compiled. GD.
-        if (findDFunIx(StrUpCase(routine_name)) != -1) exists = true; //OK just for testing existence
+      if ((!isfunctionKeyword || eitherKeyword) && findDProIx(routine_name) != -1) exists = true;
+      if (!exists && (isfunctionKeyword || eitherKeyword)) {
+        if (findDFunIx(routine_name) != -1) exists = true; //OK just for testing existence
 	  }
       if (exists && norecompileKeyword) continue;
       if (isAsave) { //unless no_recompile is set, we restore again a .sav just as we will recompile a .pro
@@ -2338,18 +2345,18 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
         }
         return;
       }
-      bool success = GDLInterpreter::CompileFile(filename,cff?StrUpCase(routine_name):""); // this might trigger recursion
+      // Stop at the requested routine unless the whole file was requested.
+      // /EITHER accepts the first matching procedure or function.
+      bool success = GDLInterpreter::CompileFile(filename, cff ? "" : routine_name,
+                                                !isfunctionKeyword, false, eitherKeyword);
 	  //here the compilation may have produced BOTH a PRO and a FUNC (e.g;: TIC and TOC. Check:
       bool isPro = false; //is pro (GD).
-      if (findDProIx(StrUpCase(routine_name)) != -1) isPro = true; //OK just for testing existence
+      if (findDProIx(routine_name) != -1) isPro = true; //OK just for testing existence
       //is func NATCHKEBIA Ilia 25.06.2015
       bool isFunc = false;
-      if (findDFunIx(StrUpCase(routine_name)) != -1) isFunc = true; //OK just for testing existence
-	  bool both=(isFunc && isPro);
-	  if (!quiet && !both) {
-		if (!isFunc && isfunctionKeyword && !eitherKeyword) e->Throw("Attempt to call undefined : " + filename);
-		if (isFunc && !isfunctionKeyword && !eitherKeyword && !exists) e->Throw("Attempt to call undefined : " + filename);
-	  }
+      if (findDFunIx(routine_name) != -1) isFunc = true; //OK just for testing existence
+      bool foundRoutine = eitherKeyword ? (isPro || isFunc) : (isfunctionKeyword ? isFunc : isPro);
+      if (!quiet && !foundRoutine) e->Throw("Attempt to call undefined : " + filename);
 
       if (success) {
         // Message("RESOLVE_ROUTINE: Compiled file: " + proFile);

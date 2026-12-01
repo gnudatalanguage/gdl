@@ -48,6 +48,14 @@ if(TEST test_finite.pro)
 endif()
 set_tests_properties(${TESTS} PROPERTIES ENVIRONMENT "LC_COLLATE=C;GDL_PATH=${BASE_SOURCE}/testsuite/${PATH_SEP}${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/CMprocedures/${PATH_SEP}${BASE_SOURCE}/src/pro/dicom/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
 
+add_test(NAME test_interpreter_compilation
+  COMMAND "${CMAKE_COMMAND}"
+    "-DGDL_BINARY=${GDL_BINARY}"
+    "-DTEST_DIR=${BASE_BINARY}/testsuite/interpreter_compilation"
+    -P "${BASE_SOURCE}/testsuite/test_interpreter_compilation.cmake")
+set_tests_properties(test_interpreter_compilation PROPERTIES TIMEOUT 120
+  ENVIRONMENT "GDL_PATH=${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
+
 # These isolated build-system tests need no optional GDL libraries. Their C
 # executable fixture uses POSIX APIs, so register them on POSIX hosts only.
 if(UNIX)

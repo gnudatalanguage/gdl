@@ -21,6 +21,7 @@
 #include <fstream>
 #include <string>
 #include <map>
+#include <memory>
 
 #include "GDLLexer.hpp"
 #include "GDLParser.hpp"
@@ -38,7 +39,10 @@ class DCompiler: public GDLTokenTypes
   std::string subRoutine;         // pro/fun to compile (used for messages only)
 
   EnvBaseT   *env;                // initial processed environment (interactive)
-  DSubUD *pro;                    // actual processed pro/function
+  // New routines belong to the compiler until registered. The current target
+  // is an observer: it can also refer to an environment's borrowed $MAIN$.
+  std::unique_ptr<DSubUD> ownedPro;
+  DSubUD *pro;
 
   bool            activeProCompiled;
   int             nCompileErrors; // number of compilation errors
@@ -66,6 +70,7 @@ public:
   void AddKey(const std::string&,const std::string&);   // add keyword,varName
   void StartPro(const std::string&, const int compileOpt = 0, const std::string& o = "", const RefDNode semiCompiledTree=NULL);     
   void ContinueMainPro();
+  static void CheckMainProgram();
   void EndFunPro();       
   void EndInteractiveStatement();
   void EndPro();       
@@ -90,7 +95,7 @@ public:
   bool ActiveProCompiled() const { return activeProCompiled;}
   int NCompileErrors() const { return nCompileErrors;}
   EnvBaseT* GetEnv() const { return env;}
-  void SetEnv( EnvBaseT* e) { env = e;}
+  void SetEnv( EnvBaseT* e);
 };
 
 #endif

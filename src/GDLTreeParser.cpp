@@ -36,8 +36,12 @@ void GDLTreeParser::translation_unit(RefDNode _t) {
 	RefDNode retAST_AST = RefDNode(antlr::nullAST);
 	RefDNode retAST = RefDNode(antlr::nullAST);
 	
-	//    returnProgNodeP = _t;
-	bool mainStarted = false;
+	// Reject replacement of an active main program before compiling any
+	// routines: those routines may themselves be on the suspended call stack.
+	for( RefDNode node = _t; node && node != ASTNULL; node = node->getNextSibling())
+	  if( node->getType() != PRO && node->getType() != FUNCTION &&
+	      node->getType() != COMMONDECL && node->getType() != COMMONDEF)
+	    comp.CheckMainProgram();
 	
 	
 	try {      // for error handling
@@ -71,11 +75,7 @@ void GDLTreeParser::translation_unit(RefDNode _t) {
 				else if ((_t->getType() == COMMONDECL || _t->getType() == COMMONDEF)) {
 					
 					EnvBaseT* envBefore = comp.GetEnv();
-					if( !mainStarted)
-					{
-					comp.StartPro( "$MAIN$");                        
-					mainStarted = true;
-					}
+					// COMMON only adds declarations; it must not clear the main tree.
 					comp.ContinueMainPro();
 					
 					common_block(_t);
@@ -141,12 +141,7 @@ void GDLTreeParser::translation_unit(RefDNode _t) {
 		case XOR_OP_EQ:
 		{
 			
-			if( !mainStarted)
-			{
 			comp.StartPro( "$MAIN$");                        
-			mainStarted = true;
-			}
-			comp.ContinueMainPro();
 			
 			retAST = (_t == ASTNULL) ? RefDNode(antlr::nullAST) : _t;
 			statement_list(_t);
