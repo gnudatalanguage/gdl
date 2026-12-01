@@ -180,19 +180,19 @@ private:
 // file parsing
 translation_unit
 {
-//    returnProgNodeP = _t;
-    bool mainStarted = false;
+    // Reject replacement of an active main program before compiling any
+    // routines: those routines may themselves be on the suspended call stack.
+    for( RefDNode node = _t; node && node != ASTNULL; node = node->getNextSibling())
+      if( node->getType() != PRO && node->getType() != FUNCTION &&
+          node->getType() != COMMONDECL && node->getType() != COMMONDEF)
+        comp.CheckMainProgram();
 }
 	: (   options {greedy=true;}: procedure_def
     | function_def
     | forward_function
     |   {
             EnvBaseT* envBefore = comp.GetEnv();
-            if( !mainStarted)
-                {
-                    comp.StartPro( "$MAIN$");                        
-                    mainStarted = true;
-                }
+            // COMMON only adds declarations; it must not clear the main tree.
             comp.ContinueMainPro();
         }
         common_block
@@ -204,12 +204,7 @@ translation_unit
     
     (
         {
-            if( !mainStarted)
-                {
-                    comp.StartPro( "$MAIN$");                        
-                    mainStarted = true;
-                }
-            comp.ContinueMainPro();
+            comp.StartPro( "$MAIN$");
         }
         retAST:statement_list
         {

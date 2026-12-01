@@ -89,6 +89,7 @@ GDLInterpreter::HeapT     GDLInterpreter::heap;
 GDLInterpreter::ObjHeapT  GDLInterpreter::objHeap; 
 SizeT                     GDLInterpreter::heapIx;
 EnvStackT                 GDLInterpreter::callStack;
+bool                      GDLInterpreter::mainProgramActive = false;
 DLong                     GDLInterpreter::stepCount;
 std::string               GDLInterpreter::MyProName;
 bool                      GDLInterpreter::noInteractive; // To exit on error or stop in line execution mode (gdl -e do_something)
@@ -652,7 +653,7 @@ void GDLInterpreter::ReportCompileError( GDLException& e, const string& file)
 // compiles file, returns success
 // if untilPro is set to "" the whole file is compiled
 // procedure (searchForPro == true (default)) or function (searchForPro == false)
-bool GDLInterpreter::CompileFile(const string& f, const string& untilPro, bool searchForPro, bool inlined) 
+bool GDLInterpreter::CompileFile(const string& f, const string& untilPro, bool searchForPro, bool inlined, bool searchForEither)
 {
 //Note that std::unique_ptr is better that raw pointers
 std::unique_ptr<std::istream> stream;
@@ -660,18 +661,42 @@ std::unique_ptr<std::istream> stream;
 if (inlined) stream = std::make_unique<std::istringstream>(f); else stream = std::make_unique<std::ifstream>(std::ifstream{ f.c_str() });
 
   RefDNode theAST;
+  bool routineFound = untilPro.empty();
   try {  
     GDLLexer   lexer(*stream, f, GDLParser::NONE, untilPro, searchForPro);
     GDLParser& parser=lexer.Parser();
+    parser.SetSearchForEither(searchForEither);
     
     // parsing
     parser.translation_unit();
+
+    routineFound = routineFound || parser.RoutineFound();
     
     theAST=parser.getAST();
+
+    // Keep compiling helpers when a file does not define the requested
+    // routine, but never compile its main program as part of a failed lookup.
+    // Replacing $MAIN$ here could free the call that triggered the lookup.
+    if( !routineFound)
+      {
+        RefDNode previous;
+        for( RefDNode node = theAST; node; node = node->getNextSibling())
+          {
+            int type = node->getType();
+            if( type != GDLParser::PRO && type != GDLParser::FUNCTION &&
+                type != GDLParser::COMMONDECL && type != GDLParser::COMMONDEF)
+              {
+                if( !previous) return false;
+                previous->setNextSibling(antlr::nullAST);
+                break;
+              }
+            previous = node;
+          }
+      }
     
     if( !theAST)
       {
-	cout << "No parser output generated." << endl;
+	if( untilPro.empty()) cout << "No parser output generated." << endl;
 	return false;
       }	
   }
@@ -732,8 +757,8 @@ if (inlined) stream = std::make_unique<std::istringstream>(f); else stream = std
       cout << "CompileFile: Tree parser end." << endl;
 #endif*/
   
-  return true;
-}      
+  return routineFound;
+}
 
 bool GDLInterpreter::CompileSaveFile(RefDNode theSemiCompiledAST) 
 {  
@@ -981,7 +1006,10 @@ DInterpreter::CommandCode DInterpreter::CmdCompileOrRun( const string& command, 
 	  if (found) {
 		try {
 		  // default is more verbose
-		  CompileFile(file); //, origstr); 
+          if( !CompileFile(file)) {
+            doRun = false;
+            break; // still honor a pending RETALL from an earlier file
+          }
 		} catch (RetAllException&) {
 		  // delay the RetAllException until finished
 		  retAll = true;
@@ -989,7 +1017,8 @@ DInterpreter::CommandCode DInterpreter::CmdCompileOrRun( const string& command, 
 	  }
 	  else {
 		Message("Error opening file. File: " + files[i] + ".");
-		return CC_OK;
+        doRun = false;
+        break;
 	  }
 	}
   if (doRun) {
@@ -1867,8 +1896,12 @@ void DInterpreter::RunDelTree()
     {
       try
 	{
-	  call_pro(static_cast<DSubUD*>
-		   (callStack.back()->GetPro())->GetTree());
+          {
+            ValueGuard<bool> guard(mainProgramActive);
+            mainProgramActive = true;
+            call_pro(static_cast<DSubUD*>
+                     (callStack.back()->GetPro())->GetTree());
+          }
 
 	  static_cast<DSubUD*>
 	    (callStack.back()->GetPro())->DelTree();
