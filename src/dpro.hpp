@@ -192,6 +192,7 @@ public:
 
   // returns the (abbreviated) keyword value index 
   int FindKey(const std::string& s);
+  int FindExactKey(const std::string& s) { return FindInKeyVarListT(key, s); }
   
   int   NKey() const { return key.size();}
   int   NPar() const { return nPar;}
