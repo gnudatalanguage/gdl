@@ -51,13 +51,13 @@ pro test_run_recompile
   if !version.os_family eq 'Windows' then begin
     spawn, '("'+executable+'" -quiet < commands 2>&1)', output, exit_status=status
   endif else begin
-    spawn, ['/bin/sh', '-c', '"$0" -quiet < commands 2>&1; exit $?', executable], $
-      output, /noshell, /sh, exit_status=status
+    spawn, ['/bin/sh', '-c', 'exec "$0" -quiet < commands 2>&1', executable], $
+      output, /noshell, exit_status=status
   endelse
   log = strjoin(output, string(10b))
   if (status ne 0) or (strpos(log, 'Recompile checks passed') lt 0) or $
      (strpos(log, 'Procedure was compiled while active: PARENT') lt 0) then begin
-    errors_add, errors, 'Child GDL exit status '+strtrim(status, 2)
+    errors_add, errors, 'Child interpreter exit status '+strtrim(status, 2)
     print, log
   endif
 
