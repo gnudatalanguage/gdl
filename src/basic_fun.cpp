@@ -44,11 +44,17 @@ strtok_fun, getenv_fun, tag_names_fun, stregex_fun:
 #include <paths.h>
 #endif
 
+#include <cfenv>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
 #include <limits>
 #include <array>
 #include <string>
 #include <fstream>
 #include <memory>
+#include <vector>
 #include <regex.h> // stregex
 
 // BMI2 bit selection in medianfilter.cpp.
@@ -2600,338 +2606,257 @@ unsigned int JSHash(const std::string& str)
     return new DIntGDL(0);
   }
 
-  // passing 2nd argument by value is slightly better for float and double,
-  // but incur some overhead for the complex class.
-
-  template<class T> inline void AddOmitNaN(T& dest, T value) {
-    if (std::isfinite(value)) {
-      dest += value;
-    }
+  template<class Real>
+  bool total_finite(Real x) {
+    static_assert(std::is_floating_point<Real>::value, "expected a floating-point component");
+    // Some vectorized isfinite loops raise FE_INVALID on a quiet NaN.
+    using Bits = std::conditional_t<sizeof(Real) == 4, std::uint32_t, std::uint64_t>;
+    if (!std::numeric_limits<Real>::is_iec559 || sizeof(Real) != sizeof(Bits))
+      return std::isfinite(x);
+    const Real infinity = std::numeric_limits<Real>::infinity();
+    Bits bits, exponent;
+    std::memcpy(&bits, &x, sizeof(bits));
+    std::memcpy(&exponent, &infinity, sizeof(exponent));
+    return (bits & exponent) != exponent;
   }
 
-  template<class T> inline void AddOmitNaNCpx(T& dest, T value) {
-    dest += T(std::isfinite(value.real()) ? value.real() : 0, std::isfinite(value.imag()) ? value.imag() : 0);
+  // A complex observation is missing if either component is nonfinite.
+  // Cumulative TOTAL handles missing components individually in total_prefix_value.
+  template<class Real>
+  inline bool total_finite(std::complex<Real> value) {
+    return total_finite(value.real()) && total_finite(value.imag());
   }
 
-  template<> inline void AddOmitNaN(DComplex& dest, DComplex value) {
-    AddOmitNaNCpx<DComplex>(dest, value);
-  }
-
-  template<> inline void AddOmitNaN(DComplexDbl& dest, DComplexDbl value) {
-    AddOmitNaNCpx<DComplexDbl>(dest, value);
-  }
-
-  template<class T> inline void NaN2Zero(T& value) {
-    if (!std::isfinite(value)) value = 0;
-  }
-
-  template<class T> inline void NaN2ZeroCpx(T& value) {
-    value = T(std::isfinite(value.real()) ? value.real() : 0, std::isfinite(value.imag()) ? value.imag() : 0);
-  }
-
-  template<> inline void NaN2Zero(DComplex& value) {
-    NaN2ZeroCpx< DComplex>(value);
-  }
-
-  template<> inline void NaN2Zero(DComplexDbl& value) {
-    NaN2ZeroCpx< DComplexDbl>(value);
-  }
-
-  // total over all elements, preserve type
-
-  template<class T>
-  BaseGDL* total_template_generic(T* src, bool omitNaN) {
-    SizeT nEl = src->N_Elements();
-    typename T::Ty sum = 0;
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      if (!omitNaN) for (SizeT i = 0; i < nEl; ++i) sum += (*src)[ i];
-      else for (SizeT i = 0; i < nEl; ++i) if (isfinite((*src)[i])) sum += (*src)[ i];
-    } else {
-      if (!omitNaN) {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sum) 
-          for (OMPInt i = 0; i < nEl; ++i) sum += (*src)[ i];
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sum)
-          for (OMPInt i = 0; i < nEl; ++i) if (isfinite((*src)[i])) sum += (*src)[ i];
-      }
-    }
-    return new T(sum);
-  }
-
-  template<>
-  BaseGDL* total_template_generic(DComplexGDL* src, bool omitNaN) {
-    //    std::cerr << " total_template_generic_DComplexGdl " << std::endl;
-    SizeT nEl = src->N_Elements();
-    DFloat sr = 0;
-    DFloat si = 0;
-    if (!omitNaN) {
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i) {
-          sr += (*src)[i].real();
-          si += (*src)[i].imag();
-        }
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sr,si)
-          for (OMPInt i = 0; i < nEl; ++i) {
-          sr += (*src)[i].real();
-          si += (*src)[i].imag();
-        }
-      }
-    } else {
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i) {
-          if (isfinite((*src)[i].real())) sr += (*src)[i].real();
-          if (isfinite((*src)[i].imag())) si += (*src)[i].imag();
-        }
-      } else {
-
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel num_threads(GDL_NTHREADS)
-        {
-          DFloat lsr = 0;
-          DFloat lsi = 0;
-#pragma omp for nowait
-          for (SizeT i = 0; i < nEl; ++i) {
-            if (isfinite((*src)[i].real())) lsr += (*src)[i].real();
-            if (isfinite((*src)[i].imag())) lsi += (*src)[i].imag();
-          }
-#pragma omp atomic
-          sr += lsr;
-          si += lsi;
-        }
-      }
-    }
-    return new DComplexGDL(std::complex<float>(sr, si));
-  }
-
-  template<>
-  BaseGDL* total_template_generic(DComplexDblGDL* src, bool omitNaN) {
-    //    std::cerr << " total_template_generic_DcomplexGDlDbl " << std::endl;
-    SizeT nEl = src->N_Elements();
-    DDouble sr = 0;
-    DDouble si = 0;
-    if (!omitNaN) {
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i) {
-          sr += (*src)[i].real();
-          si += (*src)[i].imag();
-        }
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sr,si)
-          for (OMPInt i = 0; i < nEl; ++i) {
-          sr += (*src)[i].real();
-          si += (*src)[i].imag();
-        }
-      }
-    } else {
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i) {
-          if (isfinite((*src)[i].real())) sr += (*src)[i].real();
-          if (isfinite((*src)[i].imag())) si += (*src)[i].imag();
-        }
-      } else {
-
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel num_threads(GDL_NTHREADS)
-        {
-          DDouble lsr = 0;
-          DDouble lsi = 0;
-#pragma omp for nowait
-          for (OMPInt i = 0; i < nEl; ++i) {
-            if (isfinite((*src)[i].real())) lsr += (*src)[i].real();
-            if (isfinite((*src)[i].imag())) lsi += (*src)[i].imag();
-          }
-#pragma omp atomic
-          sr += lsr;
-          si += lsi;
-        }
-      }
-    }
-    return new DComplexDblGDL(std::complex<double>(sr, si));
-  }
-
-  // total over all elements, done on Double. Avoids costly convert!
-
-  template<class T>
-  DDoubleGDL* total_template_double(T* src, bool omitNaN) {
-    //   std::cerr<<" total_template_double "<<std::endl;
-    SizeT nEl = src->N_Elements();
-    DDouble sum = 0;
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      if (!omitNaN) {
-        for (SizeT i = 0; i < nEl; ++i) sum += (*src)[ i];
-      } else {
-        for (SizeT i = 0; i < nEl; ++i) if (isfinite((*src)[i])) sum += (*src)[ i];
-      }
-    } else {
-      if (!omitNaN) {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sum)
-          for (OMPInt i = 0; i < nEl; ++i) sum += (*src)[ i];
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sum)
-          for (OMPInt i = 0; i < nEl; ++i) if (isfinite((*src)[i])) sum += (*src)[ i];
-      }
-    }
-    return new DDoubleGDL(sum);
-  }
-
-  template<class T>
-  DFloatGDL* total_template_single(T* src, bool omitNaN) {
-    //   std::cerr<<" total_template_single "<<std::endl;
-    SizeT nEl = src->N_Elements();
-    DDouble sum = 0;
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      if (!omitNaN) {
-        for (SizeT i = 0; i < nEl; ++i) sum += (*src)[ i];
-      } else {
-        for (SizeT i = 0; i < nEl; ++i) if (isfinite((*src)[i])) sum += (*src)[ i];
-      }
-    } else {
-      if (!omitNaN) {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sum)
-          for (OMPInt i = 0; i < nEl; ++i) sum += (*src)[ i];
-      } else {
-
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sum)
-          for (OMPInt i = 0; i < nEl; ++i) if (isfinite((*src)[i])) sum += (*src)[ i];
-      }
-    }
-    return new DFloatGDL(sum);
-  }
-
-  //special case for /INT  using LONG64
-
-  template<class T>
-  DLong64GDL* total_template_integer(T* src) {
-    //   std::cerr<<" total_template_integer "<<std::endl;
-    SizeT nEl = src->N_Elements();
-    DLong64 sum = 0;
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) sum += (*src)[ i];
+  template<class Result, class Input>
+  Result* total_integer_input(Input* src) {
+    const SizeT count = src->N_Elements();
+    const auto* data = &(*src)[0];
+    const int threads = parallelize(count);
+    typename Result::Ty sum = 0;
+    if (threads == 1) {
+      for (SizeT i = 0; i < count; ++i) sum += data[i];
     } else {
       TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(+:sum)
-        for (OMPInt i = 0; i < nEl; ++i) sum += (*src)[ i];
+#pragma omp parallel for num_threads(threads) reduction(+:sum)
+      for (OMPInt i = 0; i < count; ++i) sum += data[i];
     }
-    return new DLong64GDL(sum);
+    return new Result(static_cast<typename Result::Ty>(sum));
   }
 
-  template<typename T1, typename T2>
-  BaseGDL* total_cu_template(T1* val, bool omitNaN) {
-    typename T1::Ty *res;
-    SizeT nEl = val->N_Elements();
-    res = static_cast<T2*> (val->DataAddr());
-    if (omitNaN) {
-      for (SizeT i = 0; i < nEl; ++i) NaN2Zero(res[i]);
+  template<class Value>
+  using TotalAccumulator = std::conditional_t<std::is_arithmetic<Value>::value, DDouble, DComplexDbl>;
+
+  // Sum short blocks in double. Four independent accumulators shorten
+  // the dependency chain and let the compiler vectorize across lanes.
+  constexpr SizeT totalBlockSize = 1024;
+
+  template<class Value, class Filter>
+  auto total_block(const Value* data, SizeT count, Filter value) {
+    using Acc = TotalAccumulator<Value>;
+    Acc a{}, b{}, c{}, d{};
+    SizeT i = 0;
+    for (; i + 4 <= count; i += 4) {
+      a += value(data[i]);
+      b += value(data[i + 1]);
+      c += value(data[i + 2]);
+      d += value(data[i + 3]);
     }
-    //this formulation is slightly faster on my machine
-    for (SizeT i = 1, ii = 0; i < nEl; ++i, ++ii) res[i] += res[ii];
-    //      for (SizeT i = 1; i < nEl; ++i) res[i] += res[i-1];
-    return val;
+    for (; i < count; ++i) a += value(data[i]);
+    return (a + b) + (c + d);
   }
 
-  // total over one dim
-  //this version is much faster as the larger array (src) is explored linearly.
-  template< typename T>
-  BaseGDL* total_over_dim_template(T* src,
-    const dimension& srcDim,
-    SizeT sumDimIx, bool omitNaN) {
-    SizeT nEl = src->N_Elements();
+  // Reduce the same tree of blocks whether the leaves are evaluated here
+  // or have already been computed in parallel.
+  template<class Block>
+  auto total_tree(SizeT first, SizeT blocks, const Block& block) {
+    if (blocks == 1) return block(first);
+    const SizeT left = blocks / 2;
+    return total_tree(first, left, block) + total_tree(first + left, blocks - left, block);
+  }
 
-    // get dest dim and number of summations
-    dimension destDim = srcDim;
+  // TOTAL's exception guard runs on the calling thread. Collect any new
+  // flags from the workers, leaving their previous flags intact.
+  template<class Work>
+  void total_parallel_for(SizeT count, int threads, const Work& work) {
+    constexpr int mask = FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW;
+    int raised = 0;
+    threads = static_cast<int>(std::min<SizeT>(threads, count));
+    TRACEOMP(__FILE__, __LINE__)
+#pragma omp parallel num_threads(threads) reduction(|:raised)
+    {
+      std::fexcept_t saved;
+      std::fegetexceptflag(&saved, mask);
+      std::feclearexcept(mask);
+#pragma omp for
+      for (OMPInt i = 0; i < count; ++i) work(i);
+      raised |= std::fetestexcept(mask);
+      std::fesetexceptflag(&saved, mask);
+    }
+    if (raised) std::feraiseexcept(raised);
+  }
 
-    SizeT nSum = destDim.Remove(sumDimIx);
+  template<class Value, class Filter>
+  auto total_pairwise(const Value* data, SizeT count, int threads, Filter value) {
+    if (count <= totalBlockSize) return total_block(data, count, value);
+    const SizeT blocks = 1 + (count - 1) / totalBlockSize;
+    const auto sumBlock = [&](SizeT i) {
+      const SizeT start = i * totalBlockSize;
+      return total_block(data + start, std::min(totalBlockSize, count - start), value);
+    };
+    if (threads == 1) return total_tree(0, blocks, sumBlock);
 
-    T* res = new T(destDim); // zero fields
+    std::vector<decltype(sumBlock(0))> partials(blocks);
+    total_parallel_for(blocks, threads, [&](SizeT i) { partials[i] = sumBlock(i); });
+    return total_tree(0, blocks, [&](SizeT i) { return partials[i]; });
+  }
 
-    // sumStride is also the number of linear src indexing
-    SizeT sumStride = srcDim.Stride(sumDimIx);
-    SizeT outerStride = srcDim.Stride(sumDimIx + 1);
-	//compare sumStride and nEl/outerStride. Use best suited method, one uses expensive integer division times nEl/outerStride the other a test x sumStride.
-	// estimated ratio is ~20 times faster for the test
-	if (2*outerStride > 20* nEl / outerStride+sumStride ) { // outerStride tests +outerStride ops
-    if (omitNaN) {
-      for (SizeT o = 0, k = 0; o < nEl; o += outerStride, ++k) {
-        SizeT jump = k*sumStride;
-        for (SizeT i = 0, j = 0; i < outerStride; ++i, ++j) {
-          if (j >= sumStride) j = 0;
-          AddOmitNaN((*res)[ j + jump], (*src)[ i + o]);
+  template<class T>
+  T* total_integer_prefix(T* result, DLong dim) {
+    const SizeT count = result->N_Elements();
+    const SizeT stride = dim ? result->Dim().Stride(dim - 1) : 1;
+    const SizeT slab = dim ? result->Dim().Stride(dim) : count;
+    auto* data = &(*result)[0];
+    for (SizeT start = 0; start < count; start += slab) {
+      for (SizeT i = start + stride; i < start + slab; ++i) data[i] += data[i - stride];
+    }
+    return result;
+  }
+
+  template<class T>
+  BaseGDL* total_integer_result(T* src, DLong dim, bool cumulative) {
+    if (cumulative) return total_integer_prefix(static_cast<T*>(src->Dup()), dim);
+    if (!dim) return total_integer_input<T>(src);
+
+    dimension shape = src->Dim();
+    const SizeT stride = shape.Stride(dim - 1);
+    const SizeT slab = shape.Stride(dim);
+    shape.Remove(dim - 1);
+    T* result = new T(shape); // zero the partial sums
+    const auto* data = &(*src)[0];
+    auto* dest = &(*result)[0];
+    const SizeT count = src->N_Elements();
+    for (SizeT start = 0, out = 0; start < count; start += slab, out += stride) {
+      for (SizeT row = start; row < start + slab; row += stride) {
+        for (SizeT j = 0; j < stride; ++j) dest[out + j] += data[row + j];
+      }
+    }
+    return result;
+  }
+
+  template<class Value>
+  Value total_prefix_value(Value x) {
+    return total_finite(x) ? x : Value(0);
+  }
+
+  template<class Real>
+  std::complex<Real> total_prefix_value(std::complex<Real> x) {
+    return {total_prefix_value(x.real()), total_prefix_value(x.imag())};
+  }
+
+  template<bool Cumulative, class Value, class Out, class Filter>
+  void total_rows(const Value* data, Out* dest, SizeT count, SizeT length, SizeT stride, Filter value) {
+    using Acc = TotalAccumulator<Value>;
+
+    // Keep the unrounded prefix even if storing it in single precision
+    // rounds it or overflows. Each contiguous line needs only one register.
+    if (Cumulative && stride == 1) {
+      for (SizeT start = 0; start < count; start += length) {
+        Acc sum = static_cast<Acc>(value(data[start]));
+        dest[start] = static_cast<Out>(sum);
+        for (SizeT i = start + 1; i < start + length; ++i) {
+          sum += value(data[i]);
+          dest[i] = static_cast<Out>(sum);
         }
       }
+      return;
+    }
+
+    // Traverse strided axes in storage order, with one double-precision
+    // accumulator per independent sum in the current row.
+    const SizeT slab = stride * length;
+    std::vector<Acc> sums(stride);
+    for (SizeT start = 0, out = 0; start < count; start += slab, out += stride) {
+      if (Cumulative) {
+        for (SizeT j = 0; j < stride; ++j) {
+          sums[j] = static_cast<Acc>(value(data[start + j]));
+          dest[start + j] = static_cast<Out>(sums[j]);
+        }
+      } else {
+        std::fill(sums.begin(), sums.end(), Acc{});
+      }
+      SizeT row = start + (Cumulative ? stride : 0);
+      if (Cumulative) {
+        // Keep the double prefix in a register for four output rows.
+        const SizeT batchEnd = start + slab - ((length - 1) % 4) * stride;
+        for (; row < batchEnd; row += 4 * stride) {
+          for (SizeT j = 0; j < stride; ++j) {
+            auto sum = sums[j];
+            for (SizeT k = 0; k < 4; ++k) {
+              const SizeT i = row + k * stride + j;
+              sum += value(data[i]);
+              dest[i] = static_cast<Out>(sum);
+            }
+            sums[j] = sum;
+          }
+        }
+      }
+      for (; row < start + slab; row += stride) {
+        for (SizeT j = 0; j < stride; ++j) {
+          sums[j] += value(data[row + j]);
+          if (Cumulative) dest[row + j] = static_cast<Out>(sums[j]);
+        }
+      }
+      if (!Cumulative) {
+        for (SizeT j = 0; j < stride; ++j) dest[out + j] = static_cast<Out>(sums[j]);
+      }
+    }
+  }
+
+  template<class Result, class Input, class Filter, class PrefixFilter>
+  BaseGDL* total_float_result(Input* src, DLong dim, bool cumulative, Filter value, PrefixFilter prefix) {
+    const SizeT count = src->N_Elements();
+    const auto* data = &(*src)[0];
+    const int threads = parallelize(count);
+    if (!dim && !cumulative)
+      return new Result(static_cast<typename Result::Ty>(total_pairwise(data, count, threads, value)));
+
+    dimension shape = src->Dim();
+    const SizeT length = dim ? shape[dim - 1] : count;
+    const SizeT stride = dim ? shape.Stride(dim - 1) : 1;
+    if (!cumulative) shape.Remove(dim - 1);
+    auto result = std::make_unique<Result>(shape, BaseGDL::NOZERO);
+    auto* dest = &(*result)[0];
+    if (cumulative) {
+      total_rows<true>(data, dest, count, length, stride, prefix);
+    } else if (stride != 1) {
+      total_rows<false>(data, dest, count, length, stride, value);
     } else {
-      for (SizeT o = 0, k = 0; o < nEl; o += outerStride, ++k) {
-        SizeT jump = k*sumStride;  //there is an obvious optimisation for sumDimIx=0 where j=0 always. Strangely, it seems ineffective and has been dropped.
-        for (SizeT i = 0, j = 0; i < outerStride; ++i, ++j) {
-          if (j >= sumStride) j = 0; //this is so much better than slow integer divides or %
-          (*res)[j + jump] += (*src)[ i + o];
-        }
+      const SizeT columns = count / length;
+      if (threads == 1 || columns == 1) {
+        for (SizeT i = 0; i < columns; ++i)
+          dest[i] = static_cast<typename Result::Ty>(total_pairwise(data + i * length, length, threads, value));
+      } else {
+        total_parallel_for(columns, threads, [&](SizeT i) {
+          dest[i] = static_cast<typename Result::Ty>(total_pairwise(data + i * length, length, 1, value));
+        });
       }
     }
-	} else { //favor integer division
-	  SizeT sumLimit = nSum * sumStride;
-	  if (omitNaN) {
-		  for (SizeT o = 0; o < nEl; o += outerStride) { //nEl / outerStride divisions=20* nEl / outerStride tests + sumStride ops
-			SizeT rIx = (o / outerStride) * sumStride; 
-			for (SizeT i = 0; i < sumStride; ++i) {
-			  SizeT oi = o + i;
-			  SizeT oiLimit = sumLimit + oi;
-			  for (SizeT s = oi; s < oiLimit; s += sumStride) AddOmitNaN((*res)[ rIx], (*src)[ s]);
-			  ++rIx;
-		  }
-		}
-	  } else {
-		  for (SizeT o = 0; o < nEl; o += outerStride) {
-			SizeT rIx = (o / outerStride) * sumStride;
-			for (SizeT i = 0; i < sumStride; ++i) {
-			  SizeT oi = o + i;
-			  SizeT oiLimit = sumLimit + oi;
-			  for (SizeT s = oi; s < oiLimit; s += sumStride) (*res)[ rIx] += (*src)[ s];
-			  ++rIx;
-		  }
-		}
-	  }
-	}
-    return res;
+    return result.release();
   }
 
-  // cumulative over one dim
-
-  template< typename T1, typename T2>
-  BaseGDL* total_over_dim_cu_template(T1* val,
-    SizeT sumDimIx,
-    bool omitNaN) {
-    SizeT nEl = val->N_Elements();
-    typename T1::Ty *res;
-    res = static_cast<T2*> (val->DataAddr());
-    const dimension& valDim = val->Dim();
-    if (omitNaN) {
-      for (SizeT i = 0; i < nEl; ++i)
-        NaN2Zero(res[i]);
-    }
-    SizeT cumStride = valDim.Stride(sumDimIx);
-    SizeT outerStride = valDim.Stride(sumDimIx + 1);
-    for (SizeT o = 0; o < nEl; o += outerStride) {
-      SizeT cumLimit = o + outerStride;
-      for (SizeT i = o + cumStride, ii = o; i < cumLimit; ++i, ++ii)
-        res[ i] += res[ ii];
-    }
-    return val;
+  template<class Input, class Filter, class PrefixFilter>
+  BaseGDL* total_floating(Input* src, DLong dim, bool cumulative, bool wideResult, Filter value, PrefixFilter prefix) {
+    constexpr bool real = std::is_arithmetic<typename Input::Ty>::value;
+    using Single = std::conditional_t<real, DFloatGDL, DComplexGDL>;
+    using Double = std::conditional_t<real, DDoubleGDL, DComplexDblGDL>;
+    return wideResult ? total_float_result<Double>(src, dim, cumulative, value, prefix)
+                      : total_float_result<Single>(src, dim, cumulative, value, prefix);
   }
 
   BaseGDL* total_fun(EnvT* e) {
 
-	// TOTAL is watched for overflows
-	std::unique_ptr<ReportFPExceptionsGuard> p=GDLStartAutoStopRegisteringFPExceptions(); //stops monitoring when exiting from here
-	
+    auto fpExceptions = GDLStartAutoStopRegisteringFPExceptions();
+
     // Integer parts initially by Erin Sheldon
 
     SizeT nParam = e->NParam(1); //, "TOTAL");
@@ -2942,7 +2867,10 @@ unsigned int JSHash(const std::string& str)
     if (nEl == 0)
       e->Throw("Variable is undefined: " + e->GetParString(0));
 
-    if (p0->Type() == GDL_STRING)
+    const DType type = p0->Type();
+    if (type == GDL_STRUCT)
+      e->Throw("Struct expression not allowed in this context: " + e->GetParString(0));
+    if (type == GDL_STRING)
       e->Throw("String expression not allowed "
       "in this context: " + e->GetParString(0));
 
@@ -2952,514 +2880,76 @@ unsigned int JSHash(const std::string& str)
     static int nanIx = e->KeywordIx("NAN");
     static int preserveIx = e->KeywordIx("PRESERVE_TYPE");
 
-    bool cumulative = e->KeywordSet(cumIx);
-    bool useIntegerArithmetic = e->KeywordSet(intIx);
-    // if double is set to ZERO, then DOUBLE things are converted IN THE END to SINGLE
-    // if double is set to 1, SINGLE things are converted to double before summing, then total is reconverted to single:
-    // DL> a=FINDGEN(10LL^7) & z=total(a) & help,z
-    // Z               FLOAT     =   4.98246e+13
-    // DL> a=FINDGEN(10LL^7) & z=total(a,/doub) & help,z
-    // Z               DOUBLE    =    4.9999995e+13
-    // DL> a=DINDGEN(10LL^7) & z=total(a,doub=0) & help,z
-    // Z               FLOAT     =   5.00000e+13
-
-    // PRESERVE takes precedence.
-    // Next, INTEGER arithmetic takes precedence, and floats are individually converted to integers:
-    // 1) ULONG64 are treated "as is" and result is like "preserve"
-    // 2) Others are converted to LONG64 and result is LONG64. Complex values uses only real part.
-    // /double converts individually values to doubles before summing and double=0 converts THE RESULT ONLY to single.
-    // CUMULATIVE: If the input array is a temporary variable or an expression, and the result type matches the input type
-    // the cumulative sum should be made in place to save memory.
-
-    bool doublePrecision = false;
-    bool downgradeDoubleResult = false;
-
-    if (e->KeywordPresent(doubleIx)) {
-      doublePrecision = e->KeywordSet(doubleIx);
-      downgradeDoubleResult = !doublePrecision;
-    }
-
-    bool nan = e->BooleanKeywordAbsentOrSet(nanIx);
-    bool preserve = e->KeywordSet(preserveIx);
-
+    const bool cumulative = e->KeywordSet(cumIx);
+    const bool nan = e->KeywordSet(nanIx);
+    const bool preserve = e->KeywordSet(preserveIx);
     DLong sumDim = 0;
-    if (nParam == 2)
-      e->AssureLongScalarPar(1, sumDim);
+    if (nParam == 2) e->AssureLongScalarPar(1, sumDim);
+    const dimension& srcDim = p0->Dim();
+    if (sumDim < 0 || static_cast<SizeT>(sumDim) > srcDim.Rank())
+      e->Throw("Array must have " + i2s(sumDim) + " dimensions: " + e->GetParString(0));
 
-    if (sumDim == 0) {
-      if (preserve) {
-        if (!cumulative) {
-          switch (p0->Type()) {
-          case GDL_BYTE: return total_template_generic<DByteGDL>(static_cast<DByteGDL*> (p0), false);
-          case GDL_INT: return total_template_generic<DIntGDL>(static_cast<DIntGDL*> (p0), false);
-          case GDL_UINT: return total_template_generic<DUIntGDL>(static_cast<DUIntGDL*> (p0), false);
-          case GDL_LONG: return total_template_generic<DLongGDL>(static_cast<DLongGDL*> (p0), false);
-          case GDL_ULONG: return total_template_generic<DULongGDL>(static_cast<DULongGDL*> (p0), false);
-          case GDL_LONG64: return total_template_generic<DLong64GDL>(static_cast<DLong64GDL*> (p0), false);
-          case GDL_ULONG64: return total_template_generic<DULong64GDL>(static_cast<DULong64GDL*> (p0), false);
-          case GDL_FLOAT: return total_template_generic<DFloatGDL>(static_cast<DFloatGDL*> (p0), nan);
-          case GDL_DOUBLE: return total_template_generic<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), nan);
-          case GDL_COMPLEX: return total_template_generic<DComplexGDL>(static_cast<DComplexGDL*> (p0), nan);
-          case GDL_COMPLEXDBL: return total_template_generic<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), nan);
-          default: assert(false);
-          }
-        } else {
-          switch (p0->Type()) {
-          case GDL_BYTE: return total_cu_template<DByteGDL, DByte>(static_cast<DByteGDL*> (p0->Dup()), false);
-          case GDL_INT: return total_cu_template<DIntGDL, DInt>(static_cast<DIntGDL*> (p0->Dup()), false);
-          case GDL_UINT: return total_cu_template<DUIntGDL, DUInt>(static_cast<DUIntGDL*> (p0->Dup()), false);
-          case GDL_LONG: return total_cu_template<DLongGDL, DLong>(static_cast<DLongGDL*> (p0->Dup()), false);
-          case GDL_ULONG: return total_cu_template<DULongGDL, DULong>(static_cast<DULongGDL*> (p0->Dup()), false);
-          case GDL_LONG64: return total_cu_template<DLong64GDL, DLong64>(static_cast<DLong64GDL*> (p0->Dup()), false);
-          case GDL_ULONG64: return total_cu_template<DULong64GDL, DULong64>(static_cast<DULong64GDL*> (p0->Dup()), false);
-          case GDL_FLOAT: return total_cu_template<DFloatGDL, DFloat>(static_cast<DFloatGDL*> (p0->Dup()), nan);
-          case GDL_DOUBLE: return total_cu_template<DDoubleGDL, DDouble>(static_cast<DDoubleGDL*> (p0->Dup()), nan);
-          case GDL_COMPLEX: return total_cu_template<DComplexGDL, DComplex>(static_cast<DComplexGDL*> (p0->Dup()), nan);
-          case GDL_COMPLEXDBL: return total_cu_template<DComplexDblGDL, DComplexDbl>(static_cast<DComplexDblGDL*> (p0->Dup()), nan);
-          default: assert(false);
-          }
-        }
-      }
-
-      // Next, Integer Aritmetic
-      if (useIntegerArithmetic) {
-        if (!cumulative) {
-          switch (p0->Type()) {
-            // We use GDL_LONG64 unless the input is GDL_ULONG64
-          case GDL_ULONG64: return total_template_generic<DULong64GDL>(static_cast<DULong64GDL*> (p0), false);
-          case GDL_LONG64: return total_template_generic<DLong64GDL>(static_cast<DLong64GDL*> (p0), false);
-          case GDL_BYTE: return total_template_integer<DByteGDL>(static_cast<DByteGDL*> (p0));
-          case GDL_INT: return total_template_integer<DIntGDL>(static_cast<DIntGDL*> (p0));
-          case GDL_UINT: return total_template_integer<DUIntGDL>(static_cast<DUIntGDL*> (p0));
-          case GDL_LONG: return total_template_integer<DLongGDL>(static_cast<DLongGDL*> (p0));
-          case GDL_ULONG: return total_template_integer<DULongGDL>(static_cast<DULongGDL*> (p0));
-          case GDL_FLOAT: return total_template_integer<DFloatGDL>(static_cast<DFloatGDL*> (p0));
-          case GDL_DOUBLE: return total_template_integer<DDoubleGDL>(static_cast<DDoubleGDL*> (p0));
-          case GDL_COMPLEX:
-          case GDL_COMPLEXDBL:
-            // Convert to Long64 OR write a variant of total_template_integer...
-          {
-            DLong64GDL* p0L64 = static_cast<DLong64GDL*> (p0->Convert2(GDL_LONG64, BaseGDL::COPY));
-            Guard<DLong64GDL> guard(p0L64);
-            return total_template_generic<DLong64GDL>(p0L64, false);
-          }
-          default: assert(false);
-          }
-
-        } else {
-          switch (p0->Type()) {
-          case GDL_ULONG64: return total_cu_template<DULong64GDL, DULong64>(static_cast<DULong64GDL*> (p0->Dup()), false);
-          case GDL_LONG64: return total_cu_template<DLong64GDL, DLong64>(static_cast<DLong64GDL*> (p0->Dup()), false);
-          case GDL_BYTE:
-          case GDL_INT:
-          case GDL_UINT:
-          case GDL_LONG:
-          case GDL_ULONG:
-          case GDL_FLOAT:
-          case GDL_DOUBLE:
-          case GDL_COMPLEX:
-          case GDL_COMPLEXDBL:
-          {
-            DLong64GDL* p0L64 = static_cast<DLong64GDL*> (p0->Convert2(GDL_LONG64, BaseGDL::COPY));
-            return total_cu_template<DLong64GDL, DLong64>(p0L64, false);
-          }
-          default: assert(false);
-          }
-        }
-      } // integer result
-
-      // Next, upgrade single values, and downgrade result if needed
-      if (doublePrecision) {
-        if (!cumulative) {
-          switch (p0->Type()) {
-          case GDL_DOUBLE: return total_template_generic<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), nan);
-          case GDL_COMPLEXDBL: return total_template_generic<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), nan);
-            // We use GDL_DOUBLE for others
-          case GDL_ULONG64:
-            return total_template_double<DULong64GDL>(static_cast<DULong64GDL*> (p0), false);
-          case GDL_LONG64:
-            return total_template_double<DLong64GDL>(static_cast<DLong64GDL*> (p0), false);
-          case GDL_BYTE:
-            return total_template_double<DByteGDL>(static_cast<DByteGDL*> (p0), false);
-          case GDL_INT:
-            return total_template_double<DIntGDL>(static_cast<DIntGDL*> (p0), false);
-          case GDL_UINT:
-            return total_template_double<DUIntGDL>(static_cast<DUIntGDL*> (p0), false);
-          case GDL_LONG:
-            return total_template_double<DLongGDL>(static_cast<DLongGDL*> (p0), false);
-          case GDL_ULONG:
-            return total_template_double<DULongGDL>(static_cast<DULongGDL*> (p0), false);
-          case GDL_FLOAT:
-            return total_template_double<DFloatGDL>(static_cast<DFloatGDL*> (p0), nan);
-          case GDL_COMPLEX:
-          {
-            DComplexDblGDL* p0Double = static_cast<DComplexDblGDL*> (p0->Convert2(GDL_COMPLEXDBL, BaseGDL::COPY));
-            Guard<DComplexDblGDL> guard(p0Double);
-            return total_template_generic<DComplexDblGDL>(p0Double, nan);
-          }
-          default: assert(false);
-          }
-        } else {
-          switch (p0->Type()) {
-          case GDL_DOUBLE: return total_cu_template<DDoubleGDL, DDouble>(static_cast<DDoubleGDL*> (p0->Dup()), nan);
-          case GDL_COMPLEXDBL: return total_cu_template<DComplexDblGDL, DComplexDbl>(static_cast<DComplexDblGDL*> (p0->Dup()), nan);
-            // We use GDL_DOUBLE for others
-          case GDL_FLOAT:
-            // Conver to Double
-          {
-            DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-            return total_cu_template<DDoubleGDL, DDouble>(p0Double, nan);
-          }
-          case GDL_ULONG64:
-          case GDL_LONG64:
-          case GDL_BYTE:
-          case GDL_INT:
-          case GDL_UINT:
-          case GDL_LONG:
-          case GDL_ULONG:
-            // Conver to Double
-          {
-            DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-            return total_cu_template<DDoubleGDL, DDouble>(p0Double, false);
-          }
-          case GDL_COMPLEX:
-          {
-            DComplexDblGDL* p0Double = static_cast<DComplexDblGDL*> (p0->Convert2(GDL_COMPLEXDBL, BaseGDL::COPY));
-            return total_cu_template<DComplexDblGDL, DComplexDbl>(p0Double, nan);
-          }
-          default: assert(false);
-          }
-        }
-      } else { //does not promote, but eventually downgrade double results if downgradeDoubleResult is true
-        // note integer conversion is in doubles, not floats (verified).
-        if (!cumulative) {
-          switch (p0->Type()) {
-          case GDL_FLOAT: return total_template_generic<DFloatGDL>(static_cast<DFloatGDL*> (p0), nan);
-          case GDL_DOUBLE:
-          {
-            if (downgradeDoubleResult) {
-              return (total_template_generic<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), nan))->Convert2(GDL_FLOAT, BaseGDL::COPY);
-            } else return total_template_generic<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), nan);
-          }
-          case GDL_COMPLEX: return total_template_generic<DComplexGDL>(static_cast<DComplexGDL*> (p0), nan);
-          case GDL_COMPLEXDBL: if (downgradeDoubleResult) {
-              return (total_template_generic<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), nan))->Convert2(GDL_COMPLEX, BaseGDL::COPY);
-            } else return total_template_generic<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), nan);
-            // convert to double, total then return double or float...
-          case GDL_ULONG64:
-          {
-            DDoubleGDL* res = total_template_double<DULong64GDL>(static_cast<DULong64GDL*> (p0), false);
-            if (downgradeDoubleResult) {
-              return res->Convert2(GDL_FLOAT, BaseGDL::CONVERT);
-            } else return res;
-          }
-          case GDL_LONG64:
-          {
-            DDoubleGDL* res = total_template_double<DLong64GDL>(static_cast<DLong64GDL*> (p0), false);
-            if (downgradeDoubleResult) {
-              return res->Convert2(GDL_FLOAT, BaseGDL::CONVERT);
-            } else return res;
-          }
-            // We use GDL_FLOAT for others
-          case GDL_BYTE:
-            return total_template_single<DByteGDL>(static_cast<DByteGDL*> (p0), false);
-          case GDL_INT:
-            return total_template_single<DIntGDL>(static_cast<DIntGDL*> (p0), false);
-          case GDL_UINT:
-            return total_template_single<DUIntGDL>(static_cast<DUIntGDL*> (p0), false);
-          case GDL_LONG:
-            return total_template_single<DLongGDL>(static_cast<DLongGDL*> (p0), false);
-          case GDL_ULONG:
-            return total_template_single<DULongGDL>(static_cast<DULongGDL*> (p0), false);
-          default: assert(false);
-          }
-        } else {
-          switch (p0->Type()) {
-          case GDL_FLOAT: return total_cu_template<DFloatGDL, DFloat>(static_cast<DFloatGDL*> (p0->Dup()), nan);
-          case GDL_DOUBLE:
-          {
-            if (downgradeDoubleResult) {
-              DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (total_cu_template<DDoubleGDL, DDouble>(static_cast<DDoubleGDL*> (p0->Dup()), nan));
-              Guard<DDoubleGDL> guard(p0Double);
-              return (p0Double)->Convert2(GDL_FLOAT, BaseGDL::COPY);
-            } else
-              return total_cu_template<DDoubleGDL, DDouble>(static_cast<DDoubleGDL*> (p0->Dup()), nan);
-          }
-          case GDL_COMPLEX: return total_cu_template<DComplexGDL, DComplex>(static_cast<DComplexGDL*> (p0->Dup()), nan);
-          case GDL_COMPLEXDBL: if (downgradeDoubleResult) {
-              DComplexGDL* p0Cpx = static_cast<DComplexGDL*> (total_cu_template<DComplexDblGDL, DComplexDbl>(static_cast<DComplexDblGDL*> (p0->Dup()), nan));
-              Guard<DComplexGDL> guard(p0Cpx);
-              return (p0Cpx)->Convert2(GDL_COMPLEX, BaseGDL::COPY);
-            } else
-              return total_cu_template<DComplexDblGDL, DComplexDbl>(static_cast<DComplexDblGDL*> (p0->Dup()), nan);
-            // convert to double, total then return double or float...
-          case GDL_ULONG64:
-          case GDL_LONG64:
-          {
-            DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-            if (downgradeDoubleResult) {
-              DDoubleGDL* tmp = static_cast<DDoubleGDL*> (total_cu_template<DDoubleGDL, DDouble>(p0Double, false));
-              Guard<DDoubleGDL> guard(tmp);
-              return (tmp)->Convert2(GDL_FLOAT, BaseGDL::COPY);
-            } else
-              return total_cu_template<DDoubleGDL, DDouble>(p0Double, false);
-          }
-            // We use GDL_FLOAT for others
-          case GDL_BYTE:
-          case GDL_INT:
-          case GDL_UINT:
-          case GDL_LONG:
-          case GDL_ULONG:
-          {
-            DFloatGDL* p0Single = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-            return total_cu_template<DFloatGDL, DFloat>(p0Single, false);
-          }
-          default: assert(false);
-          }
-        }
-      }
-      assert(false);
-    }
-
-    // SUM Over a dimension.
-
-    // total over sumDim
-    dimension srcDim = p0->Dim();
-    SizeT srcRank = srcDim.Rank();
-
-    if (sumDim < 1 || sumDim > srcRank)
-      e->Throw(
-      "Array must have " + i2s(sumDim) +
-      " dimensions: " + e->GetParString(0));
-
-    // Preserve , fast , has preference .
-    if (preserve) {
-      if (!cumulative) {
-        switch (p0->Type()) {
-        case GDL_BYTE: return total_over_dim_template<DByteGDL>(static_cast<DByteGDL*> (p0), srcDim, sumDim - 1, false);
-        case GDL_INT: return total_over_dim_template<DIntGDL>(static_cast<DIntGDL*> (p0), srcDim, sumDim - 1, false);
-        case GDL_UINT: return total_over_dim_template<DUIntGDL>(static_cast<DUIntGDL*> (p0), srcDim, sumDim - 1, false);
-        case GDL_LONG: return total_over_dim_template<DLongGDL>(static_cast<DLongGDL*> (p0), srcDim, sumDim - 1, false);
-        case GDL_ULONG: return total_over_dim_template<DULongGDL>(static_cast<DULongGDL*> (p0), srcDim, sumDim - 1, false);
-        case GDL_LONG64: return total_over_dim_template<DLong64GDL>(static_cast<DLong64GDL*> (p0), srcDim, sumDim - 1, false);
-        case GDL_ULONG64: return total_over_dim_template<DULong64GDL>(static_cast<DULong64GDL*> (p0), srcDim, sumDim - 1, false);
-        case GDL_FLOAT: return total_over_dim_template<DFloatGDL>(static_cast<DFloatGDL*> (p0), srcDim, sumDim - 1, nan);
-        case GDL_DOUBLE: return total_over_dim_template<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), srcDim, sumDim - 1, nan);
-        case GDL_COMPLEX: return total_over_dim_template<DComplexGDL>(static_cast<DComplexGDL*> (p0), srcDim, sumDim - 1, nan);
-        case GDL_COMPLEXDBL: return total_over_dim_template<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), srcDim, sumDim - 1, nan);
-        default: assert(false);
-        }
-      } else {
-        switch (p0->Type()) {
-        case GDL_BYTE: return total_over_dim_cu_template<DByteGDL, DByte>(static_cast<DByteGDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_INT: return total_over_dim_cu_template<DIntGDL, DInt>(static_cast<DIntGDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_UINT: return total_over_dim_cu_template<DUIntGDL, DUInt>(static_cast<DUIntGDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_LONG: return total_over_dim_cu_template<DLongGDL, DLong>(static_cast<DLongGDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_ULONG: return total_over_dim_cu_template<DULongGDL, DULong>(static_cast<DULongGDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_LONG64: return total_over_dim_cu_template<DLong64GDL, DLong64>(static_cast<DLong64GDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_ULONG64: return total_over_dim_cu_template<DULong64GDL, DULong64>(static_cast<DULong64GDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_FLOAT: return total_over_dim_cu_template<DFloatGDL, DFloat>(static_cast<DFloatGDL*> (p0->Dup()), sumDim - 1, nan);
-        case GDL_DOUBLE: return total_over_dim_cu_template<DDoubleGDL, DDouble>(static_cast<DDoubleGDL*> (p0->Dup()), sumDim - 1, nan);
-        case GDL_COMPLEX: return total_over_dim_cu_template<DComplexGDL, DComplex>(static_cast<DComplexGDL*> (p0->Dup()), sumDim - 1, nan);
-        case GDL_COMPLEXDBL: return total_over_dim_cu_template<DComplexDblGDL, DComplexDbl>(static_cast<DComplexDblGDL*> (p0->Dup()), sumDim - 1, nan);
-        default: assert(false);
-        }
+    if (!NumericType(type)) e->Throw("Numeric expression required.");
+    // PRESERVE_TYPE takes priority over INTEGER and DOUBLE. For floating
+    // arithmetic DOUBLE selects the public result type. All sums use double.
+    const bool integerArithmetic = preserve ? IntType(type) : e->KeywordSet(intIx);
+    if (!integerArithmetic) {
+      const bool defaultDouble = type == GDL_DOUBLE || type == GDL_COMPLEXDBL ||
+                                 type == GDL_LONG64 || type == GDL_ULONG64;
+      const bool wideResult = preserve || !e->KeywordPresent(doubleIx) ? defaultDouble : e->KeywordSet(doubleIx);
+      const auto keep = [](auto x) { return x; };
+      const auto sumAll = [&](auto* src) {
+        return total_floating(src, sumDim, cumulative, wideResult, keep, keep);
+      };
+      const auto sumFloating = [&](auto* src) {
+        if (!nan) return sumAll(src);
+        const auto value = [](auto x) { return total_finite(x) ? x : decltype(x){}; };
+        const auto prefix = [](auto x) { return total_prefix_value(x); };
+        return total_floating(src, sumDim, cumulative, wideResult, value, prefix);
+      };
+      switch (type) {
+      case GDL_BYTE: return sumAll(static_cast<DByteGDL*>(p0));
+      case GDL_INT: return sumAll(static_cast<DIntGDL*>(p0));
+      case GDL_UINT: return sumAll(static_cast<DUIntGDL*>(p0));
+      case GDL_LONG: return sumAll(static_cast<DLongGDL*>(p0));
+      case GDL_ULONG: return sumAll(static_cast<DULongGDL*>(p0));
+      case GDL_LONG64: return sumAll(static_cast<DLong64GDL*>(p0));
+      case GDL_ULONG64: return sumAll(static_cast<DULong64GDL*>(p0));
+      case GDL_FLOAT: return sumFloating(static_cast<DFloatGDL*>(p0));
+      case GDL_DOUBLE: return sumFloating(static_cast<DDoubleGDL*>(p0));
+      case GDL_COMPLEX: return sumFloating(static_cast<DComplexGDL*>(p0));
+      case GDL_COMPLEXDBL: return sumFloating(static_cast<DComplexDblGDL*>(p0));
+      default: assert(false);
       }
     }
-    // Next, Integer Aritmetic
-    if (useIntegerArithmetic) {
-      if (!cumulative) {
-        switch (p0->Type()) {
-        case GDL_ULONG64: return total_over_dim_template<DULong64GDL>(static_cast<DULong64GDL*> (p0), srcDim, sumDim - 1, false);
-        case GDL_LONG64: return total_over_dim_template<DLong64GDL>(static_cast<DLong64GDL*> (p0), srcDim, sumDim - 1, false);
-          // We use GDL_LONG64 unless the input is GDL_ULONG64
-        case GDL_BYTE:
-        case GDL_INT:
-        case GDL_UINT:
-        case GDL_LONG:
-        case GDL_ULONG:
-        case GDL_FLOAT:
-        case GDL_DOUBLE:
-        case GDL_COMPLEX:
-        case GDL_COMPLEXDBL:
-          // Conver to Long64
-        {
-          DLong64GDL* p0L64 = static_cast<DLong64GDL*> (p0->Convert2(GDL_LONG64, BaseGDL::COPY));
-          Guard<DLong64GDL> guard(p0L64);
-          return total_over_dim_template<DLong64GDL>(p0L64, srcDim, sumDim - 1, false);
-        }
-        default: assert(false);
-        }
 
-      } else {
-        switch (p0->Type()) {
-        case GDL_ULONG64: return total_over_dim_cu_template<DULong64GDL,DULong64>(static_cast<DULong64GDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_LONG64: return total_over_dim_cu_template<DLong64GDL,DLong64>(static_cast<DLong64GDL*> (p0->Dup()), sumDim - 1, false);
-        case GDL_BYTE:
-        case GDL_INT:
-        case GDL_UINT:
-        case GDL_LONG:
-        case GDL_ULONG:
-        case GDL_FLOAT:
-        case GDL_DOUBLE:
-        case GDL_COMPLEX:
-        case GDL_COMPLEXDBL:
-        {
-          DLong64GDL* p0L64 = static_cast<DLong64GDL*> (p0->Convert2(GDL_LONG64, BaseGDL::COPY));
-          return total_over_dim_cu_template<DLong64GDL, DLong64>(p0L64, sumDim - 1, false);
-        }
-        default: assert(false);
-        }
-      }
-    } // integer result
-
-    // Next, upgrade single values, and downgrade result if needed
-    if (doublePrecision) {
-        if (!cumulative) {
-        switch (p0->Type()) {
-        case GDL_DOUBLE: return total_over_dim_template<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), srcDim, sumDim - 1, nan);
-        case GDL_COMPLEXDBL: return total_over_dim_template<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), srcDim, sumDim - 1, nan);
-          // We use GDL_DOUBLE for others
-        case GDL_FLOAT:
-          // Conver to Double
-        {
-          DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-          Guard<DDoubleGDL> guard(p0Double);
-          return total_over_dim_template<DDoubleGDL>(p0Double, srcDim, sumDim - 1, nan);
-        }
-        case GDL_ULONG64:
-        case GDL_LONG64:
-        case GDL_BYTE:
-        case GDL_INT:
-        case GDL_UINT:
-        case GDL_LONG:
-        case GDL_ULONG:
-          // Conver to Double
-        {
-          DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-          Guard<DDoubleGDL> guard(p0Double);
-          return total_over_dim_template<DDoubleGDL>(p0Double, srcDim, sumDim - 1, false);
-        }
-        case GDL_COMPLEX:
-        {
-          DComplexDblGDL* p0Double = static_cast<DComplexDblGDL*> (p0->Convert2(GDL_COMPLEXDBL, BaseGDL::COPY));
-          Guard<DComplexDblGDL> guard(p0Double);
-          return total_over_dim_template<DComplexDblGDL>(p0Double, srcDim, sumDim - 1, nan);
-        }
-        default: assert(false);
-        }
-      } else {
-        switch (p0->Type()) {
-        case GDL_DOUBLE: return total_over_dim_cu_template<DDoubleGDL, DDouble>(static_cast<DDoubleGDL*> (p0->Dup()), sumDim - 1, nan);
-        case GDL_COMPLEXDBL: return total_over_dim_cu_template<DComplexDblGDL, DComplexDbl>(static_cast<DComplexDblGDL*> (p0->Dup()), sumDim - 1, nan);
-          // We use GDL_DOUBLE for others
-        case GDL_FLOAT:
-          // Conver to Double
-        {
-          DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-          return total_over_dim_cu_template<DDoubleGDL, DDouble>(p0Double, sumDim - 1, nan);
-        }
-        case GDL_ULONG64:
-        case GDL_LONG64:
-        case GDL_BYTE:
-        case GDL_INT:
-        case GDL_UINT:
-        case GDL_LONG:
-        case GDL_ULONG:
-          // Conver to Double
-        {
-          DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-          return total_over_dim_cu_template<DDoubleGDL, DDouble>(p0Double, sumDim - 1, false);
-        }
-        case GDL_COMPLEX:
-        {
-          DComplexDblGDL* p0Cpx = static_cast<DComplexDblGDL*> (p0->Convert2(GDL_COMPLEXDBL, BaseGDL::COPY));
-          return total_over_dim_cu_template<DComplexDblGDL, DComplexDbl>(p0Cpx, sumDim - 1, nan);
-        }
-        default: assert(false);
-        }
-      }
-    }// promote to double
-    else { //does not promote, but eventually downgrade double results if downgradeDoubleResult is true
-      if (!cumulative) {
-        switch (p0->Type()) {
-        case GDL_FLOAT: return total_over_dim_template<DFloatGDL>(static_cast<DFloatGDL*> (p0), srcDim, sumDim - 1, nan);
-        case GDL_DOUBLE:
-        {
-          if (downgradeDoubleResult) {
-            return (total_over_dim_template<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), srcDim, sumDim - 1, nan))->Convert2(GDL_FLOAT, BaseGDL::COPY);
-          } else return total_over_dim_template<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), srcDim, sumDim - 1, nan);
-        }
-        case GDL_COMPLEX: return total_over_dim_template<DComplexGDL>(static_cast<DComplexGDL*> (p0), srcDim, sumDim - 1, nan);
-        case GDL_COMPLEXDBL: if (downgradeDoubleResult) {
-            return (total_over_dim_template<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), srcDim, sumDim - 1, nan))->Convert2(GDL_COMPLEX, BaseGDL::COPY);
-          } else return total_over_dim_template<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), srcDim, sumDim - 1, nan);
-          // convert to double, total_over_dim then return double or float...
-        case GDL_ULONG64:
-        case GDL_LONG64:
-        {
-          DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-          Guard<DDoubleGDL> guard(p0Double);
-          if (downgradeDoubleResult) {
-            return (total_over_dim_template<DDoubleGDL>(p0Double, srcDim, sumDim - 1, false))->Convert2(GDL_FLOAT, BaseGDL::COPY);
-          } else return total_over_dim_template<DDoubleGDL>(p0Double, srcDim, sumDim - 1, false);
-        }
-          // We use GDL_FLOAT for others
-        case GDL_BYTE:
-        case GDL_INT:
-        case GDL_UINT:
-        case GDL_LONG:
-        case GDL_ULONG:
-        {
-          DFloatGDL* p0Single = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-          Guard<DFloatGDL> guard(p0Single);
-          return total_over_dim_template<DFloatGDL>(p0Single, srcDim, sumDim - 1, false);
-        }
-        default: assert(false);
-        }
-      } else {
-        switch (p0->Type()) {
-        case GDL_FLOAT: return total_over_dim_cu_template<DFloatGDL, DFloat>(static_cast<DFloatGDL*> (p0->Dup()), sumDim - 1, nan);
-        case GDL_DOUBLE:
-        {
-          if (downgradeDoubleResult) {
-            DDoubleGDL* tmp = static_cast<DDoubleGDL*> (total_over_dim_cu_template<DDoubleGDL, DDouble>(static_cast<DDoubleGDL*> (p0->Dup()), sumDim - 1, nan));
-            Guard<DDoubleGDL> guard(tmp);
-            return tmp->Convert2(GDL_FLOAT, BaseGDL::COPY);
-          } else return total_over_dim_cu_template<DDoubleGDL, DDouble>(static_cast<DDoubleGDL*> (p0->Dup()), sumDim - 1, nan);
-        }
-        case GDL_COMPLEX: return total_over_dim_cu_template<DComplexGDL, DComplex>(static_cast<DComplexGDL*> (p0->Dup()), sumDim - 1, nan);
-        case GDL_COMPLEXDBL: if (downgradeDoubleResult) {
-            DComplexDblGDL* tmp = static_cast<DComplexDblGDL*> (total_over_dim_cu_template<DComplexDblGDL, DComplexDbl>(static_cast<DComplexDblGDL*> (p0->Dup()), sumDim - 1, nan));
-            Guard<DComplexDblGDL> guard(tmp);
-            return tmp->Convert2(GDL_COMPLEX, BaseGDL::COPY);
-          } else return total_over_dim_cu_template<DComplexDblGDL, DComplexDbl>(static_cast<DComplexDblGDL*> (p0->Dup()), sumDim - 1, nan);
-          // convert to double, total_over_dim then return double or float...
-        case GDL_ULONG64:
-        case GDL_LONG64:
-        {
-          DDoubleGDL* p0Double = static_cast<DDoubleGDL*> (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-          if (downgradeDoubleResult) {
-            Guard<DDoubleGDL> guard(p0Double);
-            return (total_over_dim_cu_template<DDoubleGDL, DDouble>(p0Double, sumDim - 1, false))->Convert2(GDL_FLOAT, BaseGDL::COPY);
-          } else return total_over_dim_cu_template<DDoubleGDL, DDouble>(p0Double, sumDim - 1, false);
-        }
-          // We use GDL_FLOAT for others
-        case GDL_BYTE:
-        case GDL_INT:
-        case GDL_UINT:
-        case GDL_LONG:
-        case GDL_ULONG:
-        {
-          DFloatGDL* p0Single = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-          return total_over_dim_cu_template<DFloatGDL, DFloat>(p0Single, sumDim - 1, false);
-        }
-        default: assert(false);
-        }
+    // ULONG64 retains its type under /INTEGER. The other converted
+    // integer results use LONG64.
+    if (preserve || type == GDL_ULONG64 || type == GDL_LONG64) {
+      switch (type) {
+      case GDL_BYTE: return total_integer_result(static_cast<DByteGDL*>(p0), sumDim, cumulative);
+      case GDL_INT: return total_integer_result(static_cast<DIntGDL*>(p0), sumDim, cumulative);
+      case GDL_UINT: return total_integer_result(static_cast<DUIntGDL*>(p0), sumDim, cumulative);
+      case GDL_LONG: return total_integer_result(static_cast<DLongGDL*>(p0), sumDim, cumulative);
+      case GDL_ULONG: return total_integer_result(static_cast<DULongGDL*>(p0), sumDim, cumulative);
+      case GDL_LONG64: return total_integer_result(static_cast<DLong64GDL*>(p0), sumDim, cumulative);
+      case GDL_ULONG64: return total_integer_result(static_cast<DULong64GDL*>(p0), sumDim, cumulative);
+      default: assert(false);
       }
     }
-    assert(false);
-    return NULL;
+    if (!sumDim && !cumulative) {
+      switch (type) {
+      case GDL_BYTE: return total_integer_input<DLong64GDL>(static_cast<DByteGDL*>(p0));
+      case GDL_INT: return total_integer_input<DLong64GDL>(static_cast<DIntGDL*>(p0));
+      case GDL_UINT: return total_integer_input<DLong64GDL>(static_cast<DUIntGDL*>(p0));
+      case GDL_LONG: return total_integer_input<DLong64GDL>(static_cast<DLongGDL*>(p0));
+      case GDL_ULONG: return total_integer_input<DLong64GDL>(static_cast<DULongGDL*>(p0));
+      default: break; // Convert floating inputs using GDL's integer conversion.
+      }
+    }
+    std::unique_ptr<DLong64GDL> integers(static_cast<DLong64GDL*>(p0->Convert2(GDL_LONG64, BaseGDL::COPY)));
+    if (cumulative) return total_integer_prefix(integers.release(), sumDim);
+    return total_integer_result(integers.get(), sumDim, false);
   }
 
 

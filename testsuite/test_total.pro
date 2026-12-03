@@ -15,125 +15,53 @@
 ; - 2020-JUN-03 : AC. Add a test to trigged bug report #775
 ;
 ; ---------------------------------------
-; Script : regression-total
-pro regression, a
-;
-; AC 2018 March : this part of the test should be recycle ... TODO !!!
-;
-
-print, 'Testing '+size(a, /tname)+':'
-; help, total(a), total(a, /NaN), total(a, /cumul), total(a, /cumul, /NaN), output = output
-; print, output
-; help, total(a, /double), total(a, /NaN, /double), total(a, /cumul, /double), total(a, /cumul, /NaN, /double), output=output
-; print, output
-; help, total(a, 1), total(a, 1, /NaN), total(a, 1, /cumul), total(a, 1, /cumul, /NaN), output=output
-; print, output
-; help, total(a, 1, /double), total(a, 1, /NaN, /double), total(a, 1, /cumul, /double), total(a, 1, /cumul, /NaN, /double), output=output
-; print, output
-; help, total(a, 2), total(a, 2, /NaN), total(a, 2, /cumul), total(a, 2, /cumul, /NaN), output=output
-; print, output
-; help, total(a, 2, /double), total(a, 2, /NaN, /double), total(a, 2, /cumul, /double), total(a, 2, /cumul, /NaN, /double), output=output
-; print, output
-; help, total(a, 3), total(a, 3, /NaN), total(a, 3, /cumul), total(a, 3, /cumul, /NaN), output=output
-; print, output
-; help, total(a, 3, /double), total(a, 3, /NaN, /double), total(a, 3, /cumul, /double), total(a, 3, /cumul, /NaN, /double), output=output
-; print, output
-
- print, '-- 1' & print, total(a)
- print, '-- 2' & print, total(a, /NaN)
- print, '-- 3' & print, total(a, /cumul)
- print, '-- 4' & print, total(a, /cumul, /NaN)
- print, '-- 5' & print, total(a, /double)
- print, '-- 6' & print, total(a, /NaN, /double)
- print, '-- 7' & print, total(a, /cumul, /double)
- print, '-- 8' & print, total(a, /cumul, /NaN, /double)
-
- print, '==========================================='
- print, '-- 9' & print, total(a, 1)
- print, '-- 10' & print, total(a, 1, /NaN)
- print, '-- 11' & print, total(a, 1, /cumul)
- print, '-- 12' & print, total(a, 1, /cumul, /NaN)
- print, '-- 13' & print, total(a, 1, /double)
- print, '-- 14' & print, total(a, 1, /NaN, /double)
- print, '-- 15' & print, total(a, 1, /cumul, /double)
- print, '-- 16' & print, total(a, 1, /cumul, /NaN, /double)
- 
- print, '==========================================='
-
- print, '-- 17' & print, total(a, 2)
- print, '-- 18' & print, total(a, 2, /NaN)
- print, '-- 19' & print, total(a, 2, /cumul)
- print, '-- 20' & print, total(a, 2, /cumul, /NaN)
- print, '-- 21' & print, total(a, 2, /double)
- print, '-- 22' & print, total(a, 2, /NaN, /double)
- print, '-- 23' & print, total(a, 2, /cumul, /double)
- print, '-- 24' & print, total(a, 2, /cumul, /NaN, /double)
-
- print, '==========================================='
-
- print, '-- 25' & print, total(a, 3)
- print, '-- 26' & print, total(a, 3, /NaN)
- print, '-- 27' & print, total(a, 3, /cumul)
- print, '-- 28' & print, total(a, 3, /cumul, /NaN)
- print, '-- 29' & print, total(a, 3, /double)
- print, '-- 30' & print, total(a, 3, /NaN, /double)
- print, '-- 31' & print, total(a, 3, /cumul, /double)
- print, '-- 32' & print, total(a, 3, /cumul, /NaN, /double)
-
-end
-
 pro TEST_TOTAL_NAN_INF, cumul_errors, test=test, verbose=verbose
-;
-print, 'AC 2018 March : this part of the test should be recycle ... TODO !!!'
+  compile_opt idl2
+  errors = 0
+  ; Issue #2255: one bad point in the first column, all finite in the second.
+  z = reform([1., !values.f_nan, 3., 4., 5., 6.], 3, 2)
+  modes = ['default', 'NAN=0']
+  for mode = 0, 1 do begin
+    if mode eq 0 then begin
+      scalar = total(z)
+      cols = total(z, 1)
+      running = total(z, /cumulative)
+      running_cols = total(z, 1, /cumulative)
+    endif else begin
+      scalar = total(z, nan=0)
+      cols = total(z, 1, nan=0)
+      running = total(z, /cumulative, nan=0)
+      running_cols = total(z, 1, /cumulative, nan=0)
+    endelse
+    if ~finite(scalar, /nan) then errors_add, errors, 'scalar sum, ' + modes[mode]
+    if ~finite(cols[0], /nan) || cols[1] ne 15 then $
+      errors_add, errors, 'dimension sum, ' + modes[mode]
+    if running[0] ne 1 || ~array_equal(finite(running[1:5], /nan), replicate(1b, 5)) then $
+      errors_add, errors, 'cumulative sum, ' + modes[mode]
+    if running_cols[0] ne 1 || ~array_equal(finite(running_cols[1:2], /nan), [1b, 1b]) || $
+       ~array_equal(running_cols[*,1], [4., 9., 15.]) then $
+      errors_add, errors, 'cumulative dimension sum, ' + modes[mode]
+  endfor
 
-;BANNER_FOR_TESTSUITE, pref='TEST_TOTAL_NAN_INF', 'unfinished !', 1000
-; unfinished !
-return
+  if total(z, /nan) ne 19 || ~array_equal(total(z, 1, /nan), [4., 15.]) then $
+    errors_add, errors, 'filtered scalar or dimension sum'
+  if ~array_equal(total(z, /cumulative, /nan), reform([1., 1., 4., 8., 13., 19.], 3, 2)) then $
+    errors_add, errors, 'filtered cumulative sum'
+  if ~array_equal(total(z, 1, /cumulative, /nan), reform([1., 1., 4., 4., 9., 15.], 3, 2)) then $
+    errors_add, errors, 'filtered cumulative dimension sum'
 
-;; we need a way to know whether IDL or GDL is running...
-DEFSYSV, '!gdl', exists=isGDL
+  inf = !values.d_infinity
+  for sign = -1, 1, 2 do begin
+    if ~finite(total([1d, sign*inf]), /infinity, sign=sign) then $
+      errors_add, errors, 'infinity propagation'
+  endfor
+  missing = [!values.d_nan, inf, -inf]
+  if total([1d, missing, 2d], /double, /nan) ne 3d || total(missing, /nan) ne 0d then $
+    errors_add, errors, 'filtered double sum'
 
-;filename = (isGDL?'gdl':'idl'+strtrim(!version.release,1))+$
-;           '-test-total.txt'
-;journal, filename
- 
- a = bytarr(3, 3, 3)+1b
- regression, a
- 
- a = findgen(3, 3, 3)
- a[0,0,0] = !values.f_nan
- a[1,1,0] = !values.f_infinity
- a[2,1,0] = -!values.f_infinity
- a[0,2,1] = !values.f_nan
- a[2,0,2] = !values.f_nan
- regression, a
-
- a = dindgen(3, 3, 3)
- a[0,0,0] = !values.d_nan
- a[0,1,1] = !values.d_infinity
- a[2,0,1] = -!values.d_infinity
- a[0,2,1] = !values.d_nan
- a[2,2,2] = !values.d_nan
- regression, a
-
- a = complexarr(3, 3, 3)+1
- a[0,0,0] = complex(3, !values.f_nan)
- a[1,1,0] = complex(!values.f_nan, !values.f_infinity)
- a[2,1,0] = complex(0, -!values.f_infinity)
- a[0,2,1] = complex(78, !values.f_nan)
- a[2,0,2] = complex(!values.f_infinity, 40)
- regression, a
- 
- a = dcomplexarr(3, 3, 3)+1
- a[0,0,0] = complex(3, !values.d_nan)
- a[1,1,0] = complex(!values.d_nan, !values.d_infinity)
- a[2,1,0] = complex(0, -!values.d_infinity)
- a[0,2,1] = complex(78, !values.d_nan)
- a[2,0,2] = complex(!values.d_infinity, 40)
- regression, a
-
-; journal
- 
+  banner_for_testsuite, 'TEST_TOTAL_NAN_INF', errors, /short, verb=verbose
+  errors_cumul, cumul_errors, errors
+  if keyword_set(test) then stop
 end
 ;
 ; -----------------------------------------------------------------
@@ -338,19 +266,165 @@ if KEYWORD_set(test) then STOP
 ;
 end
 ;
+pro TEST_TOTAL_PRECISION, cumul_errors, test=test, verbose=verbose
+  compile_opt idl2
+  errors = 0
+  saved_cpu = !cpu
+  samples = sin(dindgen(12345) / 17d)
+  samples[1024] = !values.d_nan
+  for threads = 1, 4, 3 do begin
+    cpu, tpool_nthreads=threads, tpool_min_elts=1, tpool_max_elts=0
+    ; Each small term is below half an ulp at 1. Their sum is representable.
+    small = 2d^(-54)
+    x = dblarr(4097)
+    x[0] = 1d
+    x[1024:*] = small
+    expected = 1d + 3073d * small
+    if total(x) ne expected || total(x, /nan) ne expected then $
+      errors_add, errors, 'small double contributions'
+    if ~array_equal(total(reform([x, x], 4097, 2), 1), [expected, expected]) then $
+      errors_add, errors, 'small double contributions along dimension one'
+
+    if size(total(x, double=0), /type) ne 4 || size(total(x, /preserve_type), /type) ne 5 then $
+      errors_add, errors, 'floating result type'
+    if threads eq 1 then serial = total(samples, /nan) else $
+      if total(samples, /nan) ne serial then errors_add, errors, 'thread-dependent real sum'
+    for kind = 0, 1 do begin
+      ; Each fractional term converts to 1. At 2^24 (FLOAT) or 2^53
+      ; (DOUBLE), a floating accumulator cannot represent a unit increment.
+      if kind eq 0 then begin
+        machine = machar()
+        exponent = 24
+        terms = replicate(1.75, 10)
+      endif else begin
+        machine = machar(/double)
+        exponent = 53
+        terms = replicate(1.75d, 10)
+      endelse
+      terms[0] = 2LL^exponent
+      expected_integer = 2LL^exponent + 9LL
+      if total(terms, /integer) ne expected_integer || total(terms, 1, /integer) ne expected_integer then $
+        errors_add, errors, 'integer sum of ' + size(terms, /tname)
+      if total([terms[1], -terms[1] / 2], /integer) ne 1LL then $
+        errors_add, errors, 'convert each fractional ' + size(terms, /tname) + ' before summing'
+      m = machine.xmax
+      ; FLOAT's double accumulator can represent both partial sums.
+      if kind eq 0 then begin
+        x = [m, m, -m, 0*m, -m]
+        if total(x) ne 0 || total(x, /nan) ne 0 then errors_add, errors, 'intermediate overflow in FLOAT'
+      endif
+      if ~finite(total([m, m], /nan), /infinity, sign=1) then $
+        errors_add, errors, 'final overflow in ' + size(m, /tname)
+      tiny = machine.xmin * machine.eps
+      if tiny eq 0 || total([tiny, tiny, -tiny]) ne tiny then $
+        errors_add, errors, 'subnormal sum in ' + size(m, /tname)
+    endfor
+    x = replicate(1., 4096)
+    x[0] = 1.e8
+    x[-1] = -1.e8
+    if total(x) ne 4094 || total(x, /double) ne 4094d then $
+      errors_add, errors, 'single precision cancellation'
+    c = complex(x, -x)
+    if total(c) ne complex(4094, -4094) || total(c, /double) ne dcomplex(4094, -4094) then $
+      errors_add, errors, 'complex cancellation'
+    if size(total(c, /preserve_type), /type) ne 6 || size(total(c, /double), /type) ne 9 then $
+      errors_add, errors, 'complex result type'
+  endfor
+  cpu, restore=saved_cpu
+  banner_for_testsuite, 'TEST_TOTAL_PRECISION', errors, /short, verb=verbose
+  errors_cumul, cumul_errors, errors
+  if keyword_set(test) then stop
+end
+
+pro TEST_TOTAL_SINGLE, cumul_errors, test=test, verbose=verbose
+  compile_opt idl2
+  errors = 0
+  ; 2^24 + 1 rounds to 2^24 in FLOAT. The next prefix must recover the 1.
+  x = [16777216., 1., -16777216., 4., -4., 3., -3.]
+  prefix = [x[0], x[0], 1., 5., 1., 4., 1.]
+  for kind = 0, 1 do begin
+    if kind eq 0 then begin
+      input = x
+      prefixes = prefix
+    endif else begin
+      input = complex(x, -x)
+      prefixes = complex(prefix, -prefix)
+    endelse
+    m = reform([input, input], n_elements(x), 2)
+    expected = reform([prefixes, prefixes], n_elements(x), 2)
+    totals = replicate(prefixes[-1], 2)
+    if ~array_equal(total(input, /cumulative), prefixes) || $
+       ~array_equal(total(m, 1, /cumulative, /preserve_type), expected) || $
+       ~array_equal(total(transpose(m), 2, /cumulative, /nan), transpose(expected)) then $
+      errors_add, errors, 'double accumulation of ' + size(input, /tname) + ' prefixes'
+    if ~array_equal(total(m, 1), totals) || ~array_equal(total(transpose(m), 2), totals) then $
+      errors_add, errors, 'double accumulation of ' + size(input, /tname) + ' slices'
+    if size(total(m, 2, /cumulative), /type) ne size(input, /type) then $
+      errors_add, errors, 'cumulative result type'
+    if kind eq 0 then wide = double(m) else wide = dcomplex(m)
+    if ~array_equal(total(wide, 1, /cumulative, double=0), expected) then $
+      errors_add, errors, 'explicit single result from ' + size(wide, /tname)
+  endfor
+
+  m = (machar()).xmax
+  y = total([m, m, -m], /cumulative)
+  if ~finite(y[1], /infinity, sign=1) || y[2] ne m then $
+    errors_add, errors, 'single output overflow fed back into the next prefix'
+
+  ; Each LONG must reach the double accumulator before any rounding to FLOAT.
+  i = [16777217L, -16777216L]
+  m = reform([i, i], 2, 2)
+  expected = [16777216., 1.]
+  if ~array_equal(total(i, /cumulative), expected) || $
+     ~array_equal(total(transpose(m), 2), [1., 1.]) then $
+    errors_add, errors, 'LONG input to a single precision result'
+
+  banner_for_testsuite, 'TEST_TOTAL_SINGLE', errors, /short, verb=verbose
+  errors_cumul, cumul_errors, errors
+  if keyword_set(test) then stop
+end
+
 pro TEST_TOTAL_COMPLEX, cumul_errors, test=test, verbose=verbose
 
-nbps=0
+  compile_opt idl2
+  errors = 0
+  n = 4096L
+  saved_cpu = !cpu
+  cpu, tpool_nthreads=(4 < !cpu.hw_ncpu), tpool_min_elts=1, tpool_max_elts=0
+  for kind = 0, 1 do begin
+    re = [1d, !values.d_nan, 5d, !values.d_infinity]
+    im = [2d, 3d, -!values.d_infinity, 7d]
+    if kind eq 0 then c = complex(re, im) else c = dcomplex(re, im)
+    m = reform(c, 2, 2)
+    raw = total(c)
+    if ~finite(real_part(raw), /nan) || ~finite(imaginary(raw), /infinity, sign=-1) then $
+      errors_add, errors, 'unfiltered ' + size(c, /tname)
+    if total(c, /nan) ne dcomplex(1, 2) || $
+       ~array_equal(total(m, 1, /nan), [dcomplex(1, 2), 0]) || $
+       ~array_equal(total(m, 2, /nan), [dcomplex(1, 2), 0]) then $
+      errors_add, errors, 'missing complex observations in ' + size(c, /tname)
+    running = dcomplex([1, 1, 6, 6], [2, 5, 5, 12])
+    running_cols = reform(dcomplex([1, 1, 5, 5], [2, 5, 0, 7]), 2, 2)
+    if ~array_equal(total(c, /nan, /cumulative), running) || $
+       ~array_equal(total(m, 1, /nan, /cumulative), running_cols) then $
+      errors_add, errors, 'missing complex components in cumulative ' + size(c, /tname)
 
-r = [1,2,3]
-i = [4,5,6]
-c = COMPLEX(r, i)
-tot = total(c, /cumulative)
+    if kind eq 0 then x = replicate(complex(1, 2), n) else x = replicate(dcomplex(1, 2), n)
+    x[0] = dcomplex(!values.d_nan, !values.d_infinity)
+    expected = dcomplex(n-1, 2*(n-1))
+    ; Both components sum exactly, regardless of how the work is divided.
+    for run = 1, 64 do begin
+      if total(x, /nan) ne expected then begin
+        errors_add, errors, 'parallel /NAN sum of ' + size(x, /tname)
+        break
+      endif
+    endfor
+  endfor
+  cpu, restore=saved_cpu
 
-BANNER_FOR_TESTSUITE, 'TEST_TOTAL_COMPLEX', nbps, /short
-ERRORS_CUMUL, cumul_errors, nbps
-if KEYWORD_set(test) then STOP
-;
+  banner_for_testsuite, 'TEST_TOTAL_COMPLEX', errors, /short, verb=verbose
+  errors_cumul, cumul_errors, errors
+  if keyword_set(test) then stop
 end
 ; -----------------------------------------------------------------
 ;
@@ -364,6 +438,12 @@ endif
 cumul_errors=0
 ;
 TEST_TOTAL_NAN_INF, cumul_errors, test=test, verbose=verbose
+;
+TEST_TOTAL_PRECISION, cumul_errors, test=test, verbose=verbose
+;
+TEST_TOTAL_SINGLE, cumul_errors, test=test, verbose=verbose
+;
+TEST_TOTAL_COMPLEX, cumul_errors, test=test, verbose=verbose
 ;
 TEST_TOTAL_LARGE, cumul_errors, test=test, verbose=verbose
 ;
