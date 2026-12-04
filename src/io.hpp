@@ -43,6 +43,12 @@
 
 #include "gdlexception.hpp"
 
+// libc++ (macOS) writes big blocks in pieces of its small default file
+// buffer (about 4 KB): give each file a 64 KB buffer.
+#if defined(_LIBCPP_VERSION) && !defined(GDL_FILE_BUFFER)
+#define GDL_FILE_BUFFER
+#endif
+
 
 // the file IO system consists of 128 GDLStream objects
 
@@ -59,6 +65,9 @@ public:
   enum class FileAccess { Untracked, Initial, Read, Write };
 private:
   FileAccess lastFileAccess = FileAccess::Untracked;
+#ifdef GDL_FILE_BUFFER
+  std::vector<char> fileBuf; // buffer of fStream, declared first so it is destroyed after it
+#endif
   // The fstreams borrow these buffers when connected to a child process.
   std::unique_ptr<std::streambuf> pipeInput, pipeOutput;
   std::unique_ptr<std::fstream> fStream, ofStream;

@@ -26,6 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include "gdlbyteswap.hpp"
 
 
 #include "ofmt.hpp"
@@ -1345,11 +1346,14 @@ ostream& Data_<Sp>::Write( ostream& os, bool swapEndian, bool compress, XDR *xdr
   if (swapEndian && sizeof(Ty) != 1) {
     // Complex values swap each component independently.
     constexpr size_t width = Sp::IS_COMPLEX ? sizeof(Ty) / 2 : sizeof(Ty);
-    std::array<char, width> word;
+    // by blocks, in a buffer: the data itself must not change
+    char swapBuf[gdlswap::BLOCK];
     auto* bytes = reinterpret_cast<const char*>(&(*this)[0]);
-    for (SizeT offset = 0; offset < count * sizeof(Ty); offset += width) {
-      std::reverse_copy(bytes + offset, bytes + offset + width, word.begin());
-      os.write(word.data(), word.size());
+    const SizeT nBytes = count * sizeof(Ty);
+    for (SizeT offset = 0; offset < nBytes; offset += gdlswap::BLOCK) {
+      const SizeT n = std::min<SizeT>(gdlswap::BLOCK, nBytes - offset);
+      gdlswap::copySwapped(swapBuf, bytes + offset, n, width);
+      os.write(swapBuf, n);
     }
   } else if (xdrs != nullptr) {
     // XDR encodes 16-bit integers in a 4-byte word.
@@ -1476,11 +1480,12 @@ bool compress, XDR *xdrs ) {
   if (swapEndian && sizeof(Ty) != 1) {
     // Complex values swap each component independently.
     constexpr size_t width = Sp::IS_COMPLEX ? sizeof(Ty) / 2 : sizeof(Ty);
-    std::array<char, width> word;
+    // by blocks, swapped in place
     auto* bytes = reinterpret_cast<char*>(&(*this)[0]);
-    for (SizeT offset = 0; offset < count * sizeof(Ty); offset += width) {
-      if (!is.read(word.data(), word.size())) break;
-      std::reverse_copy(word.begin(), word.end(), bytes + offset);
+    const SizeT nBytes = count * sizeof(Ty);
+    for (SizeT offset = 0; offset < nBytes && is.good(); offset += gdlswap::BLOCK) {
+      is.read(bytes + offset, std::min<SizeT>(gdlswap::BLOCK, nBytes - offset));
+      gdlswap::copySwapped(bytes + offset, bytes + offset, is.gcount(), width);
     }
   } else if (xdrs != nullptr) {
     // XDR encodes 16-bit integers in a 4-byte word.

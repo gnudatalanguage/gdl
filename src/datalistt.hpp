@@ -257,6 +257,17 @@ public:
   {
     return env[ix].IsDefined();
   }
+  // take a local variable (or a parameter passed by value) out of the list,
+  // so that it is not deleted with the environment. Returns NULL for a
+  // parameter passed by reference (owned by the caller) or an undefined variable.
+  BaseGDL* StealLocal( const SizeT ix)
+  {
+    if( !env[ ix].IsP() || env[ ix].P() == NullGDL::GetSingleInstance())
+      return NULL;
+    BaseGDL* p = env[ ix].P();
+    env[ ix].NullP();
+    return p;
+  }
   BaseGDL*& operator[]( const SizeT ix)
   {
     if( env[ ix].IsPP() )

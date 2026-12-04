@@ -2112,7 +2112,13 @@ RetCode   RETFNode::Run()
     if ( actualCallContext == EnvUDT::RFUNCTION)
     {
       // pure r-function
-      BaseGDL* e=_t->Eval(); //ProgNode::interpreter->expr(_t);
+      BaseGDL* e = NULL;
+      // "return, var" with a local variable: give it to the caller instead of
+      // copying it, the environment is destroyed just after anyway
+      if( _t->getType() == GDLTokenTypes::VAR)
+        e = callStackBack->StealLocal( _t->GetVarIx());
+      if( e == NULL)
+        e=_t->Eval(); //ProgNode::interpreter->expr(_t);
       interpreter->SetRetTree( _t->getNextSibling()); // ???
 
       assert(ProgNode::interpreter->returnValue == NULL);
