@@ -165,6 +165,24 @@ if (TOTAL(ABS(a-expected)) GT tolerance) then $
    ERRORS_ADD, errors, 'FUNC_MY_FUNC valeur (input)'
 if KEYWORD_SET(verbose) then print, com, status, a, expected
 ;
+; CompileFlags controls output. The syntax error must still replace any previous error.
+for quiet=0,1 do begin
+   if quiet then MESSAGE, 'previous error', /CONTINUE, /NOPRINT else MESSAGE, /RESET
+   status=EXECUTE('value=)', quiet)
+   if (status NE 0) OR (!ERROR_STATE.MSG NE 'Syntax error.') OR $
+      (!ERROR_STATE.NAME NE 'IDL_M_BADSYNTAX') OR (!ERROR_STATE.CODE NE -40) OR $
+      (!ERROR_STATE.BLOCK NE 'IDL_MBLK_CORE') then $
+      ERRORS_ADD, errors, 'EXECUTE syntax error, CompileFlags='+STRTRIM(quiet, 2)
+endfor
+;
+; Other compile errors also replace it. IDL: IDL_M_WRGNUMARGS, -90,
+; 'SIN: Incorrect number of arguments.'; GDL keeps its own name and text.
+MESSAGE, 'previous error', /CONTINUE, /NOPRINT
+status=EXECUTE('value=SIN(1,2)', 1)
+if (status NE 0) OR (STRPOS(!ERROR_STATE.MSG, 'SIN:') LT 0) OR $
+   (!ERROR_STATE.NAME EQ 'IDL_M_USER_ERR') OR (!ERROR_STATE.CODE GE 0) then $
+   ERRORS_ADD, errors, 'EXECUTE compile error'
+;
 ; ----- final ----
 ;
 BANNER_FOR_TESTSUITE, 'TEST_BASIC_EXECUTE', errors, /short

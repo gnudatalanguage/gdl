@@ -146,17 +146,26 @@ CLEANUP_INTERACTIVE_CHECK, context, 'array cleanup stops at first failure', [ $
    'EXIT'], errors, REQUIRED=['first deferred cleanup failure', 'CLEANUP_MULTIPLE_OK'], $
    FORBIDDEN=['second deferred cleanup failure']
 
+; IDL documents that a reset frees heap objects without calling CLEANUP.
+; GDL calls CLEANUP, so only GDL must report the failure.
+DEFSYSV, '!GDL', EXISTS=is_gdl
+cleanup_error='CLEANUP_EXCEPTION_OBJECT::CLEANUP: reset cleanup failure'
 foreach reset, ['.RESET_SESSION', '.FULL_RESET_SESSION'] do begin
    foreach mode, [0, 2] do begin ; failing and successful CLEANUP
       for on_error=0,1 do begin
          name=reset+', mode='+STRTRIM(mode, 2)+', ON_ERROR='+STRTRIM(on_error, 2)
          required=['CLEANUP_RESET_OK']
-         if mode EQ 0 then required=[required, 'reset cleanup failure']
+         forbidden=cleanup_error
+         if is_gdl AND (mode EQ 0) then begin
+            required=[required, cleanup_error]
+            forbidden=!NULL
+         endif
          CLEANUP_INTERACTIVE_CHECK, context, name, [ $
             "RESOLVE_ROUTINE, 'test_cleanup_exceptions'", $
             'reset_sentinel=42', $
             "reset_object=OBJ_NEW('cleanup_exception_object', "+STRTRIM(mode, 2)+ $
                ", 'reset cleanup failure')", $
+            'if ~OBJ_VALID(reset_object) then EXIT, status=5', $
             'ON_ERROR, '+STRTRIM(on_error, 2), $
             reset, $
             'RETALL', $
@@ -165,7 +174,7 @@ foreach reset, ['.RESET_SESSION', '.FULL_RESET_SESSION'] do begin
             'if SCOPE_LEVEL() NE 1 then EXIT, status=3', $
             "if EXECUTE('value=42') NE 1 then EXIT, status=4", $
             "PRINT, 'CLEANUP_RESET_OK'", $
-            'EXIT'], errors, REQUIRED=required
+            'EXIT'], errors, REQUIRED=required, FORBIDDEN=forbidden
       endfor
    endforeach
 endforeach

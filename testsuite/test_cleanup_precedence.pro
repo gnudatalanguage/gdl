@@ -25,10 +25,6 @@ pro acp_obj::defuse
   self.mode = 0
 end
 
-function acp_obj::drop
-  return, acp_drop()
-end
-
 function acp_obj::local_drop
   local = obj_new('acp_obj', 'A', 1)
   return, 1
@@ -215,12 +211,13 @@ pro acp_test_call_paths, errors
     'value=receiver->parent_drop()+acp_rhs(0)', $
     "value=call_method('local_drop', receiver)+acp_rhs(0)", $
     'acp_sink, acp_reference_fail(), reached', $
-    'acp_reference_fail()=123', $
+    '(acp_reference_fail())=123', $
     "value=n_elements(obj_new('acp_obj', 'A', 1))+acp_rhs(0)"]
   foreach command, commands do begin
     value = -99
     reached = 0
     events = ['']
+    message, /reset
     status = execute(command)
     if status ne 0 then errors_add, errors, 'cleanup call status: '+command
     if value ne -99 then errors_add, errors, 'assigned result after cleanup: '+command
