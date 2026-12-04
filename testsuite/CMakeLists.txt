@@ -48,10 +48,17 @@ if(TEST test_finite.pro)
 endif()
 set_tests_properties(${TESTS} PROPERTIES ENVIRONMENT "LC_COLLATE=C;GDL_PATH=${BASE_SOURCE}/testsuite/${PATH_SEP}${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/CMprocedures/${PATH_SEP}${BASE_SOURCE}/src/pro/dicom/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
 
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME test_save_restore_offsets
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_save_restore_offsets.py" ${GDL_BINARY})
+  set_tests_properties(test_save_restore_offsets PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=")
+endif()
+
 # These isolated build-system tests need no optional GDL libraries. Their C
 # executable fixture uses POSIX APIs, so register them on POSIX hosts only.
 if(UNIX)
-  find_package(Python3 QUIET COMPONENTS Interpreter)
   find_program(GDL_TEST_NINJA NAMES ninja ninja-build)
   if(Python3_Interpreter_FOUND AND GDL_TEST_NINJA)
     add_test(NAME test_build_helpers

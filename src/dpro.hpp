@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <vector>
 #include <map>
+#include <memory>
 #include <unordered_map>
 
 #include "basegdl.hpp"
@@ -37,27 +38,26 @@
     }
 #endif
 	
-typedef struct _SCC_STRUCT_ { //semicompiled code, small memory imprint (instead of a copy of the DNodes)
+struct GDLValueDeleter {
+  void operator()(BaseGDL* value) const { GDLDelete(value); }
+};
+
+struct sccstruct { //semicompiled code, small memory imprint (instead of a copy of the DNodes)
 	u_int nodeType = 0;
 	u_int ligne = 0;
 	u_int flags = 0;
 	u_int node = 0;
 	u_int right = 0L;
 	u_int down = 0;
-  BaseGDL* var  = NULL;
+  std::unique_ptr<BaseGDL, GDLValueDeleter> var;
 	std::string Text;
-  } sccstruct;
+};
 
 class DSubUD;
 class DPro;
 class DFun;
-typedef std::vector<sccstruct> SCCStructV;
-typedef std::map<DSubUD*, SCCStructV> SCCodeListT;
-typedef std::map<DSubUD*, SCCStructV>::iterator SCCodeListIterator;
-extern SCCodeListT     sccList;
-
-typedef std::map<DNode*,int> SCCodeAddresses;
-typedef std::map<DNode*,int>::iterator SCCodeAddressesIterator;
+using SCCStructV = std::vector<sccstruct>;
+using SCCodeAddresses = std::unordered_map<DNode*, int>;
 
 typedef std::map<DSubUD*, RefDNode> CodeListT;
 typedef std::map<DSubUD*, RefDNode>::iterator CodeListIterator;
@@ -360,6 +360,7 @@ class DSubUD: public DSub
 
   CommonBaseListT     common;      // common blocks or references 
   ProgNodeP           tree;        // the 'code'
+  SCCStructV         savedCode;
   unsigned int        compileOpt;  // e.g. hidden or obsolete
 
   LabelListT          labelList;
@@ -377,7 +378,7 @@ public:
   void DelTree();
   void SetTree( ProgNodeP t) { tree = t;}
   
-  //converts a SemiCompiledCode (chained list of DNodes) to a 'flat' vector of sccstruct and insert the vector in the map pointed by "sccList"
+  // Keep a flat representation of the syntax tree for SAVE, /ROUTINES.
   void SetSCC( RefDNode n);
 
   void AddCommon(DCommonBase* c) { common.push_back(c);}
@@ -573,12 +574,9 @@ void ReName( SizeT ix, const std::string& s)
     return tree;
   }
 
-  SCCStructV* GetSCC()
+  const SCCStructV* GetSCC() const
   {
-    //find Semicompiled code saved in codeList
-    SCCodeListIterator i = sccList.find(this);
-    if (i!=sccList.end()) return &((*i).second);
-    return NULL;
+    return savedCode.empty() ? nullptr : &savedCode;
   }
   unsigned int GetCompileOpt() { return compileOpt; }
   void SetCompileOpt(const unsigned int n) { compileOpt = n; }
