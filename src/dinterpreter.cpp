@@ -2059,8 +2059,11 @@ RetCode DInterpreter::InterpreterLoop(const string& startup,
         callStack.pop_back();
         assert(callStack.empty());
 
-        ResetObjects();
+        // free the heap first: heap structs need their struct descriptors,
+        // which ResetObjects() deletes; COMMON data and system variables
+        // released later then find their heap ids gone
         ResetHeap();
+        ResetObjects();
         if (fullResetCmd) {
           lib::ResetDLLs();
           libFunMap.clear();

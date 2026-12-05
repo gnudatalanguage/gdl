@@ -394,10 +394,11 @@ public:
 			   {
 #ifdef GDL_DEBUG_HEAP
 			       std::cout << "Out of scope (garbage collected): <PtrHeapVar" << id 
-					 << ">"
-					 << " at: " << callStack.back()->GetProName()
-					 << "  line: " << callStack.back()->GetLineNumber()
-					 << std::endl; 
+					 << ">";
+			       if (!callStack.empty()) // empty during a reset
+				 std::cout << " at: " << callStack.back()->GetProName()
+					   << "  line: " << callStack.back()->GetLineNumber();
+			       std::cout << std::endl;
 #endif
 			       FreeHeapDirect( id, it);
 			   }
@@ -431,13 +432,16 @@ std::cout << "-- <ObjHeapVar" << id << ">" << std::endl;
 			   {
 #ifdef GDL_DEBUG_HEAP
 			       std::cout << "Out of scope (garbage collected): <ObjHeapVar" << id 
-					 << ">"
-					 << " at: " << callStack.back()->GetProName()
-					 << "  line: " << callStack.back()->GetLineNumber()
-					 << std::endl; 
+					 << ">";
+			       if (!callStack.empty()) // empty during a reset
+				 std::cout << " at: " << callStack.back()->GetProName()
+					   << "  line: " << callStack.back()->GetLineNumber();
+			       std::cout << std::endl;
 #endif
-			       callStack.back()->ObjCleanup( id);
-//			     FreeObjHeapDirect( id, it);
+			       if (resetInProgress || callStack.empty())
+				 FreeObjHeapDirect( id, it); // no CLEANUP at reset
+			       else
+				 callStack.back()->ObjCleanup( id);
 			   }
 #ifdef GDL_DEBUG_HEAP
 			else
@@ -707,17 +711,18 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
 
     static void ResetHeap() // purges both heaps
     {
-	for( HeapT::iterator it=heap.begin(); it != heap.end(); ++it)
+	ValueGuard<volatile bool> resetGuard( resetInProgress);
+	resetInProgress = true; // objects freed here get no CLEANUP
+	// erase before delete: a deleted value may free other entries
+	while (!heap.empty())
 	{
-	   BaseGDL* del = (*it).second.get();
-	   if (!NullGDL::IsNULLorNullGDL(del)) delete del; //avoid destroying !NULL
-	   heap.erase( it->first); 
+	   auto it = heap.begin();
+	   FreeHeapDirect( it->first, it);
 	}
-	for( ObjHeapT::iterator it=objHeap.begin(); it != objHeap.end(); ++it)
+	while (!objHeap.empty())
 	{
-	   BaseGDL* del = (*it).second.get();
-	   if (!NullGDL::IsNULLorNullGDL(del)) delete del; //avoid destroying !NULL
-	   heap.erase( it->first);
+	   auto it = objHeap.begin();
+	   FreeObjHeapDirect( it->first, it);
 	}
 // The counters are reset for easier human readability.
        heapIx = 1;
