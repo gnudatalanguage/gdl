@@ -34,6 +34,9 @@
 #include "gdleventhandler.hpp"
 #include "gdlfpexceptions.hpp"
 #include "basic_pro_jmg.hpp"
+#ifdef USE_SHAPELIB
+#include "Shapefiles.hpp"
+#endif
 
 #ifdef USE_MPI
 #include "mpi.h"
@@ -788,6 +791,31 @@ void AppendExtension( string& argstr)
     {
       argstr += ".pro";
     }
+}
+
+struct GDLInterpreter::RetAllException::HeapReferences {
+  std::unique_ptr<DPtrGDL> pointers{GetAllHeap()};
+  std::unique_ptr<DObjGDL> objects{GetAllObjHeap()};
+};
+
+GDLInterpreter::RetAllException::RetAllException(ExCode request) : code(request) {
+  // At a debugger prompt the active routines unwind before $MAIN$ handles
+  // the reset. Keep their heap targets alive across that unwind.
+  if ((code == RESET || code == FULL_RESET) && callStack.size() > 1)
+    suspendedHeap = std::make_shared<HeapReferences>();
+}
+
+void GDLInterpreter::RetAllException::DiscardSessionHeap() {
+#ifdef USE_SHAPELIB
+  lib::CloseOpenShapeFiles();
+#endif
+  ResetHeap();
+  if (suspendedHeap) {
+    // Release the old IDs before startup can reuse them, including when a
+    // CLEANUP error boundary has retained a copy of this exception.
+    suspendedHeap->pointers.reset();
+    suspendedHeap->objects.reset();
+  }
 }
 
 DInterpreter::CommandCode DInterpreter::CmdReset()
@@ -2056,23 +2084,14 @@ RetCode DInterpreter::InterpreterLoop(const string& startup,
       bool resetCmd = (retAllEx.Code() == RetAllException::RESET);
       bool fullResetCmd = (retAllEx.Code() == RetAllException::FULL_RESET);
       if (resetCmd || fullResetCmd) {
-        // CLEANUP may inspect the stack or stop at a prompt. Keep $MAIN$
-        // intact until its variables have been released.
-        callStack.back()->Removeall();
-        try {
-          RethrowCleanupException();
-        } catch (GDLException& error) {
-          Warning(error.toString());
-        } catch (RetAllException&) {
-          // RETALL at a cleanup prompt still allows the reset to finish.
-        }
-        // remove $MAIN$
+        // Discard heap values while their descriptors are live. Releasing the
+        // old $MAIN$, COMMON and system variables can then only drop stale IDs.
+        retAllEx.DiscardSessionHeap();
         delete callStack.back();
         callStack.pop_back();
         assert(callStack.empty());
 
         ResetObjects();
-        ResetHeap();
         if (fullResetCmd) {
           lib::ResetDLLs();
           libFunMap.clear();

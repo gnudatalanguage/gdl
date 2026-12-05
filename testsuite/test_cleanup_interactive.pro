@@ -39,6 +39,13 @@ if bad then begin
 endif
 end
 
+function CLEANUP_SHAPE_FDS, base
+fds=FILE_SEARCH('/proc/self/fd/*')
+count=0L
+foreach ext, ['.shp', '.shx', '.dbf'] do count+=TOTAL(FILE_SAME(fds, base+ext))
+return, count
+end
+
 pro TEST_CLEANUP_INTERACTIVE
 errors=0
 input=''
@@ -146,38 +153,65 @@ CLEANUP_INTERACTIVE_CHECK, context, 'array cleanup stops at first failure', [ $
    'EXIT'], errors, REQUIRED=['first deferred cleanup failure', 'CLEANUP_MULTIPLE_OK'], $
    FORBIDDEN=['second deferred cleanup failure']
 
-; IDL documents that a reset frees heap objects without calling CLEANUP.
-; GDL calls CLEANUP, so only GDL must report the failure.
-DEFSYSV, '!GDL', EXISTS=is_gdl
-cleanup_error='CLEANUP_EXCEPTION_OBJECT::CLEANUP: reset cleanup failure'
+resolve_objects="RESOLVE_ROUTINE, 'test_cleanup_exceptions'"
+post_reset=['p=PTR_VALID(COUNT=n_ptr) & o=OBJ_VALID(COUNT=n_obj)', $
+   'if n_ptr NE 0 OR n_obj NE 0 then EXIT, status=6', resolve_objects, $
+   "o=OBJ_NEW('cleanup_exception_object', 2, 'ordinary cleanup after reset', /TRACE)", $
+   'o=0', 'EXIT']
 foreach reset, ['.RESET_SESSION', '.FULL_RESET_SESSION'] do begin
    foreach mode, [0, 2] do begin ; failing and successful CLEANUP
       for on_error=0,1 do begin
          name=reset+', mode='+STRTRIM(mode, 2)+', ON_ERROR='+STRTRIM(on_error, 2)
-         required=['CLEANUP_RESET_OK']
-         forbidden=cleanup_error
-         if is_gdl AND (mode EQ 0) then begin
-            required=[required, cleanup_error]
-            forbidden=!NULL
-         endif
          CLEANUP_INTERACTIVE_CHECK, context, name, [ $
-            "RESOLVE_ROUTINE, 'test_cleanup_exceptions'", $
+            resolve_objects, $
             'reset_sentinel=42', $
             "reset_object=OBJ_NEW('cleanup_exception_object', "+STRTRIM(mode, 2)+ $
-               ", 'reset cleanup failure')", $
+               ", 'cleanup of main variable', /TRACE)", $
             'if ~OBJ_VALID(reset_object) then EXIT, status=5', $
             'ON_ERROR, '+STRTRIM(on_error, 2), $
             reset, $
-            'RETALL', $
             'if N_ELEMENTS(reset_sentinel) NE 0 then EXIT, status=1', $
             'if N_ELEMENTS(reset_object) NE 0 then EXIT, status=2', $
             'if SCOPE_LEVEL() NE 1 then EXIT, status=3', $
             "if EXECUTE('value=42') NE 1 then EXIT, status=4", $
             "PRINT, 'CLEANUP_RESET_OK'", $
-            'EXIT'], errors, REQUIRED=required, FORBIDDEN=forbidden
+            post_reset], errors, REQUIRED=['CLEANUP_RESET_OK', 'ordinary cleanup after reset'], $
+            FORBIDDEN=['cleanup of main variable']
       endfor
    endforeach
+   CLEANUP_INTERACTIVE_CHECK, context, reset+' from STOP', [ $
+      resolve_objects, 'reset_sentinel=42', 'CLEANUP_EXCEPTION_STOP, /CHAIN', reset, $
+      'if SCOPE_LEVEL() NE 1 then EXIT, status=1', $
+      'if N_ELEMENTS(reset_sentinel) NE 0 then EXIT, status=2', $
+      post_reset], errors, REQUIRED=['Stop encountered', 'ordinary cleanup after reset'], $
+      FORBIDDEN=['cleanup of stopped local', 'cleanup of COMMON object']
 endforeach
+
+DEFSYSV, '!GDL_MAPS_DIR', EXISTS=has_maps
+if has_maps && FILE_TEST('/proc/self/fd', /DIRECTORY) then begin
+   fixture=FILEPATH('ne_110m_lakes.shp', ROOT_DIR=!GDL_MAPS_DIR, SUBDIRECTORY='low')
+   if CALL_FUNCTION('SHAPELIB_EXISTS') && FILE_TEST(fixture, /REGULAR) then begin
+      setup=["RESOLVE_ROUTINE, 'test_cleanup_interactive'", $
+         "base=FILEPATH('ne_110m_lakes', ROOT_DIR=!GDL_MAPS_DIR, SUBDIRECTORY='low')"]
+      foreach reset, ['.RESET_SESSION', '.FULL_RESET_SESSION'] do begin
+         CLEANUP_INTERACTIVE_CHECK, context, reset+' closes shapefiles', [setup, $
+            "a=OBJ_NEW('IDLffShape', base+'.shp')", $
+            'one=CLEANUP_SHAPE_FDS(base)', 'if one LT 2 then EXIT, status=1', $
+            "b=OBJ_NEW('IDLffShape')", "if ~b->OPEN(base+'.shp') then EXIT, status=2", $
+            'if CLEANUP_SHAPE_FDS(base) NE 2*one then EXIT, status=3', $
+            'b->CLOSE', 'if CLEANUP_SHAPE_FDS(base) NE one then EXIT, status=4', $
+            "if ~b->OPEN(base+'.shp') then EXIT, status=5", reset, setup, $
+            'if CLEANUP_SHAPE_FDS(base) NE 0 then EXIT, status=6', $
+            "PRINT, 'SHAPE_RESET_OK'", 'EXIT'], errors, REQUIRED=['SHAPE_RESET_OK'], $
+            FORBIDDEN=['Execution halted at:', 'Error occurred at:']
+      endforeach
+   endif
+endif
+
+CLEANUP_INTERACTIVE_CHECK, context, 'RETALL from STOP', [ $
+   resolve_objects, 'CLEANUP_EXCEPTION_STOP', 'RETALL', $
+   'if SCOPE_LEVEL() NE 1 then EXIT, status=1', 'EXIT'], errors, $
+   REQUIRED=['Stop encountered', 'cleanup of stopped local']
 
 cleanup:
 CATCH, /CANCEL

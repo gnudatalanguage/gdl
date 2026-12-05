@@ -162,13 +162,15 @@ protected:
 	    ,FULL_RESET // RETALL from .FULL_RESET command
 	};  
 
-	private:
-	ExCode code;
+        private:
+        ExCode code;
+        struct HeapReferences;
+        std::shared_ptr<HeapReferences> suspendedHeap;
 
-	public:
-	RetAllException( ExCode code_=NONE): code( code_) {}
-
-	ExCode Code() { return code;}
+        public:
+        explicit RetAllException(ExCode code_=NONE);
+        ExCode Code() const { return code; }
+        void DiscardSessionHeap();
     };
     
     // code in: dinterpreter.cpp
@@ -748,20 +750,15 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
 
     static void ResetHeap() // purges both heaps
     {
-	for( HeapT::iterator it=heap.begin(); it != heap.end(); ++it)
-	{
-	   BaseGDL* del = (*it).second.get();
-	   if (!NullGDL::IsNULLorNullGDL(del)) delete del; //avoid destroying !NULL
-	   heap.erase( it->first); 
-	}
-	for( ObjHeapT::iterator it=objHeap.begin(); it != objHeap.end(); ++it)
-	{
-	   BaseGDL* del = (*it).second.get();
-	   if (!NullGDL::IsNULLorNullGDL(del)) delete del; //avoid destroying !NULL
-	   heap.erase( it->first);
-	}
-// The counters are reset for easier human readability.
-       heapIx = 1;
+        // Detach both heaps before deleting any value. References in structs,
+        // arrays and cycles then find empty heaps instead of recursing into them.
+        auto oldHeap = std::exchange(heap, {});
+        auto oldObjHeap = std::exchange(objHeap, {});
+        for (auto& entry : oldHeap)
+            GDLDelete(entry.second.get());
+        for (auto& entry : oldObjHeap)
+            GDLDelete(entry.second.get());
+        heapIx = 1;
     }
 
     // name of data

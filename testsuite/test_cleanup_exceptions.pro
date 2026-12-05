@@ -1,11 +1,13 @@
 ; Automatic object cleanup must not throw through C++ destructors.
-function CLEANUP_EXCEPTION_OBJECT::INIT, mode, label
+function CLEANUP_EXCEPTION_OBJECT::INIT, mode, label, trace=trace
 self.mode=mode
 self.label=label
+self.trace=KEYWORD_SET(trace)
 return, 1
 end
 
 pro CLEANUP_EXCEPTION_OBJECT::CLEANUP
+if self.trace then PRINT, self.label
 if self.mode EQ 1 then begin
    CATCH, error
    if error NE 0 then begin
@@ -18,7 +20,7 @@ MESSAGE, self.label
 end
 
 pro CLEANUP_EXCEPTION_OBJECT__DEFINE
-definition={cleanup_exception_object, mode:0, label:''}
+definition={cleanup_exception_object, mode:0, label:'', trace:0b}
 end
 
 pro CLEANUP_EXCEPTION_OBJECT::DEFUSE
@@ -71,6 +73,18 @@ endif
 if mode GE 0 then ON_ERROR, mode
 CLEANUP_EXCEPTION_UNWIND
 caught='ERROR: continued after primary failure'
+end
+
+pro CLEANUP_EXCEPTION_STOP, chain=chain
+COMMON cleanup_reset_block, held
+local=OBJ_NEW('cleanup_exception_object', 2, 'cleanup of stopped local', /TRACE)
+if KEYWORD_SET(chain) then begin
+   held=PTR_NEW(OBJ_NEW('cleanup_exception_object', 2, 'cleanup of COMMON object', /TRACE))
+   ; Unwinding this routine must not recursively destroy the pointer chain.
+   head=PTR_NEW(local, /NO_COPY)
+   for i=0L,32767L do head=PTR_NEW(head)
+endif
+STOP
 end
 
 ; Used by the interactive RETALL regression in test_cleanup_interactive.pro.
