@@ -63,6 +63,9 @@ test_call_function_extra.pro
 test_call_procedure.pro
 test_call_procedure_extra.pro
 test_chisqr_cvf.pro
+test_cleanup_exceptions.pro
+test_cleanup_interactive.pro
+test_cleanup_precedence.pro
 test_clip.pro
 test_color_convert.pro
 test_common.pro
@@ -70,6 +73,7 @@ test_compile_opt_scope.pro
 test_constants.pro
 test_convert2.pro
 test_convert_coord.pro
+test_copy_lun.pro
 test_correlate.pro
 test_csv.pro
 test_delvarrnew.pro
@@ -92,6 +96,7 @@ test_file_move.pro
 test_file_readlink.pro
 test_file_which.pro
 test_finite.pro
+test_fix.pro
 test_fixprint.pro
 test_foreach.pro
 test_format.pro
@@ -150,10 +155,12 @@ test_norm.pro
 test_null.pro
 test_numeric_limits.pro
 test_obj_destroy.pro
+test_obj_destroy_errors.pro
 test_obj_hasmethod.pro
 test_obj_isa.pro
 test_obj_new.pro
 test_obj_valid.pro
+test_openu.pro
 test_operators.pro
 test_parse_url.pro
 test_plot_ranges.pro
@@ -180,6 +187,7 @@ test_routine_dir.pro
 test_routine_filepath.pro
 test_routine_name.pro
 test_routine_names.pro
+test_run_recompile.pro
 test_same_name.pro
 test_save_restore.pro
 test_scope_varfetch.pro
@@ -189,6 +197,8 @@ test_simplex.pro
 test_size.pro
 test_sort.pro
 test_sparse_matrix.pro
+test_spawn_unit.pro
+test_spawn_shell_keywords.pro
 test_spher_harm.pro
 test_spl.pro
 test_standardize.pro
@@ -218,7 +228,6 @@ test_wavelet.pro
 test_where.pro
 test_window_background.pro
 test_wordexp.pro
-test_wordexp_null_string.pro
 test_xdr.pro
 test_xmlsax.pro
 test_zero_divide.pro

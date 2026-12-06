@@ -16,7 +16,9 @@ add_test(NAME test_build_libtest_ce COMMAND "${CMAKE_COMMAND}"
   --config "$<CONFIG>"
   --target test_ce
 )
-set_tests_properties(test_build_libtest_ce PROPERTIES FIXTURES_SETUP call_external_library)
+# Ninja does not lock its build tree, so test library builds share a lock.
+set_tests_properties(test_build_libtest_ce PROPERTIES FIXTURES_SETUP call_external_library
+  RESOURCE_LOCK gdl_build_tree)
 file(COPY ${CMAKE_SOURCE_DIR}/testsuite/example.grib DESTINATION ${CMAKE_BINARY_DIR}/testsuite/)
 
 set(GDL_BINARY "${GDL_BUILD_LAUNCHER}")
@@ -32,6 +34,10 @@ if(WIN32 AND NOT CYGWIN)
 endif()
 
 string(REGEX MATCHALL "test[_a-zA-Z0-9]+\\.pro" TESTS ${TESTLIST})
+if(WIN32 OR NOT HAVE_EXT_STDIO_FILEBUF_H)
+  # SPAWN, UNIT uses the POSIX pipe implementation and GNU stdio_filebuf.
+  list(REMOVE_ITEM TESTS test_spawn_unit.pro)
+endif()
 foreach(TEST ${TESTS})
   string(REGEX REPLACE "\\.pro$" "" TESTNAME ${TEST})
   add_test(NAME ${TEST} COMMAND ${GDL_BINARY} -quiet -e "if execute('${TESTNAME}') ne 1 then exit, status=1")
@@ -47,6 +53,32 @@ if(TEST test_finite.pro)
   set_tests_properties(test_finite.pro PROPERTIES TIMEOUT 300)
 endif()
 set_tests_properties(${TESTS} PROPERTIES ENVIRONMENT "LC_COLLATE=C;GDL_PATH=${BASE_SOURCE}/testsuite/${PATH_SEP}${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/CMprocedures/${PATH_SEP}${BASE_SOURCE}/src/pro/dicom/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
+set_property(TEST test_run_recompile.pro APPEND PROPERTY ENVIRONMENT
+  "GDL_TEST_EXECUTABLE=$<TARGET_FILE:gdl>")
+if(TEST test_cleanup_interactive.pro)
+  set_property(TEST test_cleanup_interactive.pro APPEND PROPERTY ENVIRONMENT
+    "GDL_TEST_EXECUTABLE=$<TARGET_FILE:gdl>")
+endif()
+
+if(UNIX AND USE_EIGEN)
+  add_library(test_eigen_maps MODULE EXCLUDE_FROM_ALL eigen_maps.cpp)
+  target_compile_definitions(test_eigen_maps PRIVATE "$<TARGET_PROPERTY:gdl,COMPILE_DEFINITIONS>")
+  target_include_directories(test_eigen_maps PRIVATE "$<TARGET_PROPERTY:gdl,INCLUDE_DIRECTORIES>")
+  target_compile_options(test_eigen_maps PRIVATE "$<TARGET_PROPERTY:gdl,COMPILE_OPTIONS>")
+  if(APPLE)
+    target_link_options(test_eigen_maps PRIVATE "-undefined" "dynamic_lookup")
+  endif()
+  add_test(NAME test_build_eigen_maps COMMAND "${CMAKE_COMMAND}"
+    --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --target test_eigen_maps)
+  set_tests_properties(test_build_eigen_maps PROPERTIES FIXTURES_SETUP eigen_maps_library
+    RESOURCE_LOCK gdl_build_tree)
+  string(CONCAT check_eigen_maps
+    "linkimage, 'CHECK_EIGEN_MAPS', '$<TARGET_FILE:test_eigen_maps>', 1, 'check_eigen_maps', /native"
+    " & if call_function('CHECK_EIGEN_MAPS') eq 1 then print, 'Eigen maps passed'")
+  add_test(NAME test_eigen_maps COMMAND ${GDL_BINARY} -quiet -e "${check_eigen_maps}")
+  set_tests_properties(test_eigen_maps PROPERTIES FIXTURES_REQUIRED eigen_maps_library
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])Eigen maps passed[\r\n]")
+endif()
 
 # These isolated build-system tests need no optional GDL libraries. Their C
 # executable fixture uses POSIX APIs, so register them on POSIX hosts only.
@@ -59,6 +91,33 @@ if(UNIX)
     set_tests_properties(test_build_helpers PROPERTIES TIMEOUT 180 LABELS build
       ENVIRONMENT "CMAKE_COMMAND=${CMAKE_COMMAND};CTEST_COMMAND=${CMAKE_CTEST_COMMAND}")
   endif()
+endif()
+
+if(UNIX)
+  set_property(TEST test_build_libtest_ce PROPERTY RESOURCE_LOCK gdl_build_tree)
+  add_library(test_dlm_memory MODULE EXCLUDE_FROM_ALL dlm/memory_api.cpp)
+  target_compile_definitions(test_dlm_memory PRIVATE "$<TARGET_PROPERTY:gdl,COMPILE_DEFINITIONS>")
+  target_include_directories(test_dlm_memory PRIVATE "$<TARGET_PROPERTY:gdl,INCLUDE_DIRECTORIES>")
+  target_compile_options(test_dlm_memory PRIVATE "$<TARGET_PROPERTY:gdl,COMPILE_OPTIONS>")
+  if(APPLE)
+    target_link_options(test_dlm_memory PRIVATE "-undefined" "dynamic_lookup")
+  endif()
+  add_test(NAME test_build_dlm_memory COMMAND "${CMAKE_COMMAND}"
+    --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --target test_dlm_memory)
+  set_tests_properties(test_build_dlm_memory PROPERTIES FIXTURES_SETUP dlm_memory_library
+    RESOURCE_LOCK gdl_build_tree)
+  string(CONCAT check_dlm_memory
+    "linkimage, 'CHECK_DLM_MEMORY', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_memory', dlm_info=['memory_api']"
+    " & linkimage, 'CHECK_DLM_TAG_ERROR', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_tag_error', dlm_info=['memory_api']"
+    " & caught = execute('unused = call_function(\"CHECK_DLM_TAG_ERROR\")') eq 0"
+    " & result = call_function('CHECK_DLM_MEMORY')"
+    " & if caught then if n_elements(result) eq 81 then if total(result ne bindgen(81)) eq 0 then "
+    "if call_external('$<TARGET_FILE:test_dlm_memory>', 'check_external_noargs') eq 1 then "
+    "print, 'DLM memory passed'")
+  add_test(NAME test_dlm_memory COMMAND ${GDL_BINARY} -quiet -e "${check_dlm_memory}")
+  set_tests_properties(test_dlm_memory PROPERTIES FIXTURES_REQUIRED dlm_memory_library
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])DLM memory passed[\r\n]"
+    FAIL_REGULAR_EXPRESSION "AddressSanitizer|LeakSanitizer|runtime error:")
 endif()
 
 ## set(ARM_XFAIL_TESTS
