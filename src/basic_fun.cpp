@@ -1865,6 +1865,21 @@ unsigned int JSHash(const std::string& str)
     return res;
   }
 
+  static void set_execute_compile_error(DLong code, const DString& detail) {
+    const bool syntax = code == GDLException::BAD_SYNTAX;
+    const DString message = syntax ? "Syntax error." : detail;
+    DStructGDL* state = SysVar::Error_State();
+    state->InitTag("NAME", DStringGDL(syntax ? "IDL_M_BADSYNTAX" : "IDL_M_FAILURE"));
+    state->InitTag("BLOCK", DStringGDL("IDL_MBLK_CORE"));
+    state->InitTag("CODE", DLongGDL(code));
+    state->InitTag("MSG", DStringGDL(message));
+    state->InitTag("SYS_CODE", DLongGDL(dimension(2), BaseGDL::ZERO));
+    state->InitTag("SYS_CODE_TYPE", DStringGDL(""));
+    state->InitTag("SYS_MSG", DStringGDL(""));
+    SysVar::SetErrError(code);
+    SysVar::SetErr_String(message);
+  }
+
   BaseGDL* execute_fun(EnvT* e) {
     int nParam = e->NParam(1);
 
@@ -1917,9 +1932,11 @@ unsigned int JSHash(const std::string& str)
 
       theAST = parser.getAST();
     }    catch (GDLException& ex) {
+      set_execute_compile_error(ex.ErrorCode(), ex.toString());
       if (!compileFlags) GDLInterpreter::ReportCompileError(ex);
       return new DIntGDL(0);
     }    catch (ANTLRException& ex) {
+      set_execute_compile_error(-1, ex.getMessage());
       if (!compileFlags) cerr << "EXECUTE: Lexer/Parser exception: " <<
         ex.getMessage() << endl;
       return new DIntGDL(0);
@@ -1935,9 +1952,11 @@ unsigned int JSHash(const std::string& str)
 
       trAST = treeParser.getAST();
     }    catch (GDLException& ex) {
+      set_execute_compile_error(ex.ErrorCode(), ex.toString());
       if (!compileFlags) GDLInterpreter::ReportCompileError(ex);
       return new DIntGDL(0);
     } catch (ANTLRException& ex) {
+      set_execute_compile_error(-1, ex.getMessage());
       if (!compileFlags) cerr << "EXECUTE: Compiler exception: " <<
         ex.getMessage() << endl;
       return new DIntGDL(0);
