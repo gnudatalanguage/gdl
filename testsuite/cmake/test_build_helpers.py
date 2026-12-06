@@ -378,21 +378,23 @@ include("''' + str(REPO / "CMakeModules/FindGSL.cmake") + '''")
         if not self.have_multi_config:
             self.skipTest("Ninja Multi-Config needs CMake 3.17 or newer")
         suite = self.source / "testsuite"
-        suite.mkdir()
+        (suite / "dlm").mkdir(parents=True)
+        (suite / "dlm/memory_api.cpp").touch()
         shutil.copy2(REPO / "testsuite/CMakeLists.txt", suite / "CMakeLists.txt")
         (suite / "LIST").write_text("test_call_external.pro\n")
         (suite / "example.grib").touch()
         (suite / "libtest_ce.cpp").write_text("int test_library() { return 0; }\n")
-        (suite / "dlm").mkdir()
-        (suite / "dlm/mem_realloc.cpp").touch()
+        (suite / "eigen_maps.cpp").touch()
         cmake = self.source / "CMakeLists.txt"
         cmake.write_text(cmake.read_text().replace("project(LauncherTest C)", "project(LauncherTest C CXX)")
-                         + "add_subdirectory(testsuite)\n")
+                         + "set(USE_EIGEN ON)\nadd_subdirectory(testsuite)\n")
         env = dict(self.env, GENERATOR="Ninja Multi-Config")
         self.helper("config", env=env)
         # Exercise the actual add_test declaration, including $<CONFIG> expansion.
         self.command([CTEST, "-C", "Debug", "--output-on-failure", "-R", "^test_build_libtest_ce$"], env=env)
         self.assertTrue(any((self.build / "testsuite/Debug").glob("*test_ce*")))
+        self.command([CTEST, "-C", "Debug", "--output-on-failure", "-R", "^test_build_eigen_maps$"], env=env)
+        self.assertTrue(any((self.build / "testsuite/Debug").glob("*test_eigen_maps*")))
         tests = json.loads(self.command([CTEST, "-C", "Debug", "--show-only=json-v1"], env=env))["tests"]
         helper_test = next(test for test in tests if test["name"] == "test_build_helpers")
         properties = {prop["name"]: prop["value"] for prop in helper_test["properties"]}
