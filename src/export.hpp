@@ -32,6 +32,8 @@
 #include "datatypes.hpp"
 #include "GDLInterpreter.hpp"
 #include "terminfo.hpp"
+#include <algorithm>
+#include <memory>
 #include <setjmp.h>
 #if !defined(_WIN32) || defined(__CYGWIN__)
 #include <execinfo.h>
@@ -67,6 +69,10 @@ static std::map<void*, std::string> PassedVariablesNames;
 static std::vector<callableInfo> CollectedDLMSymbols; //vector of possible function addresses and dDLM names 
 static std::vector<EXPORT_VPTR> GlobalVPTRList;
 static std::vector<EXPORT_VPTR> GlobalVPTRKwList;
+// Array descriptors may be shared by IDL_VarCopy or embedded in structure
+// definitions. Keep them alive until the DLM call ends.
+static std::vector<std::unique_ptr<EXPORT_ARRAY>> ExportArrays;
+static std::vector<std::unique_ptr<EXPORT_VARIABLE>> ExportVariables;
 
 // list of memory (strings...) to be released when GDL_FreeResources() is called.
 // If each call is ended by freeing the resources, this list does not need to be private to each CallDllFunc/CallDllpro I guess.
@@ -117,19 +123,6 @@ void FreeThisInIntermediateMemory(void* p) {
 		}
 	}
 }
-void RemoveFromIntermediateMemoryListToFree(void* p) {
-	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	for (auto it = FreeAtEnd.begin(); it != FreeAtEnd.end(); ++it) {
-#ifdef GDL_DEBUG
-		std::cerr << std::hex << "will NOT free #" << p << std::endl;
-#endif  
-		if ((*it) == p) {
-			FreeAtEnd.erase(it); //very unefficient but probably never occuring.
-			break;
-		}
-	}
-}
-
 typedef struct {
   const char* name;
   BaseGDL* gdlVarPtr; // pointer to some externally produced var if out=true
@@ -257,44 +250,24 @@ DLL_PUBLIC EXPORT_StructDefPtr  GDL_CDECL IDL_MakeStruct(char *name, EXPORT_STRU
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_ImportArray(int n_dim, EXPORT_MEMINT dim[], int type, UCHAR *data, EXPORT_ARRAY_FREE_CB free_cb,  EXPORT_StructDefPtr s);
 
 
-DLL_PUBLIC void  GDL_CDECL IDL_Deltmp(GDL_REGISTER EXPORT_VPTR v) {
-	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	if (v) {
-		if (ISTEMP(v)) {
-			if (v->flags & GDL_V_DYNAMIC) {
-				if (v->value.arr != NULL) {
-					if (v->value.arr->free_cb != NULL && v->value.arr->data) v->value.arr->free_cb(v->value.arr->data); //else free(v->value.arr->data);//No as long as we are not sure this has not been allocated by us (and released by GDL)
-					MyFree(v->value.arr);
-					v->value.arr = NULL;
-					if (v->type == GDL_TYP_STRUCT) {
-						MyFree(v->value.s.sdef);
-						v->value.s.sdef = NULL;
-					}
-				} else if (v->type == GDL_TYP_STRING) {
-					if (v->value.str.slen != 0 && v->value.str.stype == 1) {
-						//free(v->value.str.s);//No as long as we are not sure this has not been allocated by us (and released by GDL)
-						v->value.str.s = NULL;
-						v->value.str.slen = 0;
-						v->value.str.stype = 0;
-					}
-				}
-			}
-			v->flags=0;
-			v->type=0;
-		}
+static void ReleaseExportArrayData(EXPORT_ARRAY& array) {
+	if (array.free_cb && array.data) {
+		auto free_cb = array.free_cb;
+		array.free_cb = nullptr;
+		free_cb(array.data);
 	}
-	//TEMPORARY EXPORT_VARIABLE itself will be destroyed at exit from function/procedure by GDL_FreeResources()
 }
 
-//Used by GDL_FreeResources(), like IDL_Deltmp, but deletes the EXPORT_VARIABLE itself
-DLL_PUBLIC void GDL_CDECL GDL_DeleteDescriptors(GDL_REGISTER EXPORT_VPTR v) {
+DLL_PUBLIC void GDL_CDECL IDL_Deltmp(GDL_REGISTER EXPORT_VPTR v) {
 	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-		if (v && (v->flags & GDL_V_DYNAMIC) ) {
-			if (ISARRAY(v) ) {
-				if (v->value.arr->free_cb != NULL && v->value.arr->data) v->value.arr->free_cb(v->value.arr->data);
-			}
-		}
-	if (v) delete(v);
+	if (!v || !ISTEMP(v)) return;
+	if (ISARRAY(v) && (v->flags & GDL_V_DYNAMIC) && v->value.arr)
+		ReleaseExportArrayData(*v->value.arr);
+	// The descriptor, shared structure definition, and any GDL-allocated
+	// data are owned by the call's cleanup.
+	v->value = EXPORT_ALLTYPES{};
+	v->flags = 0;
+	v->type = 0;
 }
 
 DLL_PUBLIC void  GDL_CDECL IDL_Freetmp(GDL_REGISTER EXPORT_VPTR v) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
@@ -309,26 +282,23 @@ void  GDL_CDECL IDL_Print(int argc, EXPORT_VPTR *argv, char *argk);
 // needs to be worked a lot yet, this is not statifactory. What of keywords? What of shared arrays if we avoid to copy them?
 void GDL_FreeResources() {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
 	bool message = true;
-    for (auto it = GlobalVPTRList.begin(); it != GlobalVPTRList.end(); ++it) { //Keyword VPTRs is another story.
-		EXPORT_VPTR v=(*it);
-		if ((*it) == NULL) continue;
-		if ((*it)->flags & GDL_V_TEMP) { //so: do not delete memory allocated if the VPTR was marked as 'global' 
-			if (message) { message=false;
+	for (auto v : GlobalVPTRList) {
+		if (v && (v->flags & GDL_V_TEMP)) {
+			if (message) {
+				message = false;
 				Message("Temporary variables are still checked out - cleaning up...");
 			}
-			char* varname=IDL_VarName((*it));
-			if (strlen(varname) > 0) fprintf(stderr,"%s\n",varname);
-		} else { //not temporary, but if STRING or STRUCT everything was copied anyway, wo must be freed.
-			if ((*it)->type == GDL_TYP_STRING || (*it)->type == GDL_TYP_STRUCT) {
-				//do nothing, will be destroyed by FreeIntermediateMemory() below
-			} else {
-			 if ((*it)->flags & GDL_V_ARR)	RemoveFromIntermediateMemoryListToFree((*it)->value.arr->data);
-			}
+			char* varname = IDL_VarName(v);
+			if (strlen(varname) > 0) fprintf(stderr, "%s\n", varname);
 		}
-		GDL_DeleteDescriptors(*it);
 	}
 	GlobalVPTRList.clear();
-    FreeIntermediateMemory(); //removes all memory allocated by all routines called since beginning of current mediatizer function (callDllXXX)
+	GlobalVPTRKwList.clear();
+	for (std::size_t i = 0; i < ExportArrays.size(); ++i)
+		ReleaseExportArrayData(*ExportArrays[i]);
+	ExportVariables.clear();
+	ExportArrays.clear();
+	FreeIntermediateMemory();
 }
 #if !defined(_WIN32) || defined(__CYGWIN__)
 #include <execinfo.h>  // for backtrace
@@ -393,12 +363,15 @@ void ExitDlmFunctionAndWarn(const std::string &s) {
 	longjmp(callerEnv, JUMP_RETURN);
 }
 
-inline EXPORT_ARRAY* NewExportArray() {	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) EXPORT_ARRAY* ret=new EXPORT_ARRAY(); memset(ret,0,sizeof(EXPORT_ARRAY));return ret;}
+inline EXPORT_ARRAY* NewExportArray() {
+	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
+	ExportArrays.push_back(std::make_unique<EXPORT_ARRAY>());
+	return ExportArrays.back().get();
+}
 
 inline EXPORT_VPTR NewVPTR(UCHAR flag=0, EXPORT_StructDefPtr structdefptr=NULL) {	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	EXPORT_VPTR ret = new EXPORT_VARIABLE();
-    //zero everything
-    memset(ret,0,sizeof(EXPORT_VARIABLE));
+	ExportVariables.push_back(std::make_unique<EXPORT_VARIABLE>());
+	EXPORT_VPTR ret = ExportVariables.back().get();
 	ret->flags =flag;
 	if (flag & GDL_V_STRUCT  ) {
 		ret->type = GDL_TYP_STRUCT;
@@ -659,6 +632,7 @@ EXPORT_VPTR GDL_ToVPTR(BaseGDL* var, bool global = false, bool is_kw = false, EX
 			arraydescr->offset = 0;
 		} else {
 			memcpy(arraydescr, newArrayDescr, sizeof (EXPORT_ARRAY));
+			arraydescr->free_cb = nullptr;
 		}
 		switch (var->Type()) {
 			case GDL_UNDEF:
@@ -952,7 +926,7 @@ DStructGDL* GDL_MakeGDLStruct(EXPORT_VPTR v, dimension &inputdim) { BACKTRACE_RO
  case type: return new gdltype(v->value.element);
 
 #define DOCASE_ARRAY(type, gdltype)\
- case type: var = (protectVPTRData)? new gdltype(dim, BaseGDL::NOALLOC):new gdltype(dim, BaseGDL::NOZERO); break;
+ case type: var = new gdltype(dim, BaseGDL::NOZERO); break;
 
   
 BaseGDL* VPTR_ToGDL(EXPORT_VPTR v, bool protectVPTRData=false, EXPORT_ARRAY* newArrayDescr=NULL) {	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
@@ -1015,26 +989,7 @@ BaseGDL* VPTR_ToGDL(EXPORT_VPTR v, bool protectVPTRData=false, EXPORT_ARRAY* new
 				DOCASE_ARRAY(GDL_TYP_ULONG64, DULong64GDL);
 			default: ExitDlmFunctionAndWarn("VPTR_ToGDL: bad array case.");
 		}
-		// to copy protected data exchanged btw GDL and the program
-//	  if ((SizeT) (arraydescr->data) %16 == 0) std::cerr << "ALIGNED!!!\n"; else std::cerr << "unaligned: "<<(SizeT) (arraydescr->data)<<std::endl; 
-//		if (protectVPTRData) { //just plug in the address, saves copies and loss memory
-//			var->SetCallbackFunction(v->value.arr->free_cb);
-//			var->SetBuffer(arraydescr->data);
-//			var->SetBufferSize(v->value.arr->n_elts); //dim.NDimElements());
-//			var->SetDim(dim);
-//			//if arraydescr->data is in GlobalVPTRList or GlobalVPTRKwList, remove it from these vectors, otherwise the data will be freed when the function/procedure exits.
-//			bool notFound=true;
-//			for (auto it = GlobalVPTRList.begin(); it != GlobalVPTRList.end(); ++it) if ((*it)==v) {
-//				GlobalVPTRList.erase(it); notFound=false; break;
-//			}
-//			if (notFound) {
-//				for (auto it = GlobalVPTRKwList.begin(); it != GlobalVPTRKwList.end(); ++it) if ((*it)==v) {
-//					GlobalVPTRKwList.erase(it); break;
-//				}
-//			}
-//		} else { // data must be copied
-		  if (arraydescr->data) memcpy(var->DataAddr(),arraydescr->data, arraydescr->arr_len);
-//		}
+		if (arraydescr->data) memcpy(var->DataAddr(), arraydescr->data, arraydescr->arr_len);
 		return var;
 	} else {
 		switch (v->type) {
@@ -1557,23 +1512,13 @@ checkOK(dest);
 DLL_PUBLIC void  GDL_CDECL IDL_VarCopy(GDL_REGISTER EXPORT_VPTR src, GDL_REGISTER EXPORT_VPTR dst) { BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
 	checkOK(src);
 //	checkStorable(dst); //NO
-	// if the destination variable already has a dynamic part, this dynamic part is released.
-	if (dst->flags & GDL_V_DYNAMIC) {
-		if (dst->value.arr != NULL) {
-				// free dst data only if it is NOT a protected variable (otherwise double free depending on GDL C++ play with its own variables)
-				if (dst->flags & GDL_V_TEMP) MyFree(dst->value.arr->data);
-			}
-		// WHAT OF STRUCT ??
-		dst->value.arr = NULL;
-	}
-	// The destination becomes a copy of the source.
-	if (src->flags & GDL_V_TEMP) { //if src is temporary the dynamic part of the source is given to the destination
-		memcpy(dst,src,sizeof(EXPORT_VARIABLE));
-		//memset(src,0,sizeof(EXPORT_VARIABLE));//and the source variable itself is returned to the pool of free temporary variables (not in GDL yet)
-//		free(src);
-//		src=0;
+	if (src == dst) return;
+	// Old array descriptors and their data are released at the end of the call.
+	if (ISARRAY(src)) dst->value = EXPORT_ALLTYPES{};
+	if (src->flags & GDL_V_TEMP) {
+		*dst = *src;
 		return;
-	} 
+	}
 	if (src->flags & GDL_V_STRUCT) { //must copy
 		GDL_ImportArrayInExistingVPTR(dst, src->value.s.arr->n_dim, src->value.s.arr->dim, src->type , src->value.s.arr->data,src->value.s.arr->free_cb,src->value.s.sdef);
 	} else if (ISARRAY(src)) { //must copy
@@ -1777,8 +1722,6 @@ return (char*) addr;
 DLL_PUBLIC char * GDL_CDECL IDL_MakeTempStructVector(EXPORT_StructDefPtr sdef, EXPORT_MEMINT dim, EXPORT_VPTR *var, int zero) { BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
 EXPORT_VPTR v = NewTMPVPTRSTRUCT(sdef);
 if (var) *var = v;
-v->value.s.arr=NewExportArray();
-v->type=GDL_TYP_STRUCT; //already done, just for clarity.
 v->value.arr->dim[0]=dim;
 v->value.arr->n_elts=dim;
 v->value.arr->n_dim=1;
@@ -2038,6 +1981,7 @@ extract_offset_and_dims(argc, argv, ret, &myOff, &myExportArray);
 	ret->value.arr=dstArrayDescr;\
     EXPORT_ARRAY* srcArrayDescr=argv[0]->value.arr;\
 	if (argc != 1) memcpy(dstArrayDescr, &myExportArray, sizeof (EXPORT_ARRAY)); else memcpy(dstArrayDescr, srcArrayDescr, sizeof (EXPORT_ARRAY));\
+	dstArrayDescr->free_cb = nullptr;\
 	dstArrayDescr->elt_len = sizeof (dst_type);\
 	dstArrayDescr->arr_len = dstArrayDescr->elt_len*dstArrayDescr->n_elts;\
 	dst_type *dstval = (dst_type*) MyMallocDestroyedOnExit(dstArrayDescr->arr_len);\
@@ -2076,6 +2020,7 @@ extract_offset_and_dims(argc, argv, ret, &myOff, &myExportArray);
 	if (ISSCALAR(z)) {\
 		if (ISARRAY(argv[0]) ) memcpy(dstArrayDescr, argv[0]->value.arr, sizeof (EXPORT_ARRAY));\
 		else memcpy(dstArrayDescr, argv[1]->value.arr, sizeof (EXPORT_ARRAY));\
+		dstArrayDescr->free_cb = nullptr;\
 		dstArrayDescr->elt_len = sizeof (my_type);\
 		dstArrayDescr->arr_len = dstArrayDescr->elt_len * dstArrayDescr->n_elts;\
 		my_type *dstval = (my_type*) MyMallocDestroyedOnExit(dstArrayDescr->arr_len);\
@@ -2090,6 +2035,7 @@ extract_offset_and_dims(argc, argv, ret, &myOff, &myExportArray);
 		} else {\
 		if (ISARRAY(argv[0]) && argv[0]->value.arr->n_elts <  argv[1]->value.arr->n_elts) memcpy(dstArrayDescr, argv[0]->value.arr, sizeof (EXPORT_ARRAY));\
 		else memcpy(dstArrayDescr, argv[1]->value.arr, sizeof (EXPORT_ARRAY));\
+		dstArrayDescr->free_cb = nullptr;\
 		dstArrayDescr->elt_len = sizeof (my_type);\
 		dstArrayDescr->arr_len = dstArrayDescr->elt_len * dstArrayDescr->n_elts;\
 		my_type *dstval = (my_type*) MyMallocDestroyedOnExit(dstArrayDescr->arr_len);\
@@ -2191,6 +2137,7 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtByte(int argc, EXPORT_VPTR argv[]) {BAC
 	EXPORT_ARRAY* srcArrayDescr = argv[0]->value.arr;
 	//copy common values
 	memcpy(dstArrayDescr, srcArrayDescr, sizeof (EXPORT_ARRAY));
+	dstArrayDescr->free_cb = nullptr;
 	const EXPORT_STRING *s = (EXPORT_STRING *) (srcArrayDescr->data);
 	// find max size for all strings in array
 	int sz = 0;	for (auto i = 0; i < srcArrayDescr->n_elts; ++i) sz = (sz < s[i].slen) ? s[i].slen : sz;
@@ -2431,6 +2378,7 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtDbl(int argc, EXPORT_VPTR argv[]){BACKT
 			ret->value.arr = dstArrayDescr;
 			EXPORT_ARRAY* srcArrayDescr = argv[0]->value.arr;
 			memcpy(dstArrayDescr, srcArrayDescr, sizeof (EXPORT_ARRAY));
+			dstArrayDescr->free_cb = nullptr;
 			dstArrayDescr->elt_len = sizeof (EXPORT_STRING);
 			dstArrayDescr->arr_len = dstArrayDescr->elt_len * dstArrayDescr->n_elts;
 			EXPORT_STRING *stringdescPtrs = (EXPORT_STRING*) MyMallocDestroyedOnExit(dstArrayDescr->arr_len);
@@ -3291,6 +3239,24 @@ if (ntags == 0) ExitDlmFunctionAndWarn("IDL_MakeStruct(): structure creation nee
 	return newStruct;
 	}
 #undef ADJUST_ELEMENT_OFFSET
+static void ReportMissingStructTag(EXPORT_StructDefPtr sdef, const char* name,
+                                   int index, int action) {
+	{
+		std::string message = name ? "Tag name " + std::string(name)
+		                           : "Tag number " + std::to_string(index);
+		message += " is undefined for structure ";
+		message += (sdef->id && sdef->id->name) ? sdef->id->name : "<Anonymous>";
+		if (action == EXPORT_MSG_LONGJMP || action == EXPORT_MSG_IO_LONGJMP)
+			Message(message);
+		else if (action == EXPORT_MSG_INFO || action == EXPORT_MSG_RET || action == EXPORT_MSG_EXIT)
+			Warning(message);
+	}
+	if (action == EXPORT_MSG_LONGJMP || action == EXPORT_MSG_IO_LONGJMP)
+		longjmp(callerEnv, JUMP_RETURN);
+	if (action == EXPORT_MSG_EXIT)
+		ExitDlmFunctionAndWarn("IDL_MSG_EXIT forbidden for user-written routines.");
+}
+
 DLL_PUBLIC EXPORT_MEMINT  GDL_CDECL IDL_StructTagInfoByName(EXPORT_StructDefPtr sdef, char *name, int msg_action, EXPORT_VPTR *var) { BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
 		int l = strlen(name);
 		for (auto i = 0; i < sdef->ntags; ++i) {
@@ -3299,37 +3265,25 @@ DLL_PUBLIC EXPORT_MEMINT  GDL_CDECL IDL_StructTagInfoByName(EXPORT_StructDefPtr 
 			return sdef->tags[i].offset;
 			}
 		}
-		char* mess=(char*)calloc(256,1);
-		strncat(mess,"Tag name ",10);strncat(mess,name,200);strncat(mess," is undefined for structure ",29);
-		if (sdef->id!=NULL && sdef->id->name !=NULL) strcat(mess,sdef->id->name); else strcat(mess,"<Anonymous>");
-		IDL_Message(EXPORT_M_GENERIC, msg_action, mess);
-		MyFree(mess);
+		ReportMissingStructTag(sdef, name, 0, msg_action);
 		return 0;
 	}
 
 DLL_PUBLIC EXPORT_MEMINT  GDL_CDECL IDL_StructTagInfoByIndex(EXPORT_StructDefPtr   sdef, int index, int msg_action, EXPORT_VPTR *var){ BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
-		if (sdef->ntags > index) {
+		if (index >= 0 && index < sdef->ntags) {
 			 if (var) *var=&(sdef->tags[index].var);
 			return sdef->tags[index].offset;
 		}
-		char* mess=(char*)calloc(256,1);
-		strncat(mess,"Tag number ",12);snprintf(mess,64,"%d",index); strncat(mess," is undefined for structure ",29);
-		if (sdef->id!=NULL && sdef->id->name !=NULL) strcat(mess,sdef->id->name); else strcat(mess,"<Anonymous>");
-		IDL_Message(EXPORT_M_GENERIC, msg_action, mess);
-		MyFree(mess);
+		ReportMissingStructTag(sdef, nullptr, index, msg_action);
 		return 0;
 	}
 
 DLL_PUBLIC char * GDL_CDECL IDL_StructTagNameByIndex(EXPORT_StructDefPtr sdef, int index, int msg_action, char **struct_name){ BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
-		if (sdef->ntags > index) {
+		if (index >= 0 && index < sdef->ntags) {
 			if (struct_name != NULL) {if  (sdef->id!=NULL && sdef->id->name !=NULL) *struct_name=sdef->id->name; else *struct_name=(char*)"<Anonymous>";}
 			return sdef->tags[index].id->name;
 		}
-		char* mess=(char*)calloc(256,1);
-		strncat(mess,"Tag number ",12);snprintf(mess,64,"%d",index); strncat(mess," is undefined for structure ",29);
-		if (sdef->id!=NULL && sdef->id->name !=NULL) strcat(mess,sdef->id->name); else strcat(mess,"<Anonymous>");
-		IDL_Message(EXPORT_M_GENERIC, msg_action, mess);
-		MyFree(mess);
+		ReportMissingStructTag(sdef, nullptr, index, msg_action);
 		return NULL;
 }
 
