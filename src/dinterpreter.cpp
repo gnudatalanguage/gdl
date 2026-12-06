@@ -544,28 +544,23 @@ int GDLInterpreter::GetProIx(ProgNodeP f)
     int ret = SearchCompilePro(subName, true);
     if (ret == 1) return ProIx(subName); //OK PRO found
 #ifdef 	AUTO_PRINT_EXPR
-    //noInteractive: throw
-    std::string errormess="Attempt to call undefined procedure: " + subName;
-    if (noInteractive) throw GDLException(f, errormess, true, false);
-    //attempts an implied print. All this should be done in the ANTLR stuff of course.
-    //We are here because the text is interpreted as a procedure. It is not (otherwise it would have been found),
-    //but it could just be one or a series of variable names, such as in "a=dist(3) & b=findgen(2) & a,b"
-    //If it is not a variable, doing "print,a" will produce an error "PRINT: Variable is undefined: A". This is not what
-    //we want, we want "% Procedure not found: A". So we "print" only if all the names are indeed bona fide variables.
-    //gather types of siblings. if they are not all "ref", do not tempt anything
-    EnvStackT& callStack = ProgNode::interpreter->CallStack();
-    DLong curlevnum = callStack.size();
-    if (curlevnum > 1) throw GDLException(f, errormess, true, false);
-    DSubUD* pro = static_cast<DSubUD*> (callStack[curlevnum - 1]->GetPro());
-    bool ok = true;
-    ProgNodeP test = f;
-    std::string what = test->getText();
-    int xI = pro->FindVar(what);
-    if (xI == -1) {
-      BaseGDL** varPtr = pro->GetCommonVarPtr(what);
-      if (varPtr == NULL) ok = false;
+    const std::string errormess = "Attempt to call undefined procedure: " + subName;
+    // Implied PRINT replays the prompt line. EXECUTE is evaluating its own string.
+    if (noInteractive || ProgNode::interpreter->executeEnv || callStack.size() != 1)
+      throw GDLException(f, errormess, true, false);
+
+    EnvUDT* env = callStack.back();
+    auto* pro = static_cast<DSubUD*>(env->GetPro());
+    int index = pro->FindVar(subName);
+    // Parsing a function call can leave an undefined variable slot with the same name.
+    bool defined;
+    if (index >= 0) {
+      defined = static_cast<SizeT>(index) < env->EnvSize() && env->GetTheKW(index);
+    } else {
+      DVar* common = pro->FindCommonVar(subName);
+      defined = common && common->Data();
     }
-    if (ok) { //try with autoprint
+    if (defined) {
 		std::string s= ProgNode::interpreter->executeLine.str();
 		// if line has multiple sentences, we cannot risk just 'print' the line. better to throw.
 		if (s.find("&")!=std::string::npos) throw GDLException(f, "Unhandled compound expression.", false, false);
@@ -660,9 +655,60 @@ struct FileCompilation {
   bool mainStarted = false;
 };
 
+enum class MainProgram { Compile, Skip, Reject };
+
+MainProgram ImplicitMainProgram()
+{
+  return BaseGDL::interpreter->MainProgramActive() ? MainProgram::Reject : MainProgram::Compile;
+}
+
+// A file can contain routine and COMMON declarations followed by executable main code.
+// The declarations match those GDLTreeParser::translation_unit accepts before main code.
+void PrepareCompilationUnit(RefDNode& root, MainProgram mainProgram)
+{
+  if (mainProgram == MainProgram::Compile) return;
+
+  RefDNode previous;
+  for (RefDNode node = root; node; node = node->getNextSibling()) {
+    const int type = node->getType();
+    if (type == GDLParser::PRO || type == GDLParser::FUNCTION || type == GDLParser::FORWARD ||
+        type == GDLParser::COMMONDECL || type == GDLParser::COMMONDEF) {
+      previous = node;
+      continue;
+    }
+    // Reject before compiling any helpers that might be on the suspended stack.
+    if (mainProgram == MainProgram::Reject)
+      throw GDLException("Cannot compile $MAIN$ while it is active. Use RETALL first.");
+    if (previous)
+      previous->setNextSibling(antlr::nullAST);
+    else
+      root = antlr::nullAST;
+    break;
+  }
+}
+
+// Reports compilation errors. The caller must request the RETALL that unwinds
+// replaced active routines.
+FileCompilation CompileTree(RefDNode ast, const string& f, const string& untilPro, bool routineFound)
+{
+  GDLTreeParser treeParser(f, untilPro);
+  FileCompilation result;
+  try {
+    treeParser.translation_unit(ast);
+    result.success = routineFound;
+  } catch (GDLException& e) {
+    GDLInterpreter::ReportCompileError(e, f);
+  } catch (ANTLRException& e) {
+    std::cerr << "Compiler exception: " << e.getMessage() << endl;
+  }
+  result.activeRoutineReplaced = treeParser.ActiveProCompiled();
+  result.mainStarted = treeParser.MainStarted();
+  return result;
+}
+
 // An empty untilPro compiles the whole file. Otherwise stop at the named routine.
-FileCompilation CompileSource(const string& f, const string& untilPro = "",
-                              bool searchForPro = true, bool inlined = false)
+FileCompilation CompileSource(const string& f, MainProgram mainProgram, const string& untilPro = "",
+                              bool searchForPro = true, bool inlined = false, bool searchForEither = false)
 {
   std::unique_ptr<std::istream> stream;
   if (inlined)
@@ -671,18 +717,24 @@ FileCompilation CompileSource(const string& f, const string& untilPro = "",
     stream = std::make_unique<std::ifstream>(f.c_str());
 
   RefDNode theAST;
+  bool routineFound = untilPro.empty();
   try {  
     GDLLexer   lexer(*stream, f, GDLParser::NONE, untilPro, searchForPro);
     GDLParser& parser=lexer.Parser();
+    parser.SetSearchForEither(searchForEither);
     
     // parsing
     parser.translation_unit();
+
+    routineFound = routineFound || parser.RoutineFound();
     
-    theAST=parser.getAST();
-    
+    // A lookup miss still compiles the file's helpers.
+    theAST = parser.getAST();
+    PrepareCompilationUnit(theAST, routineFound ? mainProgram : MainProgram::Skip);
+
     if( !theAST)
       {
-	cout << "No parser output generated." << endl;
+	if( untilPro.empty()) cout << "No parser output generated." << endl;
 	return {};
       }	
   }
@@ -704,25 +756,14 @@ FileCompilation CompileSource(const string& f, const string& untilPro = "",
   cout << "CompileFile: Parser end." << endl;
 #endif
   
-  GDLTreeParser treeParser(f, untilPro);
-  FileCompilation result;
-  try {
-    treeParser.translation_unit(theAST);
-    result.success = true;
-  } catch (GDLException& e) {
-    GDLInterpreter::ReportCompileError(e, f);
-  } catch (ANTLRException& e) {
-    std::cerr << "Compiler exception: " << e.getMessage() << endl;
-  }
-  result.activeRoutineReplaced = treeParser.ActiveProCompiled();
-  result.mainStarted = treeParser.MainStarted();
-  return result;
+  return CompileTree(theAST, f, untilPro, routineFound);
 }
 }
 
-bool GDLInterpreter::CompileFile(const string& f, const string& untilPro, bool searchForPro, bool inlined)
+bool GDLInterpreter::CompileFile(const string& f, const string& untilPro, bool searchForPro, bool inlined, bool searchForEither)
 {
-  const auto result = CompileSource(f, untilPro, searchForPro, inlined);
+  const auto result = CompileSource(f, ImplicitMainProgram(), untilPro,
+                                    searchForPro, inlined, searchForEither);
   if (result.activeRoutineReplaced) RetAll();
   return result.success;
 }
@@ -736,37 +777,17 @@ bool GDLInterpreter::CompileSaveFile(RefDNode theSemiCompiledAST)
   cout << "CompileFile: Parser end." << endl;
 #endif
 
-#ifdef GDL_DEBUG
-  RefDNode trAST;
-#endif
-  GDLTreeParser treeParser( "", "");
-
-  try
-    {
-      treeParser.translation_unit(theSemiCompiledAST);
-     if( treeParser.ActiveProCompiled()) RetAll(); //should not happen as CompileSaveFile is not called in this case
-    }
-  catch( GDLException& e)
-    {
-      ReportCompileError( e, "");
-      if( treeParser.ActiveProCompiled()) RetAll();
-      return false;
-    }
-  catch( ANTLRException& e)
-    {
-      std::cerr << "Compiler exception: " <<  e.getMessage() << endl;
-      if( treeParser.ActiveProCompiled()) RetAll();
-      return false;
-    }
-#ifdef GDL_DEBUG
-      cout << "Tree parser output:" << endl;
-      antlr::print_tree ptTP;
-      ptTP.pr_tree(static_cast<antlr::RefAST>(trAST));
-      cout << "CompileFile: Tree parser end." << endl;
-#endif
-  
-  return true;
-}   
+  try {
+    // RESTORE rebuilds this tree from the save file, which can contain main program code.
+    PrepareCompilationUnit(theSemiCompiledAST, ImplicitMainProgram());
+  } catch (GDLException& e) {
+    ReportCompileError(e, "");
+    return false;
+  }
+  const auto result = CompileTree(theSemiCompiledAST, "", "", true);
+  if (result.activeRoutineReplaced) RetAll();
+  return result.success;
+}
 
 void AppendExtension( string& argstr)
 {
@@ -791,6 +812,9 @@ GDLInterpreter::RetAllException::RetAllException(ExCode request) : code(request)
   // the reset. Keep their heap targets alive across that unwind.
   if ((code == RESET || code == FULL_RESET) && callStack.size() > 1)
     suspendedHeap = std::make_shared<HeapReferences>();
+  // A compilation that replaced active routines requests this RETALL.
+  // Their frames refer to them until the unwind is complete.
+  replacedRoutines = DCompiler::TakeReplacedActiveRoutines();
 }
 
 void GDLInterpreter::RetAllException::DiscardSessionHeap() {
@@ -994,13 +1018,18 @@ DInterpreter::CommandCode DInterpreter::CmdCompileOrRun( const string& command, 
       }
     }
 
-    const auto result = CompileSource(file);
+    // An explicit command can replace a stopped main and unwind before resuming.
+    const auto result = CompileSource(file, MainProgram::Compile);
     if (result.activeRoutineReplaced) retAll = true;
     if (result.mainStarted) {
       // Only schedule a main program compiled by this command.
       auto* mainPro = static_cast<DSubUD*>(callStack[0]->GetPro());
       runMain = doRun && result.success && mainPro->GetTree() != nullptr;
       if (runningMain) retAll = true;
+    }
+    if (!result.success) {
+      runMain = false;
+      break;
     }
   }
 

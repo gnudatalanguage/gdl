@@ -2277,6 +2277,22 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
     }
   }
 
+  static bool ResolvedRoutineExists(const std::string& name, bool acceptPro, bool acceptFun) {
+    const auto registered = [acceptPro, acceptFun](const std::string& key) {
+      return (acceptPro && findDProIx(key) != -1) || (acceptFun && findDFunIx(key) != -1);
+    };
+    if (registered(name)) return true;
+
+    // The parser matches CLASS__METHOD filenames. The registry uses CLASS::METHOD.
+    // Either identifier can itself contain double underscores.
+    for (auto pos = name.find("__"); pos != std::string::npos; pos = name.find("__", pos + 1)) {
+      std::string method = name;
+      method.replace(pos, 2, "::");
+      if (registered(method)) return true;
+    }
+    return false;
+  }
+
   void resolve_routine(EnvT* e) {
 
     // AC 11 Sept. 2014
@@ -2289,6 +2305,8 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
 
     static int is_functionIx = e->KeywordIx("IS_FUNCTION");
     bool isfunctionKeyword = e->KeywordSet(is_functionIx);
+    const bool acceptPro = !isfunctionKeyword || eitherKeyword;
+    const bool acceptFun = isfunctionKeyword || eitherKeyword;
 
     static int no_recompileIx = e->KeywordIx("NO_RECOMPILE");
     bool norecompileKeyword = e->KeywordSet(no_recompileIx);
@@ -2307,15 +2325,22 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
 
     SizeT nEl = p0S->N_Elements();
     for (int i = 0; i < nEl; ++i) {
-      DString routine_name = (*p0S)[i];
+      // Accept a routine name, filename, or path, but search the compiled
+      // routine lists using only the basename without its source/save suffix.
+      string source = (*p0S)[i];
+      size_t base = source.find_last_of("/" + lib::PathSeparator());
+      if (base == string::npos) source = StrLowCase(source);
+      DString routine_name = StrUpCase(source.substr(base == string::npos ? 0 : base + 1));
+      string suffix = routine_name.size() >= 4 ? routine_name.substr(routine_name.size() - 4) : "";
+      bool isAsave = suffix == ".SAV";
+      bool hasSuffix = isAsave || suffix == ".PRO";
+      if (hasSuffix) routine_name.resize(routine_name.size() - 4);
 
-      string filename =StrLowCase(routine_name);
-      bool isAsave=false; 
-      bool added=AppendIfNeeded(filename, ".pro"); //look for .pro //Resolve_routine needs to find .sav also
+      string filename = source;
+      if (!hasSuffix) filename += ".pro";
       bool found = CompleteFileName(filename);
-      if (!found  && added) {
-        filename = StrLowCase(routine_name);
-        AppendIfNeeded(filename, ".sav"); //Resolve_routine needs to find .sav also. 
+      if (!found && !hasSuffix) {
+        filename = source + ".sav";
         found = CompleteFileName(filename);
         if (found) isAsave=true;
       }
@@ -2325,13 +2350,7 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
         else return;
       }
 
-      //routine already compiled? NATCHKEBIA Ilia 24.06.2015
-      bool exists = false;
-      if (findDProIx(StrUpCase(routine_name)) != -1) exists = true; //OK just for testing existence
-	  if (!exists && (isfunctionKeyword || eitherKeyword)) { //give a chance that the FUNC is already compiled. GD.
-        if (findDFunIx(StrUpCase(routine_name)) != -1) exists = true; //OK just for testing existence
-	  }
-      if (exists && norecompileKeyword) continue;
+      if (norecompileKeyword && ResolvedRoutineExists(routine_name, acceptPro, acceptFun)) continue;
       if (isAsave) { //unless no_recompile is set, we restore again a .sav just as we will recompile a .pro
         try {
           std::string Command("RESTORE, \"" + filename +"\", /VERB");
@@ -2342,23 +2361,13 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
         }
         return;
       }
-      bool success = GDLInterpreter::CompileFile(filename,cff?StrUpCase(routine_name):""); // this might trigger recursion
-	  //here the compilation may have produced BOTH a PRO and a FUNC (e.g;: TIC and TOC. Check:
-      bool isPro = false; //is pro (GD).
-      if (findDProIx(StrUpCase(routine_name)) != -1) isPro = true; //OK just for testing existence
-      //is func NATCHKEBIA Ilia 25.06.2015
-      bool isFunc = false;
-      if (findDFunIx(StrUpCase(routine_name)) != -1) isFunc = true; //OK just for testing existence
-	  bool both=(isFunc && isPro);
-	  if (!quiet && !both) {
-		if (!isFunc && isfunctionKeyword && !eitherKeyword) e->Throw("Attempt to call undefined : " + filename);
-		if (isFunc && !isfunctionKeyword && !eitherKeyword && !exists) e->Throw("Attempt to call undefined : " + filename);
-	  }
-
-      if (success) {
-        // Message("RESOLVE_ROUTINE: Compiled file: " + proFile);
-      } else
-        if (!quiet) e->Throw("Failed to compile file: " + filename); //please check this is the good behaviour
+      // Stop at the requested routine unless the whole file was requested.
+      // /EITHER accepts the first matching procedure or function.
+      bool success = GDLInterpreter::CompileFile(filename, cff ? "" : routine_name,
+                                                !isfunctionKeyword, false, eitherKeyword);
+      if (!quiet && !ResolvedRoutineExists(routine_name, acceptPro, acceptFun))
+        e->Throw("Attempt to call undefined : " + filename);
+      if (!quiet && !success) e->Throw("Failed to compile file: " + filename);
     }
   }
 

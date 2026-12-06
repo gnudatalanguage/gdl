@@ -74,6 +74,7 @@ public:
      CC_ABORT
    };
 
+  bool MainProgramActive() const { return runningMain; }
   char* NoReadline(const std::string&);
 
 private:

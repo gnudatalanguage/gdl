@@ -182,7 +182,6 @@ private:
 // file parsing
 translation_unit
 {
-//    returnProgNodeP = _t;
     mainStarted = false;
 }
 	: (   options {greedy=true;}: procedure_def
@@ -190,11 +189,7 @@ translation_unit
     | forward_function
     |   {
             EnvBaseT* envBefore = comp.GetEnv();
-            if( !mainStarted)
-                {
-                    comp.StartPro( "$MAIN$");                        
-                    mainStarted = true;
-                }
+            // COMMON only adds declarations; it must not clear the main tree.
             comp.ContinueMainPro();
         }
         common_block
@@ -206,12 +201,8 @@ translation_unit
     
     (
         {
-            if( !mainStarted)
-                {
-                    comp.StartPro( "$MAIN$");                        
-                    mainStarted = true;
-                }
-            comp.ContinueMainPro();
+            comp.StartPro( "$MAIN$");
+            mainStarted = true;
         }
         retAST:statement_list
         {

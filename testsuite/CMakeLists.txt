@@ -80,6 +80,14 @@ if(UNIX AND USE_EIGEN)
     ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])Eigen maps passed[\r\n]")
 endif()
 
+add_test(NAME test_interpreter_compilation
+  COMMAND "${CMAKE_COMMAND}"
+    "-DGDL_BINARY=${GDL_BINARY}"
+    "-DTEST_DIR=${BASE_BINARY}/testsuite/interpreter_compilation"
+    -P "${BASE_SOURCE}/testsuite/test_interpreter_compilation.cmake")
+set_tests_properties(test_interpreter_compilation PROPERTIES TIMEOUT 120
+  ENVIRONMENT "GDL_PATH=${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
+
 # These isolated build-system tests need no optional GDL libraries. Their C
 # executable fixture uses POSIX APIs, so register them on POSIX hosts only.
 if(UNIX)
