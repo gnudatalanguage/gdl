@@ -21,7 +21,6 @@ for (auto i = 0; i < nparams; ++i) {
 char *argk = NULL;
 // keywords are passed as _REF_EXTRA struct, we just populate argk with our GDL_KEYWORDS_LIST struct
 GDL_PASS_KEYWORDS_LIST passed;
-GDL_KEYWORDS_LIST* kws = NULL;
 DStringGDL* refextra;
 // a DllPro is defined with only 1 key: the key[0]="_REF_EXTRA" IF the procedure has Keywords.
 SizeT nkw = e->GetExtraCount();
@@ -29,13 +28,13 @@ if (nkw > 0) {
 	refextra = e->GetKWAs<DStringGDL>(0);
 }
 // create argv adding space for all keywords
-EXPORT_VPTR argv[nparams + nkw];
+std::vector<EXPORT_VPTR> argv(nparams + nkw);
+std::vector<GDL_KEYWORDS_LIST> kws(nkw);
 int argc = 0;
 for (; argc < nparams; ++argc) argv[argc] = PassedVariables[argc].v;
 
 if (nkw > 0) { // some KW really present
 // Note: this implies that the _REF_EXTRA list of Keywords is sorted alphabetically!
-	kws = (GDL_KEYWORDS_LIST*) calloc(nkw, sizeof (GDL_KEYWORDS_LIST));
 	for (auto i = 0; i < nkw; ++i) {
 		kws[i].name = (*refextra)[i].c_str();
 		BaseGDL** gvarp = e->GetRefExtraListPtr((*refextra)[i]); //check as Ptr as the variable may not exist
@@ -60,5 +59,5 @@ if (nkw > 0) { // some KW really present
 	}
 }
 passed.npassed = nkw;
-passed.passed = kws;
+passed.passed = kws.data();
 argk = (char*) (&passed);

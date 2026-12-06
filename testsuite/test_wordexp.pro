@@ -19,8 +19,53 @@
 ; Modifications history :
 ;
 ; - 2018-MAR-21 : AC. rewriting and expand of initial version
+; - 2026-NOV-26 : DAS. testing '~', '$HOME' and wildcards (#2022, #2209)
+; - 2026-NOV-30 : AC. cleaning ! (/test, /help, /no_exit) and merging
+; (test_wordexp_null_string.pro merged here) better protection
+; if the operations cannot be done ...
 ;
 ; ---------------------------------------
+;
+; TEST_WORDEXP_NULL_STRING
+;
+; This test exists because once upon a time WordExp()
+; crashed when the input is a string without elements
+;
+; WordExp() crashed when called with a null string ...
+; as a result, openr was broken ...
+; Authored by: alaingdl 2018-04-25
+; https://sourceforge.net/p/gnudatalanguage/svn/4121/
+;
+; Sylwerter wrote this test
+; https://github.com/gnudatalanguage/gdl/pull/273
+;
+; Modifications history for TEST_WORDEXP_NULL_STRING :
+; - 2024-04-15 AC : cleaning (details ...)
+;    I hope to merge that into TEST_WORDEXP
+; - 2026-11-30 AC : merged into test_wordexp.pro
+; 
+pro TEST_WORDEXP_NULL_STRING, cumul_errors, test=test
+;
+nb_errors=0
+;
+; The test it-self !
+;
+OPENR, unit, '', ERROR=error, /get_lun
+;
+if (error GE 0) then ERRORS_ADD, nb_errors, 'This ERROR should be negative'
+;
+; unit should not be defined ...
+if ISA(unit) then ERRORS_ADD, nb_errors, 'This UNIT should not be define'
+;
+; ----------------- final message ----------
+;
+BANNER_FOR_TESTSUITE, 'TEST_WORDEXP_NULL_STRING', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_SET(test) then STOP
+;
+end
+;
+; ------------ this part related to ~ expansion -------
 ;
 ; create files with suffix equal to lines number inside
 ; (for later tests)
@@ -46,6 +91,92 @@ end
 ;
 ; -----------------------------------------------
 ;
+; helpers returning a failure value instead of halting
+;
+function TEST_WE_LINES, name
+CATCH, error_status
+if error_status NE 0 then begin
+   CATCH, /cancel
+   return, -1
+endif
+return, FILE_LINES(name)
+end
+;
+function TEST_WE_OPEN, name, write=write
+CATCH, error_status
+if error_status NE 0 then begin
+   CATCH, /cancel
+   return, 0
+endif
+if KEYWORD_SET(write) then OPENW, lun, name, /GET_LUN $
+else OPENR, lun, name, /GET_LUN
+FREE_LUN, lun
+return, 1
+end
+;
+function TEST_WE_CD, name
+CATCH, error_status
+if error_status NE 0 then begin
+   CATCH, /cancel
+   return, ''
+endif
+CD, name, current=old_dir
+CD, current=new_dir
+CD, old_dir
+return, new_dir
+end
+;
+; '~', '$HOME' and wildcards must be expanded. They were not on macOS
+; while GDL ignored SIGCHLD: macOS wordexp() runs a shell and waits
+; for it (#2022, #2209). HOME is set to "home" so that the files
+; created there by TEST_WE_CREATE_FILES are in '~'.
+;
+pro TEST_WE_EXPANSION, nb_errors, home, test=test, verbose=verbose
+;
+errors_exp=0
+old_home=GETENV('HOME')
+SETENV, 'HOME='+home
+;
+; 'a.5' is the only file matching 'a.?' and 'a.*'
+expected=home+'/a.5'
+names=['~/a.5', '$HOME/a.5', home+'/a.?', '~/a.*']
+for ii=0, N_ELEMENTS(names)-1 do begin
+   info=FILE_INFO(names[ii])
+   if KEYWORD_SET(verbose) then print, names[ii], ' -> ', info.name
+   if info.name NE expected then $
+      ERRORS_ADD, errors_exp, 'FILE_INFO with : '+names[ii]
+   if TEST_WE_LINES(names[ii]) NE 5 then $
+      ERRORS_ADD, errors_exp, 'FILE_LINES with : '+names[ii]
+   if ~TEST_WE_OPEN(names[ii]) then $
+      ERRORS_ADD, errors_exp, 'OPENR with : '+names[ii]
+endfor
+;
+; CD gives the resolved path, so compare with CD to "home" itself
+if TEST_WE_CD('~') NE TEST_WE_CD(home) then $
+   ERRORS_ADD, errors_exp, 'CD with : ~'
+;
+; '~' must be expanded for a file that does not exist yet
+if ~TEST_WE_OPEN('~/new_file', /write) || ~FILE_TEST(home+'/new_file') then $
+   ERRORS_ADD, errors_exp, 'OPENW with : ~/new_file'
+FILE_DELETE, home+'/new_file', /ALLOW_NONEXISTENT
+;
+SETENV, 'HOME='+old_home
+;
+if KEYWORD_SET(verbose) then begin
+   BANNER_FOR_TESTSUITE, 'testing ~, $HOME and wildcards', errors_exp, /short
+endif
+
+; --------------------
+;
+BANNER_FOR_TESTSUITE, 'TEST_WE_EXPANSION', errors_exp, /short
+ERRORS_CUMUL, nb_errors, errors_exp
+;
+if KEYWORD_SET(test) then STOP
+;
+end
+;
+; -----------------------------------------------
+;
 ;pro TEST_WE_TEST, nb_errors, fields, flags, test=test, verbose=verbose
 ;
 ;for ii=0, N_ELEMENTS(files)-1 do begin
@@ -57,45 +188,62 @@ end
 ;
 ;end
 ; -----------------------------------------------
-
-pro TEST_WORDEXP, help=help, test=test, verbose=verbose, $
-                  main_subdir=main_subdir
 ;
-if KEYWORD_SET(test) then begin
-   print, 'pro TEST_WORDEXP, help=help, test=test, verbose=verbose, $'
-   print, '                  main_subdir=main_subdir'
-   return
+; root_dir : the root where we will work (by default IDL_TMPDIR)
+; working_dir : the dir where we create files & subdirs
+;
+; return the FQN of the working_dir
+; 
+function TEST_WE_INIT_CREATE_FILES, root_dir=root_dir, test=test, verbose=verbose
+;
+; should work if lenght is 0 (eg working_dir='' AKA cur. dir)
+; can be relative or absolute
+;
+if KEYWORD_SET(root_dir) then begin
+   if ~FILE_TEST(root_dir, /directory) then FILE_MKDIR, root_dir
+endif else begin
+   ;; we prefer to work by default in /tmp ... (in fact IDL_TMPDIR)
+   root_dir=GETENV('IDL_TMPDIR')
+   ;;
+   ;; does this directory realy exist ?
+   ;; if not, working in /tmp
+   if ~FILE_TEST(root_dir, /directory) then begin
+      txt='IDL_TMPDIR dir. does not exist ?! creating a local IDL_TMPDIR'
+      MESSAGE, txt, /continue
+      root_dir = 'IDL_TMPDIR'
+      FILE_MKDIR, root_dir
+   endif
+endelse
+;
+; We check whether we can work here
+if ~FILE_TEST(root_dir,/dir,/write) then begin
+   txt='Expected root dir : '+root_dir
+   MESSAGE, txt+' exists but not writable', /cont
+   return, ''
 endif
 ;
-if STRLOWCASE(!version.os_name) eq 'windows' then begin
-   message, /continue, 'This code is not design for MSwin plateform'
-   message, /continue, 'not sure this code can survive on MS-window OS'
-   message, /continue, 'Please report any problem (or success) and improvments'
-   message, /continue, 'please report bugs on GitHub GDL site'
-endif
+CD, root_dir, current=initial_dir
 ;
-nb_errors=0
+; if ~KEYWORD_SET(main_subdir) then
+working_dir='test_'+GDL_IDL_FL()+'_WordExp'
 ;
-tmpdir=GETENV('IDL_TMPDIR')
+; creating it is needed
+if ~FILE_TEST(working_dir) then begin
+   FILE_MKDIR, working_dir
+endif else begin
+   ;; We check whether we can work here
+   if ~FILE_TEST(working_dir,/dir,/write) then begin
+      txt='Expected working dir : '+working_dir
+      MESSAGE, txt+' exists but not writable', /cont
+      return, ''
+   endif
+endelse
 ;
-; does this directory realy exist ?
-; if not, working in /tmp
-if ~FILE_TEST(tmpdir, /directory) then begin
-   MESSAGE, 'IDL_TMPDIR dir. does not exist ?! creating a local IDL_TMPDIR',/continue
-   tmpdir = 'IDL_TMPDIR'
-   file_mkdir,tmpdir
-endif
-;
-CD, tmpdir, current=initial_dir
-;
-if ~KEYWORD_SET(main_subdir) then main_subdir='test_'+GDL_IDL_FL()+'_WordExp'
-;
-FILE_MKDIR, main_subdir
-CD, main_subdir
+CD, working_dir
 CD, cur=working_dir
 print, 'Working here : ', working_dir
 ;
-; creating three SubDirs
+; Now we can create SubDirs and real files
 ;
 subdirs=['normal','spa ce','q!mark','mix,ing :s']
 if(!version.os_family eq 'Windows') then subdirs = subdirs[0:2]
@@ -125,6 +273,27 @@ for ii=0, N_ELEMENTS(subdirs)-1 do begin
    CD, working_dir+PATH_SEP()+subdirs[ii]
    TEST_WE_CREATE_FILES, files
 endfor
+;
+return, working_dir
+;
+end
+;
+; -----------------------------------------------
+;
+pro TEST_WORDEXP_FILE, cumul_errors, working_dir, test=test, verbose=verbose
+;
+nb_errors=0
+;
+if ~FILE_TEST(working_dir) then begin
+   ERRORS_ADD, nb_errors, 'No existing working dir. '+working_dir
+   ERRORS_CUMUL, nb_errors, errors_info
+   return
+endif
+;
+CD, working_dir, cur=initial_dir
+;
+subdirs=['normal','spa ce','q!mark','mix,ing :s']
+files=['a1','a 2','a  3','a;4','a.5','a&6']
 ;
 ; testing the created files
 ;
@@ -292,13 +461,9 @@ endfor
 BANNER_FOR_TESTSUITE, 'testing FILE_INFO', errors_info, /short
 ERRORS_CUMUL, nb_errors, errors_info
 ;
-; -----------------
-;
-print, 'to be extended ...'
-;
 ; ----------------- final message ----------
 ;
-BANNER_FOR_TESTSUITE, 'TEST_WORDEXP', nb_errors
+BANNER_FOR_TESTSUITE, 'TEST_WORDEXP_FILE', nb_errors, /short
 ;
 if (nb_errors GT 0) AND ~KEYWORD_SET(no_exit) then EXIT, status=1
 ;
@@ -310,5 +475,53 @@ endif
 CD, initial_dir
 ;
 end
-
-
+;
+; -----------------------------------------------
+;
+pro TEST_WORDEXP, help=help, test=test, verbose=verbose, $
+                  root_dir=root_dir, no_exit_no_exit
+;
+if KEYWORD_SET(help) then begin
+   print, 'pro TEST_WORDEXP, help=help, test=test, verbose=verbose, $'
+   print, '                  rootdir=rootdir, no_exit_no_exit'
+   return
+endif
+;
+if STRLOWCASE(!version.os_name) eq 'windows' then begin
+   message, /continue, 'This code is not design for MSwin plateform'
+   message, /continue, 'not sure this code can survive on MS-window OS'
+   message, /continue, 'Please report any problem (or success) and improvments'
+   message, /continue, 'please report bugs on GitHub GDL site'
+endif
+;
+cumul_errors=0
+CD, cur=cur
+;
+working_dir=TEST_WE_INIT_CREATE_FILES(root_dir=root_dir, test=test, verbose=verbose)
+if (STRLEN(working_dir) GT 0) then begin
+   ;;
+   TEST_WORDEXP_FILE, cumul_errors, working_dir, test=test, verbose=verbose
+   ;;
+   ;; testing expansion of '~', '$HOME' and wildcards
+   ;; (the WordExp() used on Windows does not expand wildcards)
+   wd=working_dir+PATH_SEP()+'normal'
+   TEST_WE_EXPANSION, cumul_errors, wd, test=test, verbose=verbose
+   ;;
+endif else begin
+   ERRORS_ADD, cumul_errors, 'Bad Init for mandatory files !'
+endelse
+;
+TEST_WORDEXP_NULL_STRING, cumul_errors, test=test
+;
+; ----------------- final message ----------
+;
+BANNER_FOR_TESTSUITE, 'TEST_WORDEXP', cumul_errors
+;
+if (cumul_errors GT 0) AND ~KEYWORD_SET(no_exit) then EXIT, status=1
+;
+if KEYWORD_SET(test) then STOP
+;
+; go back home
+CD, cur
+;
+end
