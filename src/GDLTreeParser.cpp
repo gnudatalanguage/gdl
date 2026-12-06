@@ -947,13 +947,13 @@ void GDLTreeParser::interactive(RefDNode _t) {
 	catch ( antlr::NoViableAltException& e) {
 		
 		// SYNTAX ERROR
-		throw GDLException( e.getLine(), e.getColumn(), "Compiler syntax error: "+e.getMessage());
+		throw GDLException(e, "Compiler syntax error: "+e.getMessage());
 		
 	}
 	catch ( antlr::RecognitionException& e) {
 		
 		// SYNTAX ERROR
-		throw GDLException( e.getLine(), e.getColumn(), "General syntax error: "+e.getMessage());
+		throw GDLException(e, "General syntax error: "+e.getMessage());
 		
 	}
 	returnAST = interactive_AST;

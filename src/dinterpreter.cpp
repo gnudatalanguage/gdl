@@ -34,6 +34,9 @@
 #include "gdleventhandler.hpp"
 #include "gdlfpexceptions.hpp"
 #include "basic_pro_jmg.hpp"
+#ifdef USE_SHAPELIB
+#include "Shapefiles.hpp"
+#endif
 
 #ifdef USE_MPI
 #include "mpi.h"
@@ -89,6 +92,7 @@ GDLInterpreter::HeapT     GDLInterpreter::heap;
 GDLInterpreter::ObjHeapT  GDLInterpreter::objHeap; 
 SizeT                     GDLInterpreter::heapIx;
 EnvStackT                 GDLInterpreter::callStack;
+std::exception_ptr        GDLInterpreter::deferredCleanupException;
 DLong                     GDLInterpreter::stepCount;
 std::string               GDLInterpreter::MyProName;
 bool                      GDLInterpreter::noInteractive; // To exit on error or stop in line execution mode (gdl -e do_something)
@@ -775,6 +779,31 @@ void AppendExtension( string& argstr)
     {
       argstr += ".pro";
     }
+}
+
+struct GDLInterpreter::RetAllException::HeapReferences {
+  std::unique_ptr<DPtrGDL> pointers{GetAllHeap()};
+  std::unique_ptr<DObjGDL> objects{GetAllObjHeap()};
+};
+
+GDLInterpreter::RetAllException::RetAllException(ExCode request) : code(request) {
+  // At a debugger prompt the active routines unwind before $MAIN$ handles
+  // the reset. Keep their heap targets alive across that unwind.
+  if ((code == RESET || code == FULL_RESET) && callStack.size() > 1)
+    suspendedHeap = std::make_shared<HeapReferences>();
+}
+
+void GDLInterpreter::RetAllException::DiscardSessionHeap() {
+#ifdef USE_SHAPELIB
+  lib::CloseOpenShapeFiles();
+#endif
+  ResetHeap();
+  if (suspendedHeap) {
+    // Release the old IDs before startup can reuse them, including when a
+    // CLEANUP error boundary has retained a copy of this exception.
+    suspendedHeap->pointers.reset();
+    suspendedHeap->objects.reset();
+  }
 }
 
 DInterpreter::CommandCode DInterpreter::CmdReset()
@@ -1719,6 +1748,7 @@ else
 
  RetCode DInterpreter::InnerInterpreterLoop(SizeT lineOffset) {
   ProgNodeP retTreeSave = _retTree;
+  ValueGuard<bool> innerLoopGuard(inInnerInterpreterLoop);
   
   for (;;) {
 
@@ -2022,13 +2052,14 @@ RetCode DInterpreter::InterpreterLoop(const string& startup,
       bool resetCmd = (retAllEx.Code() == RetAllException::RESET);
       bool fullResetCmd = (retAllEx.Code() == RetAllException::FULL_RESET);
       if (resetCmd || fullResetCmd) {
-        // remove $MAIN$
+        // Discard heap values while their descriptors are live. Releasing the
+        // old $MAIN$, COMMON and system variables can then only drop stale IDs.
+        retAllEx.DiscardSessionHeap();
         delete callStack.back();
         callStack.pop_back();
         assert(callStack.empty());
 
         ResetObjects();
-        ResetHeap();
         if (fullResetCmd) {
           lib::ResetDLLs();
           libFunMap.clear();
