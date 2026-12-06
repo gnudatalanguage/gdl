@@ -34,6 +34,9 @@
 #include "gdleventhandler.hpp"
 #include "gdlfpexceptions.hpp"
 #include "basic_pro_jmg.hpp"
+#ifdef USE_SHAPELIB
+#include "Shapefiles.hpp"
+#endif
 
 #ifdef USE_MPI
 #include "mpi.h"
@@ -89,7 +92,7 @@ GDLInterpreter::HeapT     GDLInterpreter::heap;
 GDLInterpreter::ObjHeapT  GDLInterpreter::objHeap; 
 SizeT                     GDLInterpreter::heapIx;
 EnvStackT                 GDLInterpreter::callStack;
-bool                      GDLInterpreter::mainProgramActive = false;
+std::exception_ptr        GDLInterpreter::deferredCleanupException;
 DLong                     GDLInterpreter::stepCount;
 std::string               GDLInterpreter::MyProName;
 bool                      GDLInterpreter::noInteractive; // To exit on error or stop in line execution mode (gdl -e do_something)
@@ -541,28 +544,23 @@ int GDLInterpreter::GetProIx(ProgNodeP f)
     int ret = SearchCompilePro(subName, true);
     if (ret == 1) return ProIx(subName); //OK PRO found
 #ifdef 	AUTO_PRINT_EXPR
-    //noInteractive: throw
-    std::string errormess="Attempt to call undefined procedure: " + subName;
-    if (noInteractive) throw GDLException(f, errormess, true, false);
-    //attempts an implied print. All this should be done in the ANTLR stuff of course.
-    //We are here because the text is interpreted as a procedure. It is not (otherwise it would have been found),
-    //but it could just be one or a series of variable names, such as in "a=dist(3) & b=findgen(2) & a,b"
-    //If it is not a variable, doing "print,a" will produce an error "PRINT: Variable is undefined: A". This is not what
-    //we want, we want "% Procedure not found: A". So we "print" only if all the names are indeed bona fide variables.
-    //gather types of siblings. if they are not all "ref", do not tempt anything
-    EnvStackT& callStack = ProgNode::interpreter->CallStack();
-    DLong curlevnum = callStack.size();
-    if (curlevnum > 1) throw GDLException(f, errormess, true, false);
-    DSubUD* pro = static_cast<DSubUD*> (callStack[curlevnum - 1]->GetPro());
-    bool ok = true;
-    ProgNodeP test = f;
-    std::string what = test->getText();
-    int xI = pro->FindVar(what);
-    if (xI == -1) {
-      BaseGDL** varPtr = pro->GetCommonVarPtr(what);
-      if (varPtr == NULL) ok = false;
+    const std::string errormess = "Attempt to call undefined procedure: " + subName;
+    // Implied PRINT replays the prompt line. EXECUTE is evaluating its own string.
+    if (noInteractive || ProgNode::interpreter->executeEnv || callStack.size() != 1)
+      throw GDLException(f, errormess, true, false);
+
+    EnvUDT* env = callStack.back();
+    auto* pro = static_cast<DSubUD*>(env->GetPro());
+    int index = pro->FindVar(subName);
+    // Parsing a function call can leave an undefined variable slot with the same name.
+    bool defined;
+    if (index >= 0) {
+      defined = static_cast<SizeT>(index) < env->EnvSize() && env->GetTheKW(index);
+    } else {
+      DVar* common = pro->FindCommonVar(subName);
+      defined = common && common->Data();
     }
-    if (ok) { //try with autoprint
+    if (defined) {
 		std::string s= ProgNode::interpreter->executeLine.str();
 		// if line has multiple sentences, we cannot risk just 'print' the line. better to throw.
 		if (s.find("&")!=std::string::npos) throw GDLException(f, "Unhandled compound expression.", false, false);
@@ -622,12 +620,12 @@ void GDLInterpreter::AdjustTypes(BaseGDL* &a, BaseGDL* &b)
   if( DTypeOrder[aTy] > DTypeOrder[bTy])
     {
       // convert b to a
-      b=b->Convert2( aTy);
+      BaseGDL::Convert2InPlace(b, aTy);
     }
   else
     {
       // convert a to b
-      a=a->Convert2( bTy);
+      BaseGDL::Convert2InPlace(a, bTy);
     }
 }
 
@@ -650,15 +648,73 @@ void GDLInterpreter::ReportCompileError( GDLException& e, const string& file)
     }
 }
 
-// compiles file, returns success
-// if untilPro is set to "" the whole file is compiled
-// procedure (searchForPro == true (default)) or function (searchForPro == false)
-bool GDLInterpreter::CompileFile(const string& f, const string& untilPro, bool searchForPro, bool inlined, bool searchForEither)
+namespace {
+struct FileCompilation {
+  bool success = false;
+  bool activeRoutineReplaced = false;
+  bool mainStarted = false;
+};
+
+enum class MainProgram { Compile, Skip, Reject };
+
+MainProgram ImplicitMainProgram()
 {
-//Note that std::unique_ptr is better that raw pointers
-std::unique_ptr<std::istream> stream;
-//stream holds a string
-if (inlined) stream = std::make_unique<std::istringstream>(f); else stream = std::make_unique<std::ifstream>(std::ifstream{ f.c_str() });
+  return BaseGDL::interpreter->MainProgramActive() ? MainProgram::Reject : MainProgram::Compile;
+}
+
+// A file can contain routine and COMMON declarations followed by executable main code.
+// The declarations match those GDLTreeParser::translation_unit accepts before main code.
+void PrepareCompilationUnit(RefDNode& root, MainProgram mainProgram)
+{
+  if (mainProgram == MainProgram::Compile) return;
+
+  RefDNode previous;
+  for (RefDNode node = root; node; node = node->getNextSibling()) {
+    const int type = node->getType();
+    if (type == GDLParser::PRO || type == GDLParser::FUNCTION || type == GDLParser::FORWARD ||
+        type == GDLParser::COMMONDECL || type == GDLParser::COMMONDEF) {
+      previous = node;
+      continue;
+    }
+    // Reject before compiling any helpers that might be on the suspended stack.
+    if (mainProgram == MainProgram::Reject)
+      throw GDLException("Cannot compile $MAIN$ while it is active. Use RETALL first.");
+    if (previous)
+      previous->setNextSibling(antlr::nullAST);
+    else
+      root = antlr::nullAST;
+    break;
+  }
+}
+
+// Reports compilation errors. The caller must request the RETALL that unwinds
+// replaced active routines.
+FileCompilation CompileTree(RefDNode ast, const string& f, const string& untilPro, bool routineFound)
+{
+  GDLTreeParser treeParser(f, untilPro);
+  FileCompilation result;
+  try {
+    treeParser.translation_unit(ast);
+    result.success = routineFound;
+  } catch (GDLException& e) {
+    GDLInterpreter::ReportCompileError(e, f);
+  } catch (ANTLRException& e) {
+    std::cerr << "Compiler exception: " << e.getMessage() << endl;
+  }
+  result.activeRoutineReplaced = treeParser.ActiveProCompiled();
+  result.mainStarted = treeParser.MainStarted();
+  return result;
+}
+
+// An empty untilPro compiles the whole file. Otherwise stop at the named routine.
+FileCompilation CompileSource(const string& f, MainProgram mainProgram, const string& untilPro = "",
+                              bool searchForPro = true, bool inlined = false, bool searchForEither = false)
+{
+  std::unique_ptr<std::istream> stream;
+  if (inlined)
+    stream = std::make_unique<std::istringstream>(f);
+  else
+    stream = std::make_unique<std::ifstream>(f.c_str());
 
   RefDNode theAST;
   bool routineFound = untilPro.empty();
@@ -672,43 +728,25 @@ if (inlined) stream = std::make_unique<std::istringstream>(f); else stream = std
 
     routineFound = routineFound || parser.RoutineFound();
     
-    theAST=parser.getAST();
+    // A lookup miss still compiles the file's helpers.
+    theAST = parser.getAST();
+    PrepareCompilationUnit(theAST, routineFound ? mainProgram : MainProgram::Skip);
 
-    // Keep compiling helpers when a file does not define the requested
-    // routine, but never compile its main program as part of a failed lookup.
-    // Replacing $MAIN$ here could free the call that triggered the lookup.
-    if( !routineFound)
-      {
-        RefDNode previous;
-        for( RefDNode node = theAST; node; node = node->getNextSibling())
-          {
-            int type = node->getType();
-            if( type != GDLParser::PRO && type != GDLParser::FUNCTION &&
-                type != GDLParser::COMMONDECL && type != GDLParser::COMMONDEF)
-              {
-                if( !previous) return false;
-                previous->setNextSibling(antlr::nullAST);
-                break;
-              }
-            previous = node;
-          }
-      }
-    
     if( !theAST)
       {
 	if( untilPro.empty()) cout << "No parser output generated." << endl;
-	return false;
+	return {};
       }	
   }
   catch( GDLException& e)
     {
-      ReportCompileError( e, f);
-      return false;
+      GDLInterpreter::ReportCompileError(e, f);
+      return {};
     }
   catch( ANTLRException& e)
     {
       std::cerr << "Lexer/Parser exception: " <<  e.getMessage() << endl;
-      return false;
+      return {};
     }
 
 #ifdef GDL_DEBUG
@@ -718,46 +756,16 @@ if (inlined) stream = std::make_unique<std::istringstream>(f); else stream = std
   cout << "CompileFile: Parser end." << endl;
 #endif
   
-#ifdef GDL_DEBUG
-  RefDNode trAST;
-#endif
-  GDLTreeParser treeParser( f, untilPro);
-  try
-    {
-      treeParser.translation_unit(theAST);
+  return CompileTree(theAST, f, untilPro, routineFound);
+}
+}
 
-// #ifdef GDL_DEBUG
-// nothing is returned (pro/funList are changed)
-//       trAST=treeParser.getAST();
-// #endif
-
-      if( treeParser.ActiveProCompiled()) RetAll();
-    }
-  catch( GDLException& e)
-    {
-      ReportCompileError( e, f);
-      if( treeParser.ActiveProCompiled()) RetAll();
-      return false;
-    }
-  catch( ANTLRException& e)
-    {
-      std::cerr << "Compiler exception: " <<  e.getMessage() << endl;
-      if( treeParser.ActiveProCompiled()) RetAll();
-      return false;
-    }
-// #ifdef GDL_DEBUG
-//   cout << "Tree parser output:" << endl;
-//   pt.pr_tree(static_cast<antlr::RefAST>(trAST));
-//   cout << "ExecuteLine: Tree parser end." << endl;
-// #endif
-/*#ifdef GDL_DEBUG
-      cout << "Tree parser output:" << endl;
-      antlr::print_tree ptTP;
-      ptTP.pr_tree(static_cast<antlr::RefAST>(trAST));
-      cout << "CompileFile: Tree parser end." << endl;
-#endif*/
-  
-  return routineFound;
+bool GDLInterpreter::CompileFile(const string& f, const string& untilPro, bool searchForPro, bool inlined, bool searchForEither)
+{
+  const auto result = CompileSource(f, ImplicitMainProgram(), untilPro,
+                                    searchForPro, inlined, searchForEither);
+  if (result.activeRoutineReplaced) RetAll();
+  return result.success;
 }
 
 bool GDLInterpreter::CompileSaveFile(RefDNode theSemiCompiledAST) 
@@ -769,37 +777,17 @@ bool GDLInterpreter::CompileSaveFile(RefDNode theSemiCompiledAST)
   cout << "CompileFile: Parser end." << endl;
 #endif
 
-#ifdef GDL_DEBUG
-  RefDNode trAST;
-#endif
-  GDLTreeParser treeParser( "", "");
-
-  try
-    {
-      treeParser.translation_unit(theSemiCompiledAST);
-     if( treeParser.ActiveProCompiled()) RetAll(); //should not happen as CompileSaveFile is not called in this case
-    }
-  catch( GDLException& e)
-    {
-      ReportCompileError( e, "");
-      if( treeParser.ActiveProCompiled()) RetAll();
-      return false;
-    }
-  catch( ANTLRException& e)
-    {
-      std::cerr << "Compiler exception: " <<  e.getMessage() << endl;
-      if( treeParser.ActiveProCompiled()) RetAll();
-      return false;
-    }
-#ifdef GDL_DEBUG
-      cout << "Tree parser output:" << endl;
-      antlr::print_tree ptTP;
-      ptTP.pr_tree(static_cast<antlr::RefAST>(trAST));
-      cout << "CompileFile: Tree parser end." << endl;
-#endif
-  
-  return true;
-}   
+  try {
+    // RESTORE rebuilds this tree from the save file, which can contain main program code.
+    PrepareCompilationUnit(theSemiCompiledAST, ImplicitMainProgram());
+  } catch (GDLException& e) {
+    ReportCompileError(e, "");
+    return false;
+  }
+  const auto result = CompileTree(theSemiCompiledAST, "", "", true);
+  if (result.activeRoutineReplaced) RetAll();
+  return result.success;
+}
 
 void AppendExtension( string& argstr)
 {
@@ -812,6 +800,34 @@ void AppendExtension( string& argstr)
     {
       argstr += ".pro";
     }
+}
+
+struct GDLInterpreter::RetAllException::HeapReferences {
+  std::unique_ptr<DPtrGDL> pointers{GetAllHeap()};
+  std::unique_ptr<DObjGDL> objects{GetAllObjHeap()};
+};
+
+GDLInterpreter::RetAllException::RetAllException(ExCode request) : code(request) {
+  // At a debugger prompt the active routines unwind before $MAIN$ handles
+  // the reset. Keep their heap targets alive across that unwind.
+  if ((code == RESET || code == FULL_RESET) && callStack.size() > 1)
+    suspendedHeap = std::make_shared<HeapReferences>();
+  // A compilation that replaced active routines requests this RETALL.
+  // Their frames refer to them until the unwind is complete.
+  replacedRoutines = DCompiler::TakeReplacedActiveRoutines();
+}
+
+void GDLInterpreter::RetAllException::DiscardSessionHeap() {
+#ifdef USE_SHAPELIB
+  lib::CloseOpenShapeFiles();
+#endif
+  ResetHeap();
+  if (suspendedHeap) {
+    // Release the old IDs before startup can reuse them, including when a
+    // CLEANUP error boundary has retained a copy of this exception.
+    suspendedHeap->pointers.reset();
+    suspendedHeap->objects.reset();
+  }
 }
 
 DInterpreter::CommandCode DInterpreter::CmdReset()
@@ -988,49 +1004,38 @@ DInterpreter::CommandCode DInterpreter::CmdCompileOrRun( const string& command, 
     } else DInterpreter::ExecuteStringLine(outs);
     return CC_OK;
   }
-  bool retAll = false; // Remember if Retall is needed
-
-  std::vector<string> files=ReturnListOfFiles(command);
-  for (auto i=0; i< files.size(); ++i) {
-	std::string file=files[i];
-	  // try first with extension
-	  AppendExtension(file);
-	  bool found = CompleteFileName(file);
-
-	  // 2nd try without extension
-	  if (!found) {
-		file=files[i];
-		found = CompleteFileName(file);
-	  }
-
-	  if (found) {
-		try {
-		  // default is more verbose
-          if( !CompileFile(file)) {
-            doRun = false;
-            break; // still honor a pending RETALL from an earlier file
-          }
-		} catch (RetAllException&) {
-		  // delay the RetAllException until finished
-		  retAll = true;
-		}
-	  }
-	  else {
-		Message("Error opening file. File: " + files[i] + ".");
-        doRun = false;
+  bool retAll = false;
+  bool runMain = false;
+  for (const auto& name : ReturnListOfFiles(command)) {
+    string file = name;
+    AppendExtension(file);
+    if (!CompleteFileName(file)) {
+      file = name;
+      if (!CompleteFileName(file)) {
+        Message("Error opening file. File: " + name + ".");
+        runMain = false;
         break;
-	  }
-	}
-  if (doRun) {
-	// GD see issue #1969: this is the only difference with CmdCompile: process the
-	// eventual $MAIN$ commands that are at the end of 'argstr'.pro when CmdCompile
-	// would just ignore these non-procedure commands.
-  // actual run is perfomed in InterpreterLoop()
-  RetAll( RetAllException::RUN); // difference is here.
-  } else {
-    if (retAll) RetAll();
+      }
+    }
+
+    // An explicit command can replace a stopped main and unwind before resuming.
+    const auto result = CompileSource(file, MainProgram::Compile);
+    if (result.activeRoutineReplaced) retAll = true;
+    if (result.mainStarted) {
+      // Only schedule a main program compiled by this command.
+      auto* mainPro = static_cast<DSubUD*>(callStack[0]->GetPro());
+      runMain = doRun && result.success && mainPro->GetTree() != nullptr;
+      if (runningMain) retAll = true;
+    }
+    if (!result.success) {
+      runMain = false;
+      break;
+    }
   }
-  return CC_OK; //avoid warnings
+
+  if (runMain) RetAll(RetAllException::RUN);
+  if (retAll) RetAll();
+  return CC_OK;
 }
 
 // execute GDL command (.run, .step, ...)
@@ -1086,7 +1091,10 @@ DInterpreter::CommandCode DInterpreter::ExecuteCommand(const string& command) {
     if (!mainEnv->Removeall())
       cout << " Danger ! Danger! Unexpected result. Please exit asap & report" << endl;
 
-    return CmdCompileOrRun(command, true);
+    CommandCode ret = CmdCompileOrRun(command, true);
+    // .RNEW discarded the main variables, including arguments of stopped routines.
+    if (runningMain || callStack.size() > 1) RetAll();
+    return ret;
   } else if (cmd("STEP")) { //before skip to have .s give .step not .skip and not .stepover
     DLong sCount;
     if (args == "") {
@@ -1769,6 +1777,7 @@ else
 
  RetCode DInterpreter::InnerInterpreterLoop(SizeT lineOffset) {
   ProgNodeP retTreeSave = _retTree;
+  ValueGuard<bool> innerLoopGuard(inInnerInterpreterLoop);
   
   for (;;) {
 
@@ -1891,28 +1900,13 @@ void DInterpreter::ExecuteFile( const string& file)
 // this must be run only from $MAIN$
 void DInterpreter::RunDelTree()
 {
-  if( static_cast<DSubUD*>
-      (callStack.back()->GetPro())->GetTree() != NULL)
-    {
-      try
-	{
-          {
-            ValueGuard<bool> guard(mainProgramActive);
-            mainProgramActive = true;
-            call_pro(static_cast<DSubUD*>
-                     (callStack.back()->GetPro())->GetTree());
-          }
+  auto* mainPro = static_cast<DSubUD*>(callStack[0]->GetPro());
+  auto program = mainPro->TakeMainProgram();
+  if (!program) return;
 
-	  static_cast<DSubUD*>
-	    (callStack.back()->GetPro())->DelTree();
-	}
-      catch( RetAllException&)
-	{
-	  static_cast<DSubUD*>
-	    (callStack.back()->GetPro())->DelTree();
-	  throw;
-	}
-    }
+  ValueGuard<bool> guard(runningMain);
+  runningMain = true;
+  call_pro(program.get());
 }
 
 
@@ -2087,13 +2081,14 @@ RetCode DInterpreter::InterpreterLoop(const string& startup,
       bool resetCmd = (retAllEx.Code() == RetAllException::RESET);
       bool fullResetCmd = (retAllEx.Code() == RetAllException::FULL_RESET);
       if (resetCmd || fullResetCmd) {
-        // remove $MAIN$
+        // Discard heap values while their descriptors are live. Releasing the
+        // old $MAIN$, COMMON and system variables can then only drop stale IDs.
+        retAllEx.DiscardSessionHeap();
         delete callStack.back();
         callStack.pop_back();
         assert(callStack.empty());
 
         ResetObjects();
-        ResetHeap();
         if (fullResetCmd) {
           lib::ResetDLLs();
           libFunMap.clear();

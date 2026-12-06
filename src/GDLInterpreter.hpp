@@ -15,7 +15,8 @@
 
 #include <map>
 #include <iomanip>
-//#include <exception>
+#include <exception>
+#include <utility>
 
 #include "datatypes.hpp"
 #include "objects.hpp"
@@ -45,6 +46,7 @@ private:
     // ASTNULL replacement
     static ProgNode  NULLProgNode;
     static ProgNodeP NULLProgNodeP;
+    static std::exception_ptr deferredCleanupException;
 
     friend class BaseGDL;
     friend class ProgNode;
@@ -160,13 +162,17 @@ protected:
 	    ,FULL_RESET // RETALL from .FULL_RESET command
 	};  
 
-	private:
-	ExCode code;
+        private:
+        ExCode code;
+        struct HeapReferences;
+        std::shared_ptr<HeapReferences> suspendedHeap;
+        // Routines replaced while active live until this RETALL has unwound their frames.
+        std::shared_ptr<DCompiler::RoutineList> replacedRoutines;
 
-	public:
-	RetAllException( ExCode code_=NONE): code( code_) {}
-
-	ExCode Code() { return code;}
+        public:
+        explicit RetAllException(ExCode code_=NONE);
+        ExCode Code() const { return code; }
+        void DiscardSessionHeap();
     };
     
     // code in: dinterpreter.cpp
@@ -176,9 +182,9 @@ protected:
     BaseGDL** returnValueL; // holding the return value for l_functions
 
     bool interruptEnable;
+    EnvUDT* executeEnv = nullptr; // caller of the innermost active EXECUTE
 public:
     bool InterruptEnable() const { return interruptEnable;}
-    static bool MainProgramActive() { return mainProgramActive; }
     // procedure (searchForPro == true) or function (searchForPro == false)
     static bool CompileFile(const std::string& f, 
 			    const std::string& untilPro="",
@@ -207,7 +213,6 @@ protected:
     static EnvStackT  callStack; 
     static bool noInteractive;
     static bool InBatchProcedureAtMain;
-    static bool mainProgramActive;
     static DLong stepCount;
     static std::string MyProName;
 
@@ -419,6 +424,33 @@ public:
 	    DecRef( id);
        }
     }
+   static void RethrowCleanupException()
+    {
+        if( deferredCleanupException)
+        {
+            auto error = std::exchange(deferredCleanupException, nullptr);
+            std::rethrow_exception( error);
+        }
+    }
+   static void ApplyCleanupException(GDLException& error)
+    {
+        if (!deferredCleanupException) return;
+        try {
+            RethrowCleanupException();
+        } catch (GDLException& cleanupError) {
+            error = cleanupError;
+        }
+    }
+
+    static void ReportExecuteError(GDLException& error)
+    {
+        if (error.IsReported()) return;
+        const std::string prefix = error.Prefix() ? SysVar::MsgPrefix() : "";
+        std::cerr << prefix << error.toString() << std::endl;
+        lib::write_journal_comment(prefix + error.toString());
+        error.SetReported();
+    }
+
    static void DecRefObj( DObj id)
     {
 	if( id != 0 and IsEnabledGC())
@@ -429,7 +461,8 @@ std::cout << "-- <ObjHeapVar" << id << ">" << std::endl;
 		ObjHeapT::iterator it=objHeap.find( id);
 		if( it != objHeap.end()) 
 		    { 
-		       if( (*it).second.Dec() and (*it).second.IsEnabledGC() )
+		       if( (*it).second.Dec() and (*it).second.IsEnabledGC() &&
+                           (!deferredCleanupException || std::uncaught_exception()))
 			   {
 #ifdef GDL_DEBUG_HEAP
 			       std::cout << "Out of scope (garbage collected): <ObjHeapVar" << id 
@@ -438,7 +471,17 @@ std::cout << "-- <ObjHeapVar" << id << ">" << std::endl;
 					 << "  line: " << callStack.back()->GetLineNumber()
 					 << std::endl; 
 #endif
-			       callStack.back()->ObjCleanup( id);
+                               // CLEANUP may run inside a noexcept destructor.
+                               const bool unwinding = std::uncaught_exception();
+                               try {
+                                   callStack.back()->ObjCleanup( id);
+                               }
+                               catch( ...) {
+                                   // During unwinding IDL runs all cleanups and retains
+                                   // the last error. Normal releases stop at the first.
+                                   if( unwinding || !deferredCleanupException)
+                                       deferredCleanupException = std::current_exception();
+                               }
 //			     FreeObjHeapDirect( id, it);
 			   }
 #ifdef GDL_DEBUG_HEAP
@@ -709,20 +752,15 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
 
     static void ResetHeap() // purges both heaps
     {
-	for( HeapT::iterator it=heap.begin(); it != heap.end(); ++it)
-	{
-	   BaseGDL* del = (*it).second.get();
-	   if (!NullGDL::IsNULLorNullGDL(del)) delete del; //avoid destroying !NULL
-	   heap.erase( it->first); 
-	}
-	for( ObjHeapT::iterator it=objHeap.begin(); it != objHeap.end(); ++it)
-	{
-	   BaseGDL* del = (*it).second.get();
-	   if (!NullGDL::IsNULLorNullGDL(del)) delete del; //avoid destroying !NULL
-	   heap.erase( it->first);
-	}
-// The counters are reset for easier human readability.
-       heapIx = 1;
+        // Detach both heaps before deleting any value. References in structs,
+        // arrays and cycles then find empty heaps instead of recursing into them.
+        auto oldHeap = std::exchange(heap, {});
+        auto oldObjHeap = std::exchange(objHeap, {});
+        for (auto& entry : oldHeap)
+            GDLDelete(entry.second.get());
+        for (auto& entry : oldObjHeap)
+            GDLDelete(entry.second.get());
+        heapIx = 1;
     }
 
     // name of data

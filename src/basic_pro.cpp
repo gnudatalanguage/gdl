@@ -23,6 +23,7 @@
 
 #include <string>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <set>
 #include <iterator>
@@ -369,6 +370,7 @@ namespace lib {
 	if( par == NULL or par->Type() != GDL_OBJ) return;
 	DObjGDL* op= static_cast<DObjGDL*>(par);
 
+    // IDL stops at the first failing CLEANUP, leaving later elements valid.
     SizeT nEl = op->N_Elements();
 	for( SizeT i=0; i<nEl; i++)	
 			e->ObjCleanup( (*op)[i]);
@@ -657,11 +659,22 @@ namespace lib {
 
     static int getlunIx=e->KeywordIx("GET_LUN"); 
     bool getlunIsSet=e->KeywordSet(getlunIx);
-    if (getlunIsSet) get_lun(e);
-    // par 0 contains now the LUN
-
+    // Roll back an automatic reservation on any failure, including argument validation.
+    // A caller-supplied LUN retains its reservation if opening the socket fails.
+    auto rollback = [getlunIsSet](GDLStream* unit) {
+      if (getlunIsSet) unit->Free();
+      else unit->Close();
+    };
+    std::unique_ptr<GDLStream, decltype(rollback)> pending(nullptr, rollback);
     DLong lun;
-    e->AssureLongScalarPar(0, lun);
+    if (getlunIsSet) {
+      e->AssureGlobalPar(0);
+      lun = GetLUN();
+      if (lun == 0) e->Throw("All available logical units are currently in use.");
+      pending.reset(&fileUnits[lun - 1]);
+    } else {
+      e->AssureLongScalarPar(0, lun);
+    }
 
     bool stdLun = check_lun(e, lun);
     if (stdLun)
@@ -680,25 +693,21 @@ namespace lib {
       // look up /etc/services
       struct servent *servent=getservbyname(s.c_str(),NULL);
       if (servent==NULL)        e->Throw("Unable to connect to host. Unit: "+i2s(lun)+", File: "+host+"."+s);
-      else port=servent->s_port;
+      else port=ntohs(servent->s_port);
       endservent();
 #else 
       e->Throw("Unable to connect to host. Unit: "+i2s(lun)+", File: "+host+"."+s);
 #endif      
-    } else if (p2->Type() == GDL_UINT) {
-      e->AssureScalarPar<DUIntGDL>(2, port);
-    } else if (p2->Type() == GDL_INT) {
-      DInt p;
-      e->AssureScalarPar<DIntGDL>(2, p);
-      port = p;
-    } else if (p2->Type() == GDL_LONG) {
-      DLong p;
-      e->AssureScalarPar<DLongGDL>(2, p);
-      port = p;
-    } else if (p2->Type() == GDL_ULONG) {
-      DULong p;
-      e->AssureScalarPar<DULongGDL>(2, p);
-      port = p;
+    } else if (IntType(p2->Type())) {
+      if (!p2->Scalar())
+        e->Throw("Parameter must be a scalar or 1 element array in this context: " + e->GetParString(2));
+      // Every negative integer also converts to a value above the port range.
+      const DULong64 portNumber = (*e->GetParAs<DULong64GDL>(2))[0];
+      if (portNumber > std::numeric_limits<DUInt>::max())
+        e->Throw("Port number must be between 0 and 65535.");
+      port = static_cast<DUInt>(portNumber);
+    } else {
+      e->Throw("Port must be an integer or service name.");
     }
 
     // endian
@@ -734,8 +743,11 @@ namespace lib {
     }
 
     try {
-      fileUnits[lun - 1].Socket(host, port, swapEndian,
-        c_timeout, r_timeout, c_timeout, width);
+      GDLStream& unit = fileUnits[lun - 1];
+      if (unit.IsOpen() || unit.SockNum() != -1)
+        throw GDLIOException("File unit is already open.");
+      if (!getlunIsSet) pending.reset(&unit);
+      unit.Socket(host, port, swapEndian, c_timeout, r_timeout, w_timeout, width);
     } catch (GDLException& ex) {
       DString errorMsg = ex.toString() + " Unit: " + i2s(lun) +
         ", File: " + fileUnits[lun - 1].Name();
@@ -743,23 +755,13 @@ namespace lib {
       if (!errorKeyword)
         e->Throw(errorMsg);
 
-      BaseGDL** err = &e->GetTheKW(errorIx);
-
-      GDLDelete((*err));
-      //    if( *err != e->Caller()->Object()) delete (*err);
-
-      *err = new DLongGDL(1);
+      e->SetKW(errorIx, new DLongGDL(1));
       return;
     }
 
-    if (errorKeyword) {
-      BaseGDL** err = &e->GetTheKW(errorIx);
-
-      // 	if( *err != e->Caller()->Object()) delete (*err);
-      GDLDelete((*err));
-
-      *err = new DLongGDL(0);
-    }
+    if (getlunIsSet) e->SetPar(0, new DLongGDL(lun));
+    if (errorKeyword) e->SetKW(errorIx, new DLongGDL(0));
+    pending.release();
   }
 
   // FLUSH based on a patch from Orion Poplawski
@@ -1959,6 +1961,8 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
     static int noshellIx = e->KeywordIx("NOSHELL");
     bool noshellKeyword = e->KeywordSet(noshellIx);
 
+    if (shKeyword && noshellKeyword) e->Throw("Conflicting keywords.");
+
     static int stderrIx = e->KeywordIx("STDERR");
     bool stderrKeyword = e->KeywordSet(stderrIx);
     
@@ -1980,7 +1984,7 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
     }
 
     string shellCmd = "/bin/sh"; // must be there if POSIX
-    if (!shKeyword) {
+    if (!shKeyword && (nParam == 0 || !noshellKeyword)) {
       char* shellEnv = getenv("SHELL");
       if (shellEnv == nullptr) shellEnv = getenv("COMSPEC");
       if (shellEnv == nullptr) e->Throw("Error spawning child process: \n"
@@ -2273,6 +2277,22 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
     }
   }
 
+  static bool ResolvedRoutineExists(const std::string& name, bool acceptPro, bool acceptFun) {
+    const auto registered = [acceptPro, acceptFun](const std::string& key) {
+      return (acceptPro && findDProIx(key) != -1) || (acceptFun && findDFunIx(key) != -1);
+    };
+    if (registered(name)) return true;
+
+    // The parser matches CLASS__METHOD filenames. The registry uses CLASS::METHOD.
+    // Either identifier can itself contain double underscores.
+    for (auto pos = name.find("__"); pos != std::string::npos; pos = name.find("__", pos + 1)) {
+      std::string method = name;
+      method.replace(pos, 2, "::");
+      if (registered(method)) return true;
+    }
+    return false;
+  }
+
   void resolve_routine(EnvT* e) {
 
     // AC 11 Sept. 2014
@@ -2285,6 +2305,8 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
 
     static int is_functionIx = e->KeywordIx("IS_FUNCTION");
     bool isfunctionKeyword = e->KeywordSet(is_functionIx);
+    const bool acceptPro = !isfunctionKeyword || eitherKeyword;
+    const bool acceptFun = isfunctionKeyword || eitherKeyword;
 
     static int no_recompileIx = e->KeywordIx("NO_RECOMPILE");
     bool norecompileKeyword = e->KeywordSet(no_recompileIx);
@@ -2328,13 +2350,7 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
         else return;
       }
 
-      //routine already compiled? NATCHKEBIA Ilia 24.06.2015
-      bool exists = false;
-      if ((!isfunctionKeyword || eitherKeyword) && findDProIx(routine_name) != -1) exists = true;
-      if (!exists && (isfunctionKeyword || eitherKeyword)) {
-        if (findDFunIx(routine_name) != -1) exists = true; //OK just for testing existence
-	  }
-      if (exists && norecompileKeyword) continue;
+      if (norecompileKeyword && ResolvedRoutineExists(routine_name, acceptPro, acceptFun)) continue;
       if (isAsave) { //unless no_recompile is set, we restore again a .sav just as we will recompile a .pro
         try {
           std::string Command("RESTORE, \"" + filename +"\", /VERB");
@@ -2349,19 +2365,9 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
       // /EITHER accepts the first matching procedure or function.
       bool success = GDLInterpreter::CompileFile(filename, cff ? "" : routine_name,
                                                 !isfunctionKeyword, false, eitherKeyword);
-	  //here the compilation may have produced BOTH a PRO and a FUNC (e.g;: TIC and TOC. Check:
-      bool isPro = false; //is pro (GD).
-      if (findDProIx(routine_name) != -1) isPro = true; //OK just for testing existence
-      //is func NATCHKEBIA Ilia 25.06.2015
-      bool isFunc = false;
-      if (findDFunIx(routine_name) != -1) isFunc = true; //OK just for testing existence
-      bool foundRoutine = eitherKeyword ? (isPro || isFunc) : (isfunctionKeyword ? isFunc : isPro);
-      if (!quiet && !foundRoutine) e->Throw("Attempt to call undefined : " + filename);
-
-      if (success) {
-        // Message("RESOLVE_ROUTINE: Compiled file: " + proFile);
-      } else
-        if (!quiet) e->Throw("Failed to compile file: " + filename); //please check this is the good behaviour
+      if (!quiet && !ResolvedRoutineExists(routine_name, acceptPro, acceptFun))
+        e->Throw("Attempt to call undefined : " + filename);
+      if (!quiet && !success) e->Throw("Failed to compile file: " + filename);
     }
   }
 

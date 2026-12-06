@@ -47,7 +47,8 @@ header {
 
 #include <map>
 #include <iomanip>
-//#include <exception>
+#include <exception>
+#include <utility>
 
 #include "datatypes.hpp"
 #include "objects.hpp"
@@ -98,6 +99,7 @@ private:
     // ASTNULL replacement
     static ProgNode  NULLProgNode;
     static ProgNodeP NULLProgNodeP;
+    static std::exception_ptr deferredCleanupException;
 
     friend class BaseGDL;
     friend class ProgNode;
@@ -213,13 +215,17 @@ protected:
 	    ,FULL_RESET // RETALL from .FULL_RESET command
 	};  
 
-	private:
-	ExCode code;
+        private:
+        ExCode code;
+        struct HeapReferences;
+        std::shared_ptr<HeapReferences> suspendedHeap;
+        // Routines replaced while active live until this RETALL has unwound their frames.
+        std::shared_ptr<DCompiler::RoutineList> replacedRoutines;
 
-	public:
-	RetAllException( ExCode code_=NONE): code( code_) {}
-
-	ExCode Code() { return code;}
+        public:
+        explicit RetAllException(ExCode code_=NONE);
+        ExCode Code() const { return code; }
+        void DiscardSessionHeap();
     };
     
     // code in: dinterpreter.cpp
@@ -229,9 +235,9 @@ protected:
     BaseGDL** returnValueL; // holding the return value for l_functions
 
     bool interruptEnable;
+    EnvUDT* executeEnv = nullptr; // caller of the innermost active EXECUTE
 public:
     bool InterruptEnable() const { return interruptEnable;}
-    static bool MainProgramActive() { return mainProgramActive; }
     // procedure (searchForPro == true) or function (searchForPro == false)
     static bool CompileFile(const std::string& f, 
 			    const std::string& untilPro="",
@@ -260,7 +266,6 @@ protected:
     static EnvStackT  callStack; 
     static bool noInteractive;
     static bool InBatchProcedureAtMain;
-    static bool mainProgramActive;
     static DLong stepCount;
     static std::string MyProName;
 
@@ -472,6 +477,33 @@ public:
 	    DecRef( id);
        }
     }
+   static void RethrowCleanupException()
+    {
+        if( deferredCleanupException)
+        {
+            auto error = std::exchange(deferredCleanupException, nullptr);
+            std::rethrow_exception( error);
+        }
+    }
+   static void ApplyCleanupException(GDLException& error)
+    {
+        if (!deferredCleanupException) return;
+        try {
+            RethrowCleanupException();
+        } catch (GDLException& cleanupError) {
+            error = cleanupError;
+        }
+    }
+
+    static void ReportExecuteError(GDLException& error)
+    {
+        if (error.IsReported()) return;
+        const std::string prefix = error.Prefix() ? SysVar::MsgPrefix() : "";
+        std::cerr << prefix << error.toString() << std::endl;
+        lib::write_journal_comment(prefix + error.toString());
+        error.SetReported();
+    }
+
    static void DecRefObj( DObj id)
     {
 	if( id != 0 and IsEnabledGC())
@@ -482,7 +514,8 @@ std::cout << "-- <ObjHeapVar" << id << ">" << std::endl;
 		ObjHeapT::iterator it=objHeap.find( id);
 		if( it != objHeap.end()) 
 		    { 
-		       if( (*it).second.Dec() and (*it).second.IsEnabledGC() )
+		       if( (*it).second.Dec() and (*it).second.IsEnabledGC() &&
+                           (!deferredCleanupException || std::uncaught_exception()))
 			   {
 #ifdef GDL_DEBUG_HEAP
 			       std::cout << "Out of scope (garbage collected): <ObjHeapVar" << id 
@@ -491,7 +524,17 @@ std::cout << "-- <ObjHeapVar" << id << ">" << std::endl;
 					 << "  line: " << callStack.back()->GetLineNumber()
 					 << std::endl; 
 #endif
-			       callStack.back()->ObjCleanup( id);
+                               // CLEANUP may run inside a noexcept destructor.
+                               const bool unwinding = std::uncaught_exception();
+                               try {
+                                   callStack.back()->ObjCleanup( id);
+                               }
+                               catch( ...) {
+                                   // During unwinding IDL runs all cleanups and retains
+                                   // the last error. Normal releases stop at the first.
+                                   if( unwinding || !deferredCleanupException)
+                                       deferredCleanupException = std::current_exception();
+                               }
 //			     FreeObjHeapDirect( id, it);
 			   }
 #ifdef GDL_DEBUG_HEAP
@@ -762,20 +805,15 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
 
     static void ResetHeap() // purges both heaps
     {
-	for( HeapT::iterator it=heap.begin(); it != heap.end(); ++it)
-	{
-	   BaseGDL* del = (*it).second.get();
-	   if (!NullGDL::IsNULLorNullGDL(del)) delete del; //avoid destroying !NULL
-	   heap.erase( it->first); 
-	}
-	for( ObjHeapT::iterator it=objHeap.begin(); it != objHeap.end(); ++it)
-	{
-	   BaseGDL* del = (*it).second.get();
-	   if (!NullGDL::IsNULLorNullGDL(del)) delete del; //avoid destroying !NULL
-	   heap.erase( it->first);
-	}
-// The counters are reset for easier human readability.
-       heapIx = 1;
+        // Detach both heaps before deleting any value. References in structs,
+        // arrays and cycles then find empty heaps instead of recursing into them.
+        auto oldHeap = std::exchange(heap, {});
+        auto oldObjHeap = std::exchange(objHeap, {});
+        for (auto& entry : oldHeap)
+            GDLDelete(entry.second.get());
+        for (auto& entry : oldObjHeap)
+            GDLDelete(entry.second.get());
+        heapIx = 1;
     }
 
     // name of data
@@ -982,6 +1020,10 @@ execute returns[ RetCode retCode]
 //    RetCode retCode;
     ValueGuard<bool> guard( interruptEnable);
     interruptEnable = false;
+    ValueGuard<std::exception_ptr> cleanupGuard( deferredCleanupException);
+    deferredCleanupException = nullptr;
+    ValueGuard<EnvUDT*> executeGuard( executeEnv);
+    executeEnv = callStack.back();
 
 //	return statement_list(_t);
 }
@@ -993,6 +1035,9 @@ execute returns[ RetCode retCode]
 call_fun returns[ BaseGDL* res]
 {
 
+    // A caller's pending cleanup error belongs to its own statement.
+    ValueGuard<std::exception_ptr> cleanupGuard( deferredCleanupException);
+    deferredCleanupException = nullptr;
     res = NULL;
     assert(returnValue == NULL);
     RetCode retCode;
@@ -1030,6 +1075,8 @@ call_fun returns[ BaseGDL* res]
 
 call_lfun returns[ BaseGDL** res]
 {
+    ValueGuard<std::exception_ptr> cleanupGuard( deferredCleanupException);
+    deferredCleanupException = nullptr;
     res = NULL;
     assert(returnValueL == NULL);
     RetCode retCode;
@@ -1065,6 +1112,8 @@ call_lfun returns[ BaseGDL** res]
 // used to call procedures
 call_pro
 {
+    ValueGuard<std::exception_ptr> cleanupGuard( deferredCleanupException);
+    deferredCleanupException = nullptr;
     RetCode retCode;
 
 	for (; _t != NULL;) {
@@ -1115,12 +1164,14 @@ statement returns[ RetCode retCode]
 			last = _retTree;
 			callStack.back()->SetLineNumber(last->getLine()); // track actual line number
 			retCode = last->Run(); // Run() sets _retTree
+			RethrowCleanupException();
 		} while (_retTree != NULL && retCode == RC_OK && !(sigControlC) && (debugMode <= DEBUG_RETURN)); //loops if debug_clear or debug_return
 	} else { //will not test for sigControlC 
 		do {
 			last = _retTree;
 			callStack.back()->SetLineNumber(last->getLine()); // track actual line number
 			retCode = last->Run(); // Run() sets _retTree
+			RethrowCleanupException();
 		} while (_retTree != NULL && retCode == RC_OK && (debugMode <= DEBUG_RETURN)); //loops if debug_clear or debug_return
 	}
 	if (_retTree != NULL && debugMode != DEBUG_RETURN ) last = _retTree;
@@ -1255,6 +1306,8 @@ statement returns[ RetCode retCode]
     exception 
     catch [ GDLException& e] 
     { 
+        // A cleanup failure during unwinding replaces the preceding error.
+        ApplyCleanupException(e);
      		// errors while typing commands in inner loop (called via Control-C, STOP, error) should be ignored.
 		if (e.Interpreter()->IsInnerInterpreterLoop()) {
 		  e.Interpreter()->SetInnerInterpeterLoop(false);
@@ -1278,7 +1331,8 @@ statement returns[ RetCode retCode]
 	static unsigned codeTag = errorStateDesc->TagIndex( "CODE");
 	static unsigned msgTag = errorStateDesc->TagIndex( "MSG");
 
-	if( e.IsIOException())
+	// EXECUTE returns a status instead of entering handlers in its caller.
+	if( e.IsIOException() && callStack.back() != executeEnv)
 	    {
 //		assert( dynamic_cast< GDLIOException*>( &e) != NULL);  //removed. for some reason dynamic_cast returns NULL on bona fide GDLIOException objects.
 		// set the jump target - also logs the jump
@@ -1301,9 +1355,12 @@ statement returns[ RetCode retCode]
 		    }
 	    }
 
+	// ON_IOERROR applies only in the routine where the I/O error occurred.
+	e.ClearIOException();
+
 	// handle CATCH
 	ProgNodeP catchNode = callStack.back()->GetCatchNode();
-	if( catchNode != NULL)
+	if( catchNode != nullptr && callStack.back() != executeEnv)
 	    {
 	DStructGDL* errorState = SysVar::Error_State();
 	(*static_cast<DStringGDL*>( errorState->GetTag( nameTag)))[0] = 
@@ -1322,12 +1379,8 @@ statement returns[ RetCode retCode]
 		return RC_OK;
 	    }
 
-	EnvUDT* targetEnv = e.GetTargetEnv();
-	if( targetEnv == NULL)
-	{
-	    // initial exception, set target env
-	    
-	// set !ERROR_STATE here
+	// Cleanup during unwinding may have changed the error state.
+	// Restore the current error even when its target is already known.
 	DStructGDL* errorState = SysVar::Error_State();
 	(*static_cast<DStringGDL*>( errorState->GetTag( nameTag)))[0] = 
 	    "IDL_M_FAILURE";
@@ -1337,6 +1390,29 @@ statement returns[ RetCode retCode]
 	(*static_cast<DStringGDL*>( errorState->GetTag( msgTag)))[0] = 
 	    e.getMessage();
 	SysVar::SetErr_String( e.getMessage());
+
+	EnvUDT* targetEnv = e.GetTargetEnv();
+	if( targetEnv == nullptr)
+	{
+	    // Keep errors from called routines from becoming normal returns.
+	    // Unwind to EXECUTE, allowing handlers in intervening routines.
+	    if( executeEnv != nullptr && callStack.back() != executeEnv)
+	    {
+	        bool caught = false;
+	        for (long ix = callStack.size() - 1; ix >= 0 && callStack[ix] != executeEnv; --ix)
+	            if (callStack[ix]->GetCatchNode() != nullptr) caught = true;
+	        if (!caught) ReportExecuteError(e);
+	        throw;
+	    }
+
+	    // A caller's CATCH takes precedence over ON_ERROR.
+	    for( long ix = callStack.size() - 1; ix >= 0; --ix)
+	    {
+	        if( callStack[ix] == executeEnv)
+	            break;
+	        if( callStack[ix]->GetCatchNode() != nullptr)
+	            throw;
+	    }
 
 	    // look if ON_ERROR is set somewhere
 	    // for( EnvStackT::reverse_iterator i = callStack.rbegin();
@@ -1451,23 +1527,18 @@ statement returns[ RetCode retCode]
 	else
 	    {
 
-		DString msgPrefix = SysVar::MsgPrefix();
-		if( e.Prefix())
-		    {
-			std::cerr << msgPrefix << e.toString() << std::endl;
-			lib::write_journal_comment(msgPrefix+e.toString());
-		    }
-		else
-		    {
-			std::cerr << e.toString() << std::endl;
-			lib::write_journal_comment(e.toString());
-		    }
+		ReportExecuteError(e);
 
 		retCode = RC_ABORT;
 	    }
 
 	return retCode;
     } // catch [ GDLException& e] 
+    catch [...]
+    {
+        deferredCleanupException = nullptr;
+        throw;
+    }
 
 
 

@@ -153,6 +153,17 @@ function(check_session name commands expected_output expected_error)
   endif()
 endfunction()
 
+# Issue 2292: a function lookup can leave a variable slot named DIST. A later
+# procedure call must report the lookup failure both at the prompt and in EXECUTE.
+check_session(dist_prompt
+  "a = dist(5)\ndist, 5\nif n_elements(dist(5)) ne 25 then exit, status=1\nprint, 'DIST_OK'"
+  "DIST_OK" "Attempt to call undefined procedure: DIST")
+check_session(dist_execute
+  "a = dist(5)\nprint, execute('dist, 5')\nprint, 'DIST_OK'"
+  "0[\r\n]+DIST_OK" "Attempt to call undefined procedure: DIST")
+check_session(implied_print
+  "left = 'LEFT'\nright = 'RIGHT'\nleft, right" "LEFT[\r\n]+RIGHT" "")
+
 # RESOLVE_ROUTINE must respect both the requested type and the compilation
 # boundary. /EITHER overrides /IS_FUNCTION and stops at either definition.
 foreach(kind pro fun)
@@ -265,6 +276,40 @@ end
 ]=])
 check_session(rr_no_recompile "rr_no_recompile" "NO_RECOMPILE_OK" "")
 
+# A method filename uses __ where its registry entry uses ::. Double
+# underscores can also be part of a class, method, or ordinary routine name.
+file(WRITE "${TEST_DIR}/rr_method__class__define.pro" [=[
+pro rr_method__class__define
+  dummy = {rr_method__class, value: 0L}
+end
+]=])
+file(WRITE "${TEST_DIR}/rr_method__class__set.pro" [=[
+pro rr_method__class::set, value
+  resolve_routine, './rr_method__class__set.pro', /no_recompile
+  self.value = value
+end
+]=])
+file(WRITE "${TEST_DIR}/rr_method__class__get__value.pro" [=[
+function rr_method__class::get__value
+  return, self.value
+end
+]=])
+file(WRITE "${TEST_DIR}/rr_methods.pro" [=[
+resolve_routine, 'rr_method__class__define'
+resolve_routine, 'rr_method__class__set', /either
+resolve_routine, './rr_method__class__get__value.pro', /is_function, /compile_full_file
+obj = obj_new('rr_method__class')
+obj->set, 42
+if obj->get__value() ne 42 then exit, status=1
+obj_destroy, obj
+print, 'METHODS_OK'
+end
+]=])
+check_session(rr_methods ".run rr_methods" "METHODS_OK" "")
+check_session(rr_method_wrong_kind
+  "if execute(\"resolve_routine, 'rr_method__class__set', /is_function\") ne 0 then exit, status=1\nprint, 'WRONG_KIND_OK'"
+  "WRONG_KIND_OK" "Attempt to call undefined")
+
 # Explicit .sav arguments and extensionless save-file fallback share the
 # same basename normalization as .pro arguments.
 file(WRITE "${TEST_DIR}/rr_save_definition.pro" [=[
@@ -339,8 +384,8 @@ end
 check_session(rr_nested ".run rr_nested\nretall\n.run rr_recovery_main"
   "MAIN_RECOVERY_OK" "Use RETALL first")
 
-# Rejected .COMPILE and .RUN must leave suspended procedures and main code
-# intact, including when the file would redefine the suspended procedure.
+# A routine lookup cannot replace a suspended main or its procedures.
+# Explicit .COMPILE and .RUN commands unwind the old main before continuing.
 file(WRITE "${TEST_DIR}/rr_suspended.pro" [=[
 pro rr_suspended_pro
   stop
@@ -350,12 +395,60 @@ rr_suspended_pro
 print, 'MAIN_CONTINUED'
 end
 ]=])
-foreach(command ".compile rr_target" ".compile rr_suspended" ".run rr_target")
-  check_session(rr_suspended ".run rr_suspended\n${command}\n.continue"
-    "PRO_CONTINUED[\r\n]+MAIN_CONTINUED" "Use RETALL first")
+check_session(rr_suspended_lookup
+  ".run rr_suspended\nresolve_routine, 'rr_suspended', /compile_full_file\n.continue"
+  "PRO_CONTINUED[\r\n]+MAIN_CONTINUED" "Use RETALL first")
+foreach(target rr_target rr_suspended)
+  check_session(rr_suspended_compile
+    ".run rr_suspended\n.compile ${target}\nif scope_level() ne 1 then exit, status=1\nprint, 'COMPILE_OK'"
+    "COMPILE_OK" "Stop encountered")
 endforeach()
+check_session(rr_suspended_run
+  ".run rr_suspended\n.run rr_recovery_main\nif scope_level() ne 1 then exit, status=1\nprint, 'RUN_OK'"
+  "MAIN_RECOVERY_OK[\r\n]+RUN_OK" "Stop encountered")
 check_session(rr_suspended_retall ".run rr_suspended\nretall\n.run rr_recovery_main"
   "MAIN_RECOVERY_OK" "Stop encountered")
+
+# A later compilation error cancels the main queued by an earlier file.
+# If an active routine was already replaced, the command must still unwind it.
+# The error report reads the suspended frames, so the replaced routine must
+# stay alive until RETALL, whether the error is in a later file or the same one.
+file(WRITE "${TEST_DIR}/rr_queued.pro" "print, 'UNEXPECTED_SUCCESS'\nend\n")
+file(WRITE "${TEST_DIR}/rr_invalid.pro" "pro rr_invalid, value, value\nend\n")
+file(WRITE "${TEST_DIR}/rr_replacement.pro" "pro rr_suspended_pro\nend\n")
+file(WRITE "${TEST_DIR}/rr_replacement_invalid.pro"
+  "pro rr_suspended_pro\nend\npro rr_invalid, value, value\nend\n")
+check_session(rr_run_failed
+  ".run rr_queued, rr_invalid\nprint, 'PROMPT_OK'"
+  "PROMPT_OK" "VALUE is already defined")
+foreach(files "rr_replacement, rr_invalid" "rr_replacement_invalid")
+  check_session(rr_compile_failed_after_replacement
+    ".run rr_suspended\n.compile ${files}\nif scope_level() ne 1 then exit, status=1\nprint, 'UNWOUND'"
+    "UNWOUND" "VALUE is already defined")
+endforeach()
+
+# CLEANUP can fail while RETALL pops the suspended frames. Its traceback reads
+# the outer frame of the replaced routine, which must still be alive.
+file(WRITE "${TEST_DIR}/rr_unwind_obj__define.pro" [=[
+pro rr_unwind_obj::cleanup
+  message, 'CLEANUP_FAILED'
+end
+pro rr_unwind_obj__define
+  void = {rr_unwind_obj, inherits IDL_Object, dummy: 0}
+end
+]=])
+file(WRITE "${TEST_DIR}/rr_unwind.pro" [=[
+pro rr_unwind, depth
+  o = obj_new('rr_unwind_obj')
+  if depth gt 0 then rr_unwind, depth - 1 else stop
+end
+rr_unwind, 1
+end
+]=])
+file(WRITE "${TEST_DIR}/rr_unwind_replacement.pro" "pro rr_unwind\nend\n")
+check_session(rr_cleanup_during_unwind
+  ".run rr_unwind\n.compile rr_unwind_replacement\nprint, 'UNWIND_REPORTED'"
+  "UNWIND_REPORTED" "CLEANUP_FAILED")
 
 # Both procedure and function operator aliases must follow the registered
 # method when its definition is replaced.

@@ -39,8 +39,17 @@
 #endif
 
 #include <assert.h>
+#include <algorithm>
+#include <utility>
 
 using namespace std;
+
+std::shared_ptr<DCompiler::RoutineList> DCompiler::replacedActiveRoutines;
+
+std::shared_ptr<DCompiler::RoutineList> DCompiler::TakeReplacedActiveRoutines() noexcept
+{
+  return std::move(replacedActiveRoutines);
+}
 
 DCompiler::DCompiler(const string& f, EnvBaseT* e, const std::string& sub)
   : actualFile(f), subRoutine( sub), env(e), pro(NULL), 
@@ -104,12 +113,6 @@ void DCompiler::EndInteractiveStatement() // add common blocks
   ownCommonList.clear(); // not responsible anymore
 }
 
-void DCompiler::CheckMainProgram()
-{
-  if( GDLInterpreter::MainProgramActive())
-    throw GDLException("Cannot compile $MAIN$ while it is active. Use RETALL first.");
-}
-
 void DCompiler::StartPro(const string& n, const int compileOpt, const string& o, const RefDNode semiCompiledTree)
 {
   ClearOwnCommon();
@@ -124,9 +127,6 @@ void DCompiler::StartPro(const string& n, const int compileOpt, const string& o,
     }
   else
     {
-      // Compilation can be requested by RESOLVE_ROUTINE while $MAIN$ is
-      // executing. Do not delete nodes still in use by the interpreter.
-      CheckMainProgram();
       ContinueMainPro();
       pro->DelTree();
     }
@@ -142,8 +142,8 @@ void DCompiler::SetEnv( EnvBaseT* e)
   assert(!ownedPro);
   env = e;
   // Changing the borrowed target does not transfer ownership.
-  pro = env == NULL ? NULL : dynamic_cast<DSubUD*>(env->GetPro());
-  assert(env == NULL || pro != NULL);
+  pro = env == nullptr ? nullptr : dynamic_cast<DSubUD*>(env->GetPro());
+  assert(env == nullptr || pro != nullptr);
 }
 
 void DCompiler::StartFun(const string& n, const int compileOpt = 0, const string& o, const RefDNode semiCompiledTree)
@@ -169,6 +169,22 @@ bool DCompiler::IsActivePro( DSub* p)
   return false;
 }
 
+// Keep active definitions for RETALL and return inactive ones to the caller.
+// Allocation and warning output must succeed before the registry gives up ownership.
+std::unique_ptr<DSubUD> DCompiler::Retire(DSubUD* previous)
+{
+  if (!previous || !IsActivePro(previous))
+    return std::unique_ptr<DSubUD>(previous);
+
+  if (!replacedActiveRoutines)
+    replacedActiveRoutines = std::make_shared<RoutineList>();
+  replacedActiveRoutines->emplace_back();
+  Warning("Procedure was compiled while active: " + pro->ObjectName() + ". Returning.");
+  replacedActiveRoutines->back().reset(previous);
+  activeProCompiled = true;
+  return nullptr;
+}
+
 void DCompiler::EndPro() // inserts in proList
 {
   EndFunPro();
@@ -180,14 +196,14 @@ void DCompiler::EndPro() // inserts in proList
     {
       assert(ownedPro.get() == pro);
       ProListT *searchList;
-      DStructDesc* dStruct = NULL;
+      DStructDesc* dStruct = nullptr;
       if( o == "")
 	searchList= &proList;
       else
 	{
 	  // find struct 'id'
 	  dStruct=FindInStructList( structList, o);
-	  if( dStruct == NULL) 
+	  if( dStruct == nullptr)
 	    {
 	      auto newStruct = std::make_unique<DStructDesc>(o);
 	      structList.push_back(newStruct.get());
@@ -195,30 +211,21 @@ void DCompiler::EndPro() // inserts in proList
 	    }
 	  searchList = &dStruct->ProList();
 	}
-      const int operatorIndex = dStruct == NULL ? -1 : OverloadOperatorIndexPro(name);
+      const int operatorIndex = dStruct == nullptr ? -1 : OverloadOperatorIndexPro(name);
 
       // search/replace in proList
-      ProListT::iterator p=find_if((*searchList).begin(),(*searchList).end(),
-				   Is_eq<DPro>(name));
-      std::unique_ptr<DPro> previous;
-      bool wasActive = false;
+      auto p = std::find_if(searchList->begin(), searchList->end(), Is_eq<DPro>(name));
+      std::unique_ptr<DSubUD> previous;
       const bool isNew = p == searchList->end();
-      if( p != (*searchList).end()) 
+      if( !isNew)
 	{
-          previous.reset(*p);
-          wasActive = previous && IsActivePro(previous.get());
+          previous = Retire(*p);
           *p = static_cast<DPro*>(ownedPro.release());
-          if( wasActive) activeProCompiled = true;
 	}
       else
 {
 	  // newly compiled DPro. Remove from unknown list of procedures if was present
-	  for (UnknownProListT::iterator q = unknownProList.begin(); q != unknownProList.end(); ++q)
-		if ((*q) == name) {
-		  //std::cerr << "removing PRO " << name<< std::endl;
-		  unknownProList.erase(q);
-		  break;
-		}
+	  unknownProList.erase(name);
     if( o == "") proMap[name]=(*searchList).size(); else {
       proMap[o+"::"+name]=(*searchList).size(); 
     }		
@@ -228,9 +235,6 @@ void DCompiler::EndPro() // inserts in proList
       }
       // Publish operator aliases only after the routine list owns the target.
       if( operatorIndex != -1) dStruct->SetOperator(operatorIndex, pro);
-      if( wasActive)
-        Warning("Procedure was compiled while active: " +
-                pro->ObjectName() + ". Returning.");
       if( isNew) WarnAboutObsoleteRoutine(pro->ObjectName());
     }
 
@@ -249,14 +253,14 @@ void DCompiler::EndFun() // inserts in funList
   const string& o=pro->Object();
 
   FunListT *searchList;
-  DStructDesc* dStruct = NULL;
+  DStructDesc* dStruct = nullptr;
   if( o == "")
     searchList= &funList;
   else
     {
       // find struct 'id'
       dStruct=FindInStructList( structList, o);
-      if( dStruct == NULL) 
+      if( dStruct == nullptr)
 	{
 	  auto newStruct = std::make_unique<DStructDesc>(o);
 	  structList.push_back(newStruct.get());
@@ -264,31 +268,22 @@ void DCompiler::EndFun() // inserts in funList
 	}
       searchList = &dStruct->FunList();
     }
-  const int operatorIndex = dStruct == NULL ? -1 : OverloadOperatorIndexFun(name);
+  const int operatorIndex = dStruct == nullptr ? -1 : OverloadOperatorIndexFun(name);
 
   // search/replace in funList
   // should use map's FullName!
-  FunListT::iterator p=find_if((*searchList).begin(),(*searchList).end(),
-			       Is_eq<DFun>(name));
-  std::unique_ptr<DFun> previous;
-  bool wasActive = false;
+  auto p = std::find_if(searchList->begin(), searchList->end(), Is_eq<DFun>(name));
+  std::unique_ptr<DSubUD> previous;
   const bool isNew = p == searchList->end();
-  if( p != (*searchList).end()) 
+  if( !isNew)
     {
-      previous.reset(*p);
-      wasActive = previous && IsActivePro(previous.get());
+      previous = Retire(*p);
       *p = static_cast<DFun*>(ownedPro.release());
-      if( wasActive) activeProCompiled = true;
     }
   else
   {
 	// newly compiled DFun. Remove from unknown list of functions if was present
-	  for ( UnknownFunListT::iterator q=unknownFunList.begin(); q!=unknownFunList.end(); ++q)
- if( (*q) == name ) {
-	//std::cerr<<"removing FUN "<<name<<std::endl;
-	unknownFunList.erase(q);
-	break;
-  }
+	unknownFunList.erase(name);
     if( o == "") funMap[name]=(*searchList).size(); else {
       funMap[o+"::"+name]=(*searchList).size(); 
     }
@@ -298,9 +293,6 @@ void DCompiler::EndFun() // inserts in funList
   }
   // Publish operator aliases only after the routine list owns the target.
   if( operatorIndex != -1) dStruct->SetOperator(operatorIndex, pro);
-  if( wasActive)
-    Warning("Procedure was compiled while active: " +
-            pro->ObjectName() + ". Returning.");
   if( isNew) WarnAboutObsoleteRoutine(pro->ObjectName());
 
   if(!(pro->isHidden() || pro->isGdlHidden())) {  if (subRoutine == "" || subRoutine == pro->ObjectFileName())

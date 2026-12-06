@@ -22,6 +22,7 @@
 #include <string>
 #include <map>
 #include <memory>
+#include <vector>
 
 #include "GDLLexer.hpp"
 #include "GDLParser.hpp"
@@ -35,6 +36,10 @@ class GDLInterpreter;
 
 class DCompiler: public GDLTokenTypes
 {
+public:
+  using RoutineList = std::vector<std::unique_ptr<DSubUD>>;
+
+private:
   std::string actualFile;         // actual compiled file (dbg info)
   std::string subRoutine;         // pro/fun to compile (used for messages only)
 
@@ -46,6 +51,11 @@ class DCompiler: public GDLTokenTypes
 
   bool            activeProCompiled;
   int             nCompileErrors; // number of compilation errors
+
+  // Replaced routines that still have frames on the call stack. The RETALL
+  // requested after the compilation takes them and unwinds those frames.
+  static std::shared_ptr<RoutineList> replacedActiveRoutines;
+  std::unique_ptr<DSubUD> Retire(DSubUD* previous);
 
   CommonListT   ownCommonList; // common blocks not yet added to commonList
 
@@ -70,7 +80,6 @@ public:
   void AddKey(const std::string&,const std::string&);   // add keyword,varName
   void StartPro(const std::string&, const int compileOpt = 0, const std::string& o = "", const RefDNode semiCompiledTree=NULL);     
   void ContinueMainPro();
-  static void CheckMainProgram();
   void EndFunPro();       
   void EndInteractiveStatement();
   void EndPro();       
@@ -96,6 +105,7 @@ public:
   int NCompileErrors() const { return nCompileErrors;}
   EnvBaseT* GetEnv() const { return env;}
   void SetEnv( EnvBaseT* e);
+  static std::shared_ptr<RoutineList> TakeReplacedActiveRoutines() noexcept;
 };
 
 #endif
