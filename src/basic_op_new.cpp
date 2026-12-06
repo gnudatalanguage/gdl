@@ -763,9 +763,9 @@ BaseGDL* Data_<Sp>::AddNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__,__L
 
 #ifdef USE_EIGEN
 
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRight(&(*right)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRight(&(*right)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
   mRes = mThis + mRight;
   return res;
 #else
@@ -842,8 +842,8 @@ BaseGDL* Data_<Sp>::AddSNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__,__
   Ty s = (*right)[0];
 #ifdef USE_EIGEN
 
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
   mRes = mThis + s;
   return res;
 #else
@@ -930,8 +930,8 @@ BaseGDL* Data_<Sp>::SubNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__,__L
   if (right->StrictScalar(s)) {
 #ifdef USE_EIGEN
 
-    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
     mRes = mThis - s;
     return res;
 #else
@@ -948,9 +948,9 @@ BaseGDL* Data_<Sp>::SubNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__,__L
   } else {
 #ifdef USE_EIGEN
 
-    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRight(&(*right)[0], nEl);
-    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRight(&(*right)[0], nEl);
+    Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
     mRes = mThis - mRight;
     return res;
 #else
@@ -982,9 +982,9 @@ BaseGDL* Data_<Sp>::SubInvNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__,
   }
 #ifdef USE_EIGEN
 
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRight(&(*right)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRight(&(*right)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
   mRes = mRight - mThis;
   return res;
 #else
@@ -1052,8 +1052,8 @@ BaseGDL* Data_<Sp>::SubSNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__,__
   Ty s = (*right)[0];
 #ifdef USE_EIGEN
 
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
   mRes = mThis - s;
   return res;
 #else
@@ -1088,8 +1088,8 @@ BaseGDL* Data_<Sp>::SubInvSNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__
   //  dd = s - dd;
 #ifdef USE_EIGEN
 
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
   mRes = s - mThis;
   return res;
 #else
@@ -1401,9 +1401,9 @@ Data_<Sp>* Data_<Sp>::MultNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__,
   }
 #ifdef USE_EIGEN
 
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRight(&(*right)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRight(&(*right)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
   mRes = mThis * mRight;
   return res;
 #else
@@ -1455,8 +1455,8 @@ Data_<Sp>* Data_<Sp>::MultSNew(BaseGDL* r) { TRACE_ROUTINE(__FUNCTION__,__FILE__
   Ty s = (*right) [0];
 #ifdef USE_EIGEN
 
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mThis(&(*this)[0], nEl);
-  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>, Eigen::Aligned> mRes(&(*res)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mThis(&(*this)[0], nEl);
+  Eigen::Map<Eigen::Array<Ty, Eigen::Dynamic, 1>> mRes(&(*res)[0], nEl);
   mRes = mThis * s;
   return res;
 #else

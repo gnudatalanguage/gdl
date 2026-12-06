@@ -1444,8 +1444,8 @@ Data_<Sp>* Data_<Sp>::MatrixOp(BaseGDL* r, bool atranspose, bool btranspose) { T
 
 #ifdef USE_EIGEN
 
-  Map < Matrix<Ty, -1, -1 >, Aligned > m0(&(*this)[0], NbCol0, NbRow0);
-  Map < Matrix<Ty, -1, -1 >, Aligned > m1(&(*par1)[0], NbCol1, NbRow1);
+  Map<Matrix<Ty, -1, -1>> m0(&(*this)[0], NbCol0, NbRow0);
+  Map<Matrix<Ty, -1, -1>> m1(&(*par1)[0], NbCol1, NbRow1);
 
   if (at && bt) {
     if (/*(at &&  bt) &&*/ (NbCol0 != NbRow1)) {
@@ -1458,7 +1458,7 @@ Data_<Sp>* Data_<Sp>::MatrixOp(BaseGDL* r, bool atranspose, bool btranspose) { T
     Data_* res = new Data_(dim, BaseGDL::NOZERO);
     // no guarding necessary: eigen only throws on memory allocation
 
-    Map < Matrix<Ty, -1, -1 >, Aligned > m2(&(*res)[0], NbCol2, NbRow2);
+    Map<Matrix<Ty, -1, -1>> m2(&(*res)[0], NbCol2, NbRow2);
     m2.noalias() = m0.transpose() * m1.transpose();
     return res;
   } else if (bt) {
@@ -1470,7 +1470,7 @@ Data_<Sp>* Data_<Sp>::MatrixOp(BaseGDL* r, bool atranspose, bool btranspose) { T
     dimension dim(NbCol2, NbRow2);
 
     Data_* res = new Data_(dim, BaseGDL::NOZERO);
-    Map < Matrix<Ty, -1, -1 >, Aligned > m2(&(*res)[0], NbCol2, NbRow2);
+    Map<Matrix<Ty, -1, -1>> m2(&(*res)[0], NbCol2, NbRow2);
     m2.noalias() = m0 * m1.transpose();
     return res;
   } else if (at) {
@@ -1482,7 +1482,7 @@ Data_<Sp>* Data_<Sp>::MatrixOp(BaseGDL* r, bool atranspose, bool btranspose) { T
     dimension dim(NbCol2, NbRow2);
 
     Data_* res = new Data_(dim, BaseGDL::NOZERO);
-    Map < Matrix<Ty, -1, -1 >, Aligned > m2(&(*res)[0], NbCol2, NbRow2);
+    Map<Matrix<Ty, -1, -1>> m2(&(*res)[0], NbCol2, NbRow2);
     m2.noalias() = m0.transpose() * m1;
     return res;
   } else {
@@ -1494,7 +1494,7 @@ Data_<Sp>* Data_<Sp>::MatrixOp(BaseGDL* r, bool atranspose, bool btranspose) { T
     dimension dim(NbCol2, NbRow2);
 
     Data_* res = new Data_(dim, BaseGDL::NOZERO);
-    Map < Matrix<Ty, -1, -1 >, Aligned > m2(&(*res)[0], NbCol2, NbRow2);
+    Map<Matrix<Ty, -1, -1>> m2(&(*res)[0], NbCol2, NbRow2);
     m2.noalias() = m0*m1;
     return res;
   }
