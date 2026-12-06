@@ -47,6 +47,8 @@ if(TEST test_finite.pro)
   set_tests_properties(test_finite.pro PROPERTIES TIMEOUT 300)
 endif()
 set_tests_properties(${TESTS} PROPERTIES ENVIRONMENT "LC_COLLATE=C;GDL_PATH=${BASE_SOURCE}/testsuite/${PATH_SEP}${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/CMprocedures/${PATH_SEP}${BASE_SOURCE}/src/pro/dicom/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
+set_property(TEST test_run_recompile.pro APPEND PROPERTY ENVIRONMENT
+  "GDL_TEST_EXECUTABLE=$<TARGET_FILE:gdl>")
 if(TEST test_cleanup_interactive.pro)
   set_property(TEST test_cleanup_interactive.pro APPEND PROPERTY ENVIRONMENT
     "GDL_TEST_EXECUTABLE=$<TARGET_FILE:gdl>")
