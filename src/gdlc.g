@@ -513,22 +513,19 @@ relaxed=(fussy < 1);
         {
 	  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
             // PARSER SYNTAX ERROR
-            throw GDLException( e.getLine(), e.getColumn(), "Parser syntax error: "+
-                e.getMessage(), e.getFilename() );
+            throw GDLException(e, "Parser syntax error: "+e.getMessage());
 				}
         catch [ antlr::NoViableAltForCharException& e] 
         {
 	  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
             // LEXER SYNTAX ERROR
-            throw GDLException( e.getLine(), e.getColumn(), "Lexer syntax error: "+
-                e.getMessage(), e.getFilename() );
+            throw GDLException(e, "Lexer syntax error: "+e.getMessage());
         }
         catch [ antlr::RecognitionException& e]
 		{
 	  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
             // SYNTAX ERROR
-            throw GDLException( e.getLine(), e.getColumn(), 
-                "Lexer/Parser syntax error: "+e.getMessage(), e.getFilename() );
+            throw GDLException(e, "Lexer/Parser syntax error: "+e.getMessage());
 				}
        catch [ antlr::TokenStreamIOException& e] 
         {
