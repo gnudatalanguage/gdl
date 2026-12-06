@@ -16,6 +16,7 @@
  ***************************************************************************/
 
 namespace lib {
+ void CloseOpenShapeFiles();
  BaseGDL* GDLffShape___GetAttributes( EnvUDT* e);
  BaseGDL* GDLffShape___GetEntity( EnvUDT* e);
  BaseGDL* GDLffShape___Init( EnvUDT* e);
