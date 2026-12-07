@@ -28,6 +28,7 @@
 
 //#include "datatypes.hpp" // for friend declaration
 #include "dinterpreter.hpp"
+#include "indgen.hpp"
 
 // needed with gcc-3.3.2
 #include <cassert>
@@ -351,107 +352,13 @@ template<class Sp> Data_<Sp>::Data_(const dimension& dim_, BaseGDL::InitType iT,
     }
   }
   
-  else if (iT == BaseGDL::INDGEN) { //less frequent
-    SizeT sz = dd.size();
-    if ((GDL_NTHREADS=parallelize( sz, TP_ARRAY_INITIALISATION))==1) { //most frequent
-      if (off==0 && inc==1) { 
-         for (SizeT i = 0; i < sz; ++i) (*this)[i]=i;
-      } else {
-         for (SizeT i = 0; i < sz; ++i) (*this)[i]=off+i*inc;
-      }
+  else if (iT == BaseGDL::INDGEN) {
+    const SizeT size = dd.size();
+    if (size == 0) return;
+    if (off == 0 && inc == 1) {
+      gdl::fillIndexArray<Ty>(*this, [](auto i) { return i; });
     } else {
-      if (off==0 && inc==1) { 
-	TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-         for (SizeT i = 0; i < sz; ++i) (*this)[i]=i;
-      } else {
-	TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-         for (SizeT i = 0; i < sz; ++i) (*this)[i]=off+i*inc;
-      }
-    }
-  }
-}
-
-//IDL uses floats increments and offset for floats and complex (normal) .
-template<> Data_<SpDFloat>::Data_(const dimension& dim_, BaseGDL::InitType iT, DDouble off, DDouble inc):
-  SpDFloat( dim_), dd( (iT == BaseGDL::NOALLOC) ? 0 : this->dim.NDimElements(), false) { 
-  this->dim.Purge();
-
-  if (iT == BaseGDL::NOZERO) return; //very frequent
-
-  if (iT == BaseGDL::ZERO) { //rather frequent
-    SizeT sz = dd.size();
-    if ((GDL_NTHREADS=parallelize( sz, TP_ARRAY_INITIALISATION))==1) { //most frequent
-      for (SizeT i = 0; i < sz; ++i) (*this)[i] = 0;
-    } else {
-      TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-      for (SizeT i = 0; i < sz; ++i) (*this)[i] = 0;
-    }
-  } else if (iT == BaseGDL::INDGEN) { //less frequent
-    SizeT sz = dd.size();
-    if ((GDL_NTHREADS=parallelize( sz, TP_ARRAY_INITIALISATION))==1) { //most frequent
-      if (off == 0 && inc == 1) {
-        for (SizeT i = 0; i < sz; ++i) (*this)[i] = i;
-      } else {
-        DFloat f_off = off;
-        DFloat f_inc = inc;
-        for (SizeT i = 0; i < sz; ++i) (*this)[i] = f_off + i * f_inc;
-      }
-    } else {
-      if (off == 0 && inc == 1) {
-	TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < sz; ++i) (*this)[i] = i;
-      } else {
-        DFloat f_off = off;
-        DFloat f_inc = inc;
-	TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < sz; ++i) (*this)[i] = f_off + i * f_inc;
-      }
-    }
-  }
-}
-
-template<> Data_<SpDComplex>::Data_(const dimension& dim_, BaseGDL::InitType iT, DDouble off, DDouble inc):
-  SpDComplex( dim_), dd( (iT == BaseGDL::NOALLOC) ? 0 : this->dim.NDimElements(), false) { 
-  this->dim.Purge();
-
-  if (iT == BaseGDL::NOZERO) return; //very frequent
-
-  if (iT == BaseGDL::ZERO) { //rather frequent
-    SizeT sz = dd.size();
-    if ((GDL_NTHREADS=parallelize( sz, TP_ARRAY_INITIALISATION))==1) { //most frequent
-      for (SizeT i = 0; i < sz; ++i) (*this)[i] = 0;
-    } else {
-      TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-      for (SizeT i = 0; i < sz; ++i) (*this)[i] = 0;
-    }
-  } else if (iT == BaseGDL::INDGEN) { //less frequent
-    SizeT sz = dd.size();
-    if ((GDL_NTHREADS=parallelize( sz, TP_ARRAY_INITIALISATION))==1) { //most frequent
-      if (off == 0 && inc == 1) {
-        for (SizeT i = 0; i < sz; ++i) (*this)[i] = i;
-      } else {
-        DFloat f_off = off;
-        DFloat f_inc = inc;
-        for (SizeT i = 0; i < sz; ++i) (*this)[i] = f_off + i * f_inc;
-      }
-    } else {
-      if (off == 0 && inc == 1) {
-	TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < sz; ++i) (*this)[i] = i;
-      } else {
-        DFloat f_off = off;
-        DFloat f_inc = inc;
-	TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < sz; ++i) (*this)[i] = f_off + i * f_inc;
-      }
+      gdl::fillScaledIndices(*this, off, inc);
     }
   }
 }
