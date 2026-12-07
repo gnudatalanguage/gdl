@@ -20,37 +20,42 @@
 
 namespace gdlswap {
 
-// size of the blocks used for I/O, in bytes (a multiple of all element sizes)
-const std::size_t BLOCK = 65536;
+constexpr std::size_t blockSize = 64 * 1024;
 
-inline uint16_t swapped(uint16_t v) { return (uint16_t) ((v >> 8) | (v << 8)); }
+constexpr std::uint16_t swapped(std::uint16_t v) noexcept {
+  return static_cast<std::uint16_t>((v >> 8) | (v << 8));
+}
 
-inline uint32_t swapped(uint32_t v) {
+constexpr std::uint32_t swapped(std::uint32_t v) noexcept {
   return (v >> 24) | ((v >> 8) & 0x0000ff00U) | ((v << 8) & 0x00ff0000U) | (v << 24);
 }
 
-inline uint64_t swapped(uint64_t v) {
-  return ((uint64_t) swapped((uint32_t) v) << 32) | swapped((uint32_t) (v >> 32));
+constexpr std::uint64_t swapped(std::uint64_t v) noexcept {
+  const auto low = static_cast<std::uint32_t>(v);
+  const auto high = static_cast<std::uint32_t>(v >> 32);
+  return (static_cast<std::uint64_t>(swapped(low)) << 32) | swapped(high);
 }
 
-// memcpy: no alignment or aliasing problem, and no cost once optimized
+// Both buffers can contain unaligned words.
 template<typename U>
-inline void copyElements(char* dst, const char* src, std::size_t nBytes) {
-  for (std::size_t i = 0; i + sizeof (U) <= nBytes; i += sizeof (U)) {
+inline void copyElements(char* dst, const char* src, std::size_t nBytes) noexcept {
+  for (std::size_t i = 0; i < nBytes / sizeof(U); ++i) {
     U v;
-    std::memcpy(&v, src + i, sizeof (U));
+    std::memcpy(&v, src + i * sizeof(U), sizeof(U));
     v = swapped(v);
-    std::memcpy(dst + i, &v, sizeof (U));
+    std::memcpy(dst + i * sizeof(U), &v, sizeof(U));
   }
 }
 
-// Copy nBytes from src to dst and reverse the bytes of each element of elSize (2, 4 or 8) bytes.
-// src and dst must be the same or not overlap. An incomplete last element is not copied.
-inline void copySwapped(char* dst, const char* src, std::size_t nBytes, std::size_t elSize) {
-  switch (elSize) {
-    case 2: copyElements<uint16_t>(dst, src, nBytes); break;
-    case 4: copyElements<uint32_t>(dst, src, nBytes); break;
-    case 8: copyElements<uint64_t>(dst, src, nBytes); break;
+// Copy complete words from src to dst, reversing each word.
+template<std::size_t Width>
+inline void copySwapped(char* dst, const char* src, std::size_t nBytes) noexcept {
+  static_assert(Width == 2 || Width == 4 || Width == 8, "unsupported byte-swap width");
+  static_assert(blockSize % Width == 0, "blocks must contain whole words");
+  switch (Width) {
+    case 2: copyElements<std::uint16_t>(dst, src, nBytes); break;
+    case 4: copyElements<std::uint32_t>(dst, src, nBytes); break;
+    case 8: copyElements<std::uint64_t>(dst, src, nBytes); break;
   }
 }
 

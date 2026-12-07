@@ -156,8 +156,8 @@ BaseGDL* ASSIGNNode::Eval()
 
     BaseGDL** l=_t->getNextSibling()->LExpr( res); //l_expr(_t, res);
 
-    r_guard.release();
-    return res;
+    interpreter->RethrowCleanupException();
+    return r_guard.release();
 }
 BaseGDL* ASSIGN_ARRAYEXPR_MFCALLNode::Eval()
 {
@@ -198,8 +198,8 @@ BaseGDL* ASSIGN_ARRAYEXPR_MFCALLNode::Eval()
             throw GDLException(ex.toString() + " or "+ex2.toString());
         }
     }
-    r_guard.release();
-    return res;
+    interpreter->RethrowCleanupException();
+    return r_guard.release();
 }
 
 BaseGDL* ASSIGN_REPLACENode::Eval()
@@ -242,6 +242,7 @@ BaseGDL* ASSIGN_REPLACENode::Eval()
   }
   r_guard.Release();
 
+  interpreter->RethrowCleanupException();
   return res->Dup();
 }
 
@@ -263,6 +264,7 @@ BaseGDL** ASSIGN_REPLACENode::LEval()
   }
   r_guard.Release();
 
+  interpreter->RethrowCleanupException();
   return l;
 }
 
@@ -2106,25 +2108,28 @@ RetCode      ON_IOERRORNode::Run()
 RetCode   RETFNode::Run()
 {
     ProgNodeP _t = this->getFirstChild();
-    assert( _t != NULL);
-    EnvUDT* callStackBack = static_cast<EnvUDT*>(GDLInterpreter::CallStack().back());
-    EnvUDT::CallContext actualCallContext = callStackBack->GetCallContext();
-    if ( actualCallContext == EnvUDT::RFUNCTION)
+    assert(_t != nullptr);
+    auto* callStackBack = GDLInterpreter::CallStackBack();
+    if (callStackBack == interpreter->executeEnv)
     {
-      // pure r-function
-      BaseGDL* e = NULL;
-      // "return, var" with a local variable: give it to the caller instead of
-      // copying it, the environment is destroyed just after anyway
-      if( _t->getType() == GDLTokenTypes::VAR)
-        e = callStackBack->StealLocal( _t->GetVarIx());
-      if( e == NULL)
-        e=_t->Eval(); //ProgNode::interpreter->expr(_t);
-      interpreter->SetRetTree( _t->getNextSibling()); // ???
+      // RETURN ends the dynamic statement list. Its caller keeps running.
+      GDLDelete(_t->Eval());
+      interpreter->SetRetTree(_t->getNextSibling());
+      return RC_RETURN;
+    }
 
-      assert(ProgNode::interpreter->returnValue == NULL);
-      assert(ProgNode::interpreter->returnValueL == NULL);
-      ProgNode::interpreter->returnValue=e;
-      //GDLInterpreter::CallStack().back()->RemoveLoc( e); // steal e from local list
+    const auto actualCallContext = callStackBack->GetCallContext();
+    if (actualCallContext == EnvUDT::RFUNCTION)
+    {
+      BaseGDL* e = nullptr;
+      if (_t->getType() == GDLTokenTypes::VAR)
+        e = callStackBack->StealLocal(_t->GetVarIx());
+      if (e == nullptr)
+        e = _t->Eval();
+      interpreter->SetRetTree(_t->getNextSibling());
+      assert(interpreter->returnValue == nullptr);
+      assert(interpreter->returnValueL == nullptr);
+      interpreter->returnValue = e;
     }
     else if ( actualCallContext == EnvUDT::LRFUNCTION)
     {

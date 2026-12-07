@@ -19,6 +19,8 @@
 #include "dstructdesc.hpp"
 #include "gdlarray.hpp"
 
+#include <limits>
+
 #define USE_PARALLEL_INITIALIZATION // see also datatypes.cpp
 
 template<class T, bool IsPOD>
@@ -35,18 +37,17 @@ T* GDLArray<T,IsPOD>::InitScalar() {
 
 template<class T, bool IsPOD>
   T* GDLArray<T,IsPOD>::New(SizeT s) {
-    // We should align all our arrays on the boundary that will be beneficial for the acceleration of the machine GDL is built,
-    // as sse and other avx need 32,64..512 alignment. Not necessary on the EIGEN_ALIGN_16, and not only if we use Eigen:: as some code (median filter, random)
-    // uses hardware acceleration independently of whatever speedup Eigen:: may propose. Note that according to http://eigen.tuxfamily.org/dox/group__CoeffwiseMathFunctions.html
-    // Eigen:: may eventually use sse2 or avx on reals but not doubles, etc.
-    // As Eigen::internal::aligned_new is SLOW FOR NON-PODS and sdt::complex is a NON-POD for the compiler (but not for us), we use gdlAlignedMalloc for all PODS.
-    // Normally, Everything should be allocated using gdlAlignedMalloc with the 'good' alignment, not only in the USE_EIGEN case.
-    // Unfortunately gdlAlignedMalloc uses Eigen::internal::alogned_malloc at the moment. Todo Next.
+    // POD arrays can also adopt buffers allocated by WHERE, SORT and LIST.
+    if (IsPOD) {
+      if (s > std::numeric_limits<std::size_t>::max() / sizeof(T)) throw std::bad_alloc();
+      void* buffer = gdlAlignedMalloc(s * sizeof(T));
+      if (!buffer && s != 0) throw std::bad_alloc();
+      return static_cast<T*>(buffer);
+    }
 #ifdef USE_EIGEN
-    if (IsPOD) return (T*) gdlAlignedMalloc(s * sizeof (T));
-    else return Eigen::internal::aligned_new<T>(s);
+    return Eigen::internal::aligned_new<T>(s);
 #else
-    return new T[ s];
+    return new T[s];
 #endif
   }
 
@@ -55,14 +56,7 @@ template<class T, bool IsPOD>
 template<class T, bool IsPOD>
   GDLArray<T,IsPOD>::~GDLArray() throw () {
     if (IsPOD) {
-#ifdef USE_EIGEN  
-      if (buf != reinterpret_cast<T*> (scalarBuf)) gdlAlignedFree(buf);
-      //	Eigen::internal::aligned_delete( buf, sz);
-#else
-      if (buf != reinterpret_cast<T*> (scalarBuf))
-        delete[] buf; // buf == NULL also possible
-#endif
-      // no cleanup of "buf" here
+      if (buf != reinterpret_cast<T*>(scalarBuf)) gdlAlignedFree(buf);
     } else {
 #ifdef USE_EIGEN  
       if (buf != reinterpret_cast<T*> (scalarBuf)) Eigen::internal::aligned_delete(buf, sz);

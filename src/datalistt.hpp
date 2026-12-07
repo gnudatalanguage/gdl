@@ -18,6 +18,8 @@
 #ifndef DATALISTT_HPP_
 #define DATALISTT_HPP_
 
+#include <utility>
+
 #include "nullgdl.hpp"
 
 struct EnvType
@@ -257,16 +259,13 @@ public:
   {
     return env[ix].IsDefined();
   }
-  // take a local variable (or a parameter passed by value) out of the list,
-  // so that it is not deleted with the environment. Returns NULL for a
-  // parameter passed by reference (owned by the caller) or an undefined variable.
-  BaseGDL* StealLocal( const SizeT ix)
+  // A mapped value must still be duplicated when returned by value.
+  BaseGDL* StealLocal(SizeT ix)
   {
-    if( !env[ ix].IsP() || env[ ix].P() == NullGDL::GetSingleInstance())
-      return NULL;
-    BaseGDL* p = env[ ix].P();
-    env[ ix].NullP();
-    return p;
+    auto& value = env[ix].PRef(); // null for a reference parameter
+    if (value == nullptr || value == NullGDL::GetSingleInstance() || value->IsShared())
+      return nullptr;
+    return std::exchange(value, nullptr);
   }
   BaseGDL*& operator[]( const SizeT ix)
   {

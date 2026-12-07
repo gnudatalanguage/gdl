@@ -370,6 +370,7 @@ namespace lib {
 	if( par == NULL or par->Type() != GDL_OBJ) return;
 	DObjGDL* op= static_cast<DObjGDL*>(par);
 
+    // IDL stops at the first failing CLEANUP, leaving later elements valid.
     SizeT nEl = op->N_Elements();
 	for( SizeT i=0; i<nEl; i++)	
 			e->ObjCleanup( (*op)[i]);
@@ -1960,6 +1961,8 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
     static int noshellIx = e->KeywordIx("NOSHELL");
     bool noshellKeyword = e->KeywordSet(noshellIx);
 
+    if (shKeyword && noshellKeyword) e->Throw("Conflicting keywords.");
+
     static int stderrIx = e->KeywordIx("STDERR");
     bool stderrKeyword = e->KeywordSet(stderrIx);
     
@@ -1981,7 +1984,7 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
     }
 
     string shellCmd = "/bin/sh"; // must be there if POSIX
-    if (!shKeyword) {
+    if (!shKeyword && (nParam == 0 || !noshellKeyword)) {
       char* shellEnv = getenv("SHELL");
       if (shellEnv == nullptr) shellEnv = getenv("COMSPEC");
       if (shellEnv == nullptr) e->Throw("Error spawning child process: \n"

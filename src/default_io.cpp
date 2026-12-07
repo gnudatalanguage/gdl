@@ -1346,14 +1346,13 @@ ostream& Data_<Sp>::Write( ostream& os, bool swapEndian, bool compress, XDR *xdr
   if (swapEndian && sizeof(Ty) != 1) {
     // Complex values swap each component independently.
     constexpr size_t width = Sp::IS_COMPLEX ? sizeof(Ty) / 2 : sizeof(Ty);
-    // by blocks, in a buffer: the data itself must not change
-    char swapBuf[gdlswap::BLOCK];
-    auto* bytes = reinterpret_cast<const char*>(&(*this)[0]);
+    std::array<char, gdlswap::blockSize> scratch;
+    const auto* bytes = reinterpret_cast<const char*>(dd.GetBuffer());
     const SizeT nBytes = count * sizeof(Ty);
-    for (SizeT offset = 0; offset < nBytes; offset += gdlswap::BLOCK) {
-      const SizeT n = std::min<SizeT>(gdlswap::BLOCK, nBytes - offset);
-      gdlswap::copySwapped(swapBuf, bytes + offset, n, width);
-      os.write(swapBuf, n);
+    for (SizeT offset = 0; offset < nBytes && os.good(); offset += scratch.size()) {
+      const SizeT n = std::min<SizeT>(scratch.size(), nBytes - offset);
+      gdlswap::copySwapped<width>(scratch.data(), bytes + offset, n);
+      os.write(scratch.data(), n);
     }
   } else if (xdrs != nullptr) {
     // XDR encodes 16-bit integers in a 4-byte word.
@@ -1480,12 +1479,14 @@ bool compress, XDR *xdrs ) {
   if (swapEndian && sizeof(Ty) != 1) {
     // Complex values swap each component independently.
     constexpr size_t width = Sp::IS_COMPLEX ? sizeof(Ty) / 2 : sizeof(Ty);
-    // by blocks, swapped in place
-    auto* bytes = reinterpret_cast<char*>(&(*this)[0]);
+    std::array<char, gdlswap::blockSize> scratch;
+    auto* bytes = reinterpret_cast<char*>(dd.GetBuffer());
     const SizeT nBytes = count * sizeof(Ty);
-    for (SizeT offset = 0; offset < nBytes && is.good(); offset += gdlswap::BLOCK) {
-      is.read(bytes + offset, std::min<SizeT>(gdlswap::BLOCK, nBytes - offset));
-      gdlswap::copySwapped(bytes + offset, bytes + offset, is.gcount(), width);
+    for (SizeT offset = 0; offset < nBytes && is.good(); offset += scratch.size()) {
+      const SizeT n = std::min<SizeT>(scratch.size(), nBytes - offset);
+      is.read(scratch.data(), n);
+      // At EOF the destination keeps its original bytes for an incomplete word.
+      gdlswap::copySwapped<width>(bytes + offset, scratch.data(), is.gcount());
     }
   } else if (xdrs != nullptr) {
     // XDR encodes 16-bit integers in a 4-byte word.

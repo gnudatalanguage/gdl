@@ -22,6 +22,9 @@
 #include <limits>
 #include "objects.hpp"
 #include "io.hpp"
+#ifdef _LIBCPP_VERSION
+#include <sys/stat.h>
+#endif
 #ifdef __MINGW32__
 #include <unistd.h> // for close()
 #endif
@@ -278,22 +281,23 @@ void AnyStream::Open(const std::string& name_, ios_base::openmode mode_, bool co
     return;
   }
 
-#ifdef GDL_FILE_BUFFER
-  std::vector<char> buf(1 << 16); // before stream: destroyed after it if open fails
-  auto stream = std::make_unique<fstream>();
-  stream->rdbuf()->pubsetbuf(buf.data(), buf.size()); // must be done before open
-  stream->open(name_.c_str(), mode_);
-#else
   auto stream = std::make_unique<fstream>(name_.c_str(), mode_);
-#endif
   if (!*stream) throw GDLIOException(-1, "Error opening file.");
   if ((mode_ & ios::in) && (mode_ & ios::out) &&
       stream->rdbuf()->pubseekoff(0, ios::cur) != std::streampos(-1))
     lastFileAccess = FileAccess::Initial;
-  fStream = std::move(stream);
-#ifdef GDL_FILE_BUFFER
-  fileBuf = std::move(buf); // after the old fStream is gone; the data does not move
+
+#ifdef _LIBCPP_VERSION
+  struct stat st;
+  if (::stat(name_.c_str(), &st) == 0 && S_ISREG(st.st_mode) &&
+      stream->rdbuf()->pubseekoff(0, ios::cur) != std::streampos(-1)) {
+    // libc++ can own a larger buffer for regular files. Keep pipe read-ahead
+    // small so the reader can reply while its writer is still open.
+    constexpr std::streamsize fileBufferSize = 64 * 1024;
+    stream->rdbuf()->pubsetbuf(nullptr, fileBufferSize);
+  }
 #endif
+  fStream = std::move(stream);
 }
 
 std::fstream& AnyStream::FileFor(FileAccess access) {
