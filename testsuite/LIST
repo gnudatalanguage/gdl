@@ -180,7 +180,9 @@ test_r_correlate.pro
 test_readf_with_crlf.pro
 test_readf.pro
 test_reads.pro
+test_readu_swap.pro
 test_rebin.pro
+test_return_local.pro
 test_rot.pro
 test_rounding.pro
 test_routine_dir.pro
