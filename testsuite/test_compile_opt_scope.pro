@@ -67,12 +67,6 @@ if KEYWORD_SET(help) then begin
    return
 endif
 ;
-; GET_PATH_TO_EXE() and the input redirection need a Unix shell
-if (!version.os_family EQ 'Windows') then begin
-   MESSAGE, /continue, 'Not ready for MSwin - skipping'
-   EXIT, status=77
-endif
-;
 ; a startup file could set main level options
 SETENV, 'GDL_STARTUP='
 SETENV, 'IDL_STARTUP='
