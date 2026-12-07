@@ -66,9 +66,22 @@ pro return_local_check_value, errors, name
       result = return_local_null()
       ok = n_elements(result) eq 0
     end
-    'undefined local': ok = return_local_undefined() eq 1
   endcase
   if ~ok then errors_add, errors, 'Incorrect behavior when returning ' + name
+end
+
+; Returning an undefined local is an error. GDL raises it inside the function
+; (its CATCH returns 1), IDL in the caller: both are accepted.
+pro return_local_check_undefined, errors
+  catch, error
+  if error ne 0 then begin
+    catch, /cancel
+    return
+  endif
+  result = return_local_undefined()
+  catch, /cancel
+  if n_elements(result) eq 0 then ok = 0 else ok = result eq 1
+  if ~ok then errors_add, errors, 'Incorrect behavior when returning undefined local'
 end
 
 pro return_local_check_mapping, errors
@@ -90,7 +103,7 @@ pro return_local_check_mapping, errors
     observer = shmvar(name)
     result = return_local_mapping(name)
     result[0] = 99L
-    if observer[0] ne 1L then errors_add, errors, 'Writing the return value changed a shared mapping'
+    if observer[0] ne 99L then errors_add, errors, 'A returned local SHMVAR is not the mapped view'
   endelse
   catch, /cancel
   if n_elements(u) ne 0 then free_lun, u
@@ -104,8 +117,9 @@ end
 
 pro test_return_local, no_exit=no_exit
   errors = 0
-  foreach name, ['EXECUTE', 'nested EXECUTE', 'reference argument', 'value argument', '!NULL', 'undefined local'] do $
+  foreach name, ['EXECUTE', 'nested EXECUTE', 'reference argument', 'value argument', '!NULL'] do $
     return_local_check_value, errors, name
+  return_local_check_undefined, errors
   if !version.os_family ne 'Windows' then return_local_check_mapping, errors
   banner_for_testsuite, 'TEST_RETURN_LOCAL', errors
   if errors gt 0 && ~keyword_set(no_exit) then exit, status=1

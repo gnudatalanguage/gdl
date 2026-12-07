@@ -259,11 +259,11 @@ public:
   {
     return env[ix].IsDefined();
   }
-  // A mapped value must still be duplicated when returned by value.
+  // As in IDL, a SHMVAR moves too: the caller gets the mapped view.
   BaseGDL* StealLocal(SizeT ix)
   {
     auto& value = env[ix].PRef(); // null for a reference parameter
-    if (value == nullptr || value == NullGDL::GetSingleInstance() || value->IsShared())
+    if (value == nullptr || value == NullGDL::GetSingleInstance())
       return nullptr;
     return std::exchange(value, nullptr);
   }

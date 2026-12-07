@@ -35,16 +35,21 @@ pro readu_swap_round_trip, errors, file, values, width, compressed
   if ~array_equal(actual, values) then errors_add, errors, label + ': incorrect READU result'
 end
 
-pro readu_swap_expect_eof, unit, dest, hit_eof
+pro readu_swap_expect_eof, unit, dest, next, hit_eof, count
   on_ioerror, eof
-  readu, unit, dest
+  readu, unit, dest, next, transfer_count=count
   return
 eof:
   hit_eof = 1
 end
 
-pro readu_swap_short, errors, file, complete, tail, initial, expected, compressed
-  label = size(initial, /tname) + ' short read, COMPRESS=' + strtrim(compressed, 2)
+; As IDL: at the end of the file, the complete elements read are kept, the rest
+; of the variable (incomplete element included) is 0, the next variable of the
+; same READU is not touched and TRANSFER_COUNT is 0.
+pro readu_swap_short, errors, file, complete, tail, initial, expected, compressed, noswap=noswap
+  swap = ~keyword_set(noswap)
+  label = size(initial, /tname) + ' short read, COMPRESS=' + strtrim(compressed, 2) + $
+    ', SWAP_ENDIAN=' + strtrim(fix(swap), 2)
   catch, error
   if error ne 0 then begin
     msg = !error_state.msg
@@ -55,16 +60,20 @@ pro readu_swap_short, errors, file, complete, tail, initial, expected, compresse
   endif
 
   get_lun, u
-  openw, u, file, /swap_endian, compress=compressed
+  openw, u, file, swap_endian=swap, compress=compressed
   writeu, u, complete, tail
   close, u
-  openr, u, file, /swap_endian, compress=compressed
+  openr, u, file, swap_endian=swap, compress=compressed
   dest = initial
+  next = [-1L, -1L]
   hit_eof = 0
-  readu_swap_expect_eof, u, dest, hit_eof
+  count = -1L
+  readu_swap_expect_eof, u, dest, next, hit_eof, count
   free_lun, u
   if ~hit_eof then errors_add, errors, label + ': expected an I/O error'
   if ~array_equal(dest, expected) then errors_add, errors, label + ': incorrect destination after EOF'
+  if ~array_equal(next, [-1L, -1L]) then errors_add, errors, label + ': next variable changed after EOF'
+  if count ne 0 then errors_add, errors, label + ': TRANSFER_COUNT should be 0 after EOF'
 end
 
 pro test_readu_swap, no_exit=no_exit
@@ -87,10 +96,17 @@ pro test_readu_swap, no_exit=no_exit
 
     ; A full block, one more complete LONG, and three bytes of the next LONG.
     readu_swap_short, errors, file, longs, [1b, 2b, 3b], $
-      replicate(-1L, n_elements(longs) + 1), [longs, -1L], compressed
-    ; A complete real component and only the first byte of the imaginary one.
+      replicate(-1L, n_elements(longs) + 2), [longs, 0L, 0L], compressed
+    readu_swap_short, errors, file, longs, [1b, 2b, 3b], $
+      replicate(-1L, n_elements(longs) + 2), [longs, 0L, 0L], compressed, /noswap
+    ; A complete real component and only the first byte of the imaginary one:
+    ; the whole element is 0, as in IDL.
     readu_swap_short, errors, file, 13.0d, 42b, $
-      dcomplex(-1.0d, -2.0d), dcomplex(13.0d, -2.0d), compressed
+      replicate(dcomplex(-1.0d, -2.0d), 2), [dcomplex(0d, 0d), dcomplex(0d, 0d)], compressed
+    readu_swap_short, errors, file, 13.0d, 42b, $
+      replicate(dcomplex(-1.0d, -2.0d), 2), [dcomplex(0d, 0d), dcomplex(0d, 0d)], compressed, /noswap
+    readu_swap_short, errors, file, [1b, 2b, 3b], 4b, $
+      replicate(255b, 6), [1b, 2b, 3b, 4b, 0b, 0b], compressed
   endfor
   file_delete, file, /allow_nonexistent
   banner_for_testsuite, 'TEST_READU_SWAP', errors
