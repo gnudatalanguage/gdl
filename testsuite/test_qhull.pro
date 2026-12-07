@@ -172,6 +172,13 @@ if KEYWORD_SET(help) then begin
     return
 endif
 
+DEFSYSV, '!gdl', exists=is_gdl
+if is_gdl && ~QHULL_EXISTS() then begin
+    MESSAGE, /informational, 'Skipping test: GDL was compiled without Qhull support'
+    if KEYWORD_SET(no_exit) then return
+    EXIT, status=77
+endif
+
 cumul_errors=0
 error_level=1e-6
 errors=0
