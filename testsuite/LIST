@@ -190,6 +190,10 @@ test_routine_names.pro
 test_run_recompile.pro
 test_same_name.pro
 test_save_restore.pro
+test_save_restore_bulk.pro
+test_save_restore_errors.pro
+test_save_restore_heap.pro
+test_save_restore_strings.pro
 test_scope_varfetch.pro
 test_scope_varname.pro
 test_shmmap.pro
