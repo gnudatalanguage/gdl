@@ -8,6 +8,9 @@
 ; Modifications history :
 ;
 ; 2024-Jan-26 : AC. Return 77 if no Eigen3.
+; 2026-Dec-07 : dasergatskov. Exact SPRSIN/FULSTR round trip
+;               (empty rows and columns, values on the threshold,
+;               4-argument SPRSIN)
 ;
 ; ----------------------------------------------------
 ;
@@ -43,7 +46,63 @@ if KEYWORD_set(test) then STOP
 end
 ;
 ; ----------------------------------------------------
-; 
+;
+; Exact round trip: empty first/last rows, an empty column,
+; and values equal to and below the threshold.
+;
+pro TEST_SPARSE_MATRIX_SPRSIN, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+;
+a = [[ 0.0, 0.0, 0.0,  0.0,  0.0], $
+     [ 0.0, 1.5, 0.0,  0.25, 3.0], $
+     [ 0.5, 0.0, 0.0,  0.0, -7.0], $
+     [ 0.0, 0.0, 0.0, -0.5,  0.0], $
+     [ 0.0, 0.0, 0.0,  0.0,  0.0]]
+expected = a * (ABS(a) GE 0.5)
+z = SPRSIN(a, thresh=0.5)
+if ~ARRAY_EQUAL(FULSTR(z), expected) then $
+   ERRORS_ADD, nb_errors, 'SPRSIN/FULSTR with thresh=0.5'
+x = [1., 2, 3, 4, 5]
+if ~ARRAY_EQUAL(SPRSAX(z, x), REFORM(expected ## TRANSPOSE(x))) then $
+   ERRORS_ADD, nb_errors, 'SPRSAX after SPRSIN with thresh=0.5'
+;
+if ~ARRAY_EQUAL(FULSTR(SPRSIN(FLTARR(4, 4))), FLTARR(4, 4)) then $
+   ERRORS_ADD, nb_errors, 'SPRSIN of a zero matrix'
+;
+; larger matrix, last rows empty
+n = 300
+b = FLTARR(n, n)
+i = LINDGEN(n)
+b[(7 * i) MOD n, i] = -(i + 1) / 2.
+b[i, i] = i + 1
+b[*, n - 10:*] = 0
+if ~ARRAY_EQUAL(FULSTR(SPRSIN(b)), b) then $
+   ERRORS_ADD, nb_errors, 'SPRSIN/FULSTR of a 300x300 matrix'
+;
+; 4-argument form, rows with different numbers of elements
+expected = FLTARR(2, 2)
+expected[0, 0] = 1
+if ~ARRAY_EQUAL(FULSTR(SPRSIN([0], [0], [1.], 2)), expected) then $
+   ERRORS_ADD, nb_errors, 'FULSTR of 4-argument SPRSIN, 2x2'
+cols = [0, 2, 1, 3, 0]
+rows = [0, 0, 1, 1, 3]
+vals = [1., 2, 3, 4, 5]
+expected = FLTARR(4, 4)
+expected[cols, rows] = vals
+if ~ARRAY_EQUAL(FULSTR(SPRSIN(cols, rows, vals, 4)), expected) then $
+   ERRORS_ADD, nb_errors, 'FULSTR of 4-argument SPRSIN, 4x4'
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_SPARSE_MATRIX_SPRSIN', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
+;
+; ----------------------------------------------------
+;
 pro TEST_SPARSE_MATRIX_SOLVE, cumul_errors, test=test, verbose=verbose
 ;
 nb_errors=0
@@ -94,6 +153,7 @@ endif
 cumul_errors=0
 ;
 TEST_SPARSE_MATRIX_MULTIPLY, cumul_errors, test=test, verbose=verbose
+TEST_SPARSE_MATRIX_SPRSIN, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_MATRIX_SOLVE, cumul_errors, test=test, verbose=verbose
 ;
 ; ----------------- final message ----------
