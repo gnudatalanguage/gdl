@@ -2713,6 +2713,10 @@ unsigned int JSHash(const std::string& str)
   template<class T>
   T* total_integer_prefix(T* result, DLong dim) {
     const SizeT count = result->N_Elements();
+    if (count == 1) {
+      result->SetDim(dimension());
+      return result;
+    }
     const SizeT stride = dim ? result->Dim().Stride(dim - 1) : 1;
     const SizeT slab = dim ? result->Dim().Stride(dim) : count;
     auto* data = &(*result)[0];
@@ -2824,6 +2828,7 @@ unsigned int JSHash(const std::string& str)
     const SizeT length = dim ? shape[dim - 1] : count;
     const SizeT stride = dim ? shape.Stride(dim - 1) : 1;
     if (!cumulative) shape.Remove(dim - 1);
+    else if (count == 1) shape = dimension();
     auto result = std::make_unique<Result>(shape, BaseGDL::NOZERO);
     auto* dest = &(*result)[0];
     if (cumulative) {

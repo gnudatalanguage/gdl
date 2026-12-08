@@ -384,6 +384,33 @@ pro TEST_TOTAL_SINGLE, cumul_errors, test=test, verbose=verbose
   if keyword_set(test) then stop
 end
 
+pro TEST_TOTAL_CUMULATIVE_SINGLETON, errors
+  compile_opt idl2
+  ; SIZE includes the rank and element type, so it distinguishes [5.] from 5.
+  result = total([5], /cumulative)
+  if ~array_equal(size(result), size(5.)) || result ne 5. then $
+    errors_add, errors, 'single-element cumulative sum'
+
+  result = total([5.75], 1, /cumulative, /integer)
+  if ~array_equal(size(result), size(5LL)) || result ne 5LL then $
+    errors_add, errors, 'single-element cumulative /INTEGER'
+
+  input = reform([5u], 1, 1)
+  result = total(input, 2, /cumulative, /preserve_type)
+  if ~array_equal(size(result), size(5u)) || result ne 5u then $
+    errors_add, errors, 'single-element cumulative /PRESERVE_TYPE'
+
+  result = total([complex(!values.f_nan, 5)], /cumulative, /nan, /double)
+  expected = dcomplex(0, 5)
+  if ~array_equal(size(result), size(expected)) || result ne expected then $
+    errors_add, errors, 'single-element cumulative /NAN /DOUBLE'
+
+  input = reform([2., 3.], 1, 2)
+  result = total(input, 1, /cumulative)
+  if ~array_equal(size(result), size(input)) || ~array_equal(result, input) then $
+    errors_add, errors, 'cumulative sum along a singleton dimension'
+end
+
 pro TEST_TOTAL_COMPLEX, cumul_errors, test=test, verbose=verbose
 
   compile_opt idl2
@@ -442,6 +469,8 @@ TEST_TOTAL_NAN_INF, cumul_errors, test=test, verbose=verbose
 TEST_TOTAL_PRECISION, cumul_errors, test=test, verbose=verbose
 ;
 TEST_TOTAL_SINGLE, cumul_errors, test=test, verbose=verbose
+;
+TEST_TOTAL_CUMULATIVE_SINGLETON, cumul_errors
 ;
 TEST_TOTAL_COMPLEX, cumul_errors, test=test, verbose=verbose
 ;
