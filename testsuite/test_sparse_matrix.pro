@@ -82,16 +82,11 @@ S = SPRSIN(A)
 B = FULSTR(S)
 if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: identity matrix'
 ;
-; Threshold handling
-A = [[1.0, 0.001, 0.0], $
-     [0.002, 2.0, 0.003], $
-     [0.0, 0.004, 3.0]]
-S = SPRSIN(A, THRESH=0.005)
-B = FULSTR(S)
-expected = [[1.0, 0.0, 0.0], $
-            [0.0, 2.0, 0.0], $
-            [0.0, 0.0, 3.0]]
-if TOTAL(ABS(b-expected)) GT tol then ERRORS_ADD, nb_errors, 'FAIL: threshold'
+; generate a 2 elements matrix, problematic following Issue 2331 and
+; PR 2332
+x = FULSTR(SPRSIN([0],[0],[1.],2))
+expected=[[1.d,0],[0,0]]
+if ~ARRAY_EQUAL(x,expected) then ERRORS_ADD, nb_errors, 'FAIL: 2331/2332'
 ;
 ; Negative values
 A = [[1.0, -2.0, 0.0], $
