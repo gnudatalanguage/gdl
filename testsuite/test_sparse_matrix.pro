@@ -15,11 +15,121 @@
 ;
 ; ----------------------------------------------------
 ;
+pro TEST_SPARSE_NOT_READY, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+tol=1e-6
+;
+if (GDL_IDL_FL() EQ 'GDL') then begin
+   MESSAGE,/info, 'This is just not ready for GDL !!'
+   MESSAGE,/info, 'Please contribute or contact the team !!'
+   return
+endif
+;
+; in GDL, we re not ready with SPRSIN( /COLUMN)
+;
+A = [[ 1.0,  2.0,  0.0], $
+     [ 0.0,  3.0,  4.0], $
+     [ 5.0,  0.0,  6.0]]
+At=TRANSPOSE(A)
+; Conversion sparse : not working now in GDL
+S = SPRSIN(At, /COLUMN)
+; reconstruction
+B = FULSTR(S)
+if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: /column'
+;
+; in GDL, we do accept no square matrix ...
+;
+A = [[ 1.0,  2.0,  0.0,  4.0], $
+     [ 0.0,  3.0,  5.0,  0.0], $
+     [ 6.0,  0.0,  7.0,  8.0]]
+CATCH, ERR
+S = SPRSIN(A)
+if err eq 0 then begin
+   print, 'FAIL: rectangular matrix accepted'
+endif else begin
+   print, 'PASS: rectangular matrix rejected'
+endelse
+CATCH, /CANCEL
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_SPARSE_NOT_READY', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
+;
+; ----------------------------------------------------
+;
+pro TEST_SPARSE_CONSISTANCY, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+tol=1e-6
+;
+; please note : because we are working without
+; numerical operation, 0 is 0 !
+;
+; Empty matrix (all zeros)
+A = FLTARR(4,4)
+S = SPRSIN(A)
+B = FULSTR(S)
+if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: zero matrix'
+;
+; Identity matrix
+A = IDENTITY(12)
+S = SPRSIN(A)
+B = FULSTR(S)
+if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: identity matrix'
+;
+; Threshold handling
+A = [[1.0, 0.001, 0.0], $
+     [0.002, 2.0, 0.003], $
+     [0.0, 0.004, 3.0]]
+S = SPRSIN(A, THRESH=0.005)
+B = FULSTR(S)
+expected = [[1.0, 0.0, 0.0], $
+            [0.0, 2.0, 0.0], $
+            [0.0, 0.0, 3.0]]
+if TOTAL(ABS(b-expected)) GT tol then ERRORS_ADD, nb_errors, 'FAIL: threshold'
+;
+; Negative values
+A = [[1.0, -2.0, 0.0], $
+     [-3.0, 4.0, -5.0], $
+     [0.0, -6.0, 7.0]]
+S = SPRSIN(A)
+B = FULSTR(S)
+if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: negative values'
+;
+; Double precision
+A = DBLARR(3,3)
+A[0,0] = 1D0
+A[0,1] = 1D-12
+A[1,0] = -1D-13
+A[1,1] = 2D0
+A[2,2] = 3D0
+;
+S = SPRSIN(A)
+B = FULSTR(S)
+;
+IF TOTAL(ABS(A-B)) GT 1D-15 then ERRORS_ADD, nb_errors, 'FAIL: double precision'
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_SPARSE_CONSISTANCY', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
+;
+; ----------------------------------------------------
+;
 pro TEST_SPARSE_FULSTR, cumul_errors, test=test, verbose=verbose
 ;
 nb_errors=0
 tol=1e-6
 ;
+; In fact we generate a Indetity Matrix ...
 cols = [0, 1, 2, 3, 4]
 rows = [0, 1, 2, 3, 4]
 values = [1.0, 1.0, 1.0, 1.0, 1.0]
@@ -55,8 +165,7 @@ ERRORS_CUMUL, cumul_errors, nb_errors
 if KEYWORD_set(test) then STOP
 ;
 end
-
-
+;
 ; ----------------------------------------------------
 ;
 pro TEST_SPARSE_MATRIX_MULTIPLY, cumul_errors, test=test, verbose=verbose
@@ -197,6 +306,8 @@ endif
 ;
 cumul_errors=0
 ;
+TEST_SPARSE_NOT_READY, cumul_errors, test=test, verbose=verbose
+TEST_SPARSE_CONSISTANCY, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_FULSTR, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_MATRIX_MULTIPLY, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_MATRIX_SPRSIN, cumul_errors, test=test, verbose=verbose
