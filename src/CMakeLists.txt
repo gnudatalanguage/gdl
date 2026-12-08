@@ -220,6 +220,17 @@ endif(HAVE_LIBWXWIDGETS AND WIN32)
 set_source_files_properties(magick_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 set_source_files_properties(libinit_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 
+# Keep the two statements in each Horner step separately rounded. Cubic
+# sampling can still fuse multiply-adds within its weighted sums.
+if(MSVC)
+  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # GCC's LTO step may re-enable contraction at link time.
+  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=on -fno-lto)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$")
+  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=on)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
   include(GdlCheckComplexConversion)
