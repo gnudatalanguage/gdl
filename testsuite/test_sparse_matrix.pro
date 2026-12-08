@@ -11,7 +11,52 @@
 ; 2026-Dec-07 : dasergatskov. Exact SPRSIN/FULSTR round trip
 ;               (empty rows and columns, values on the threshold,
 ;               4-argument SPRSIN)
+; 2026-Dec-08 : AC. Add a basic test on FULSTR()
 ;
+; ----------------------------------------------------
+;
+pro TEST_SPARSE_FULSTR, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+tol=1e-6
+;
+cols = [0, 1, 2, 3, 4]
+rows = [0, 1, 2, 3, 4]
+values = [1.0, 1.0, 1.0, 1.0, 1.0]
+;
+sparse = SPRSIN(cols, rows, values, 5)
+; Restore full matrix
+res = FULSTR(sparse)
+;
+expected=IDENTITY(5, /double)
+expsize=SIZE(expected)
+;
+if ~ARRAY_EQUAL(SIZE(res,/dim),SIZE(expected,/dim)) then begin
+   txt='Dimensions of expanded matrix with FULSTR() is not OK'
+   ERRORS_ADD, nb_errors, txt
+endif
+if ~ARRAY_EQUAL(SIZE(res),SIZE(expected)) then begin
+   txt='One field in SIZE() of expanded matrix with FULSTR() is not OK'
+   ERRORS_ADD, nb_errors, txt
+endif
+if (ABS(TOTAL(res-expected)) GT tol) then begin
+   txt='Expanded matrix with FULSTR() is not equal (tol) to expected Identity !'
+   ERRORS_ADD, nb_errors, txt
+endif
+if ~ARRAY_EQUAL(res,expected) then begin
+   txt='Expanded matrix with FULSTR() is not equal (num) to expected Identity !'
+   ERRORS_ADD, nb_errors, txt
+endif
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_SPARSE_FULSTR', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
+
+
 ; ----------------------------------------------------
 ;
 pro TEST_SPARSE_MATRIX_MULTIPLY, cumul_errors, test=test, verbose=verbose
@@ -152,6 +197,7 @@ endif
 ;
 cumul_errors=0
 ;
+TEST_SPARSE_FULSTR, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_MATRIX_MULTIPLY, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_MATRIX_SPRSIN, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_MATRIX_SOLVE, cumul_errors, test=test, verbose=verbose
