@@ -172,8 +172,24 @@ namespace lib {
 	  }
 	  DDoubleGDL* var = e->GetParAs<DDoubleGDL>(0);
 	  SPMATRowMajDbl *Mat= new SPMATRowMajDbl(nRows,nCols);
-	  //import and prune wrt. threshold
-	  for (auto i=0; i<nCols; ++i) for (auto j=0; j<nRows; ++j) if (fabs((*var)[j*nCols+i])>=thresh) Mat->insert(j,i)= (*var)[j*nCols+i];
+      // Reserve each sparse row before filling it in memory order.
+      Eigen::VectorXi counts(nRows);
+      for (int row = 0; row < nRows; ++row) {
+        const SizeT offset = static_cast<SizeT>(row) * nCols;
+        int count = 0;
+        for (int col = 0; col < nCols; ++col) {
+          if (std::abs((*var)[offset + col]) >= thresh) ++count;
+        }
+        counts[row] = count;
+      }
+      Mat->reserve(counts);
+      for (int row = 0; row < nRows; ++row) {
+        const SizeT offset = static_cast<SizeT>(row) * nCols;
+        for (int col = 0; col < nCols; ++col) {
+          const double value = (*var)[offset + col];
+          if (std::abs(value) >= thresh) Mat->insert(row, col) = value;
+        }
+      }
 	  Mat->makeCompressed();
 	  return convertToPtr(Mat);
 	} else if (nParam == 4) {
@@ -197,6 +213,7 @@ namespace lib {
 		Mat->coeffRef(irow,icol)+=(*vals)[i]; //protect against doublons
 		if (Mat->coeffRef(irow,icol)!=(*vals)[i]) e->Throw("Duplicate subscript encountered in Columns and Rows arrays at element: "+i2s(i));
 	  }
+	  Mat->makeCompressed(); // convertToGDL (FULSTR) needs compressed storage
 	  return convertToPtr(Mat);
 	} else e->Throw("Incorrect number of arguments.");
 	
