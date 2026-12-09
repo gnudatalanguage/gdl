@@ -15,6 +15,11 @@
 ; - 2020-JUN-03 : AC. Add a test to trigged bug report #775
 ;
 ; ---------------------------------------
+;
+; AC 2018 March : this part of the test should be recycle ... TODO !!!
+; 2026-12-09 : the "regression" procedure this marked is replaced by the
+; TEST_TOTAL_* procedures below (TOTAL rewrite, issue #2255, PR #2315).
+;
 pro TEST_TOTAL_NAN_INF, cumul_errors, test=test, verbose=verbose
   compile_opt idl2
   errors = 0
@@ -411,6 +416,267 @@ pro TEST_TOTAL_CUMULATIVE_SINGLETON, errors
     errors_add, errors, 'cumulative sum along a singleton dimension'
 end
 
+pro TEST_TOTAL_LANES, cumul_errors, test=test, verbose=verbose
+  compile_opt idl2
+  ; Small integers sum exactly in any order. Counts on both sides of the
+  ; sixteen partial sums, of the switch to them (32 or 64 elements) and of
+  ; the 1024-element blocks check that every element is added exactly once.
+  ; 32 to 79 leave every remainder after the sixteen lanes. The missing
+  ; values move through the lanes as the count changes. BYTE, INT and UINT
+  ; lanes are integers: the extreme values check that they cannot overflow.
+  errors = 0
+  saved_cpu = !cpu
+  counts = [lindgen(80) + 1, 1023, 1024, 1025, 1041, 2047, 2049, 4111]
+  for threads = 1, 3, 2 do begin
+    cpu, tpool_nthreads=threads, tpool_min_elts=1, tpool_max_elts=0
+    for ic = 0, n_elements(counts) - 1 do begin
+      n = counts[ic]
+      x = double((lindgen(n) mod 7) - 3)
+      want = 0d
+      for i = 0, n - 1 do want += x[i]
+      y = shift([x, !values.d_nan, -!values.d_infinity], n / 3)
+      if total(x) ne want || total(float(x)) ne want || total(long(x)) ne want || $
+         total(fix(x)) ne want || total(byte(x + 3)) ne want + 3 * n || $
+         total(uint(x + 3)) ne want + 3 * n || total(replicate(255b, n), /double) ne 255d * n || $
+         total(replicate(65535us, n), /double) ne 65535d * n || $
+         total(replicate(fix(-32768), n), /double) ne -32768d * n || $
+         total(dcomplex(x, -x)) ne dcomplex(want, -want) || $
+         total(complex(x, 2 * x)) ne complex(want, 2 * want) || $
+         ~array_equal(total(rebin(x, n, 3), 1), replicate(want, 3)) then begin
+        errors_add, errors, 'sum of ' + strtrim(n, 2) + ' elements, ' + strtrim(threads, 2) + ' threads'
+        break
+      endif
+      if total(y, /nan) ne want || total(float(y), /nan) ne want || $
+         total(dcomplex(y, 1d), /nan) ne dcomplex(want, n) || $
+         total(complex(float(y), 1.), /nan) ne complex(want, n) || $
+         ~array_equal(total(rebin(y, n + 2, 3), 1, /nan), replicate(want, 3)) then begin
+        errors_add, errors, '/NAN sum of ' + strtrim(n, 2) + ' elements, ' + strtrim(threads, 2) + ' threads'
+        break
+      endif
+    endfor
+  endfor
+  cpu, restore=saved_cpu
+
+  banner_for_testsuite, 'TEST_TOTAL_LANES', errors, /short, verb=verbose
+  errors_cumul, cumul_errors, errors
+  if keyword_set(test) then stop
+end
+
+pro TEST_TOTAL_NAN_FLAGS, cumul_errors, test=test, verbose=verbose
+  compile_opt idl2
+  ; Check the user-visible diagnostics in a second session. The first group
+  ; has only exceptions from discarded values. The second has real range
+  ; errors and opposite overflowing partial sums, including on a worker.
+  errors = 0
+  ; The input redirection needs a Unix shell. On macOS GET_PATH_TO_EXE()
+  ; reads GDL_BUILD_EXECUTABLE, which ctest sets: without it, skip.
+  exe = !version.os_family ne 'Windows' ? get_path_to_exe() : ''
+  if exe ne '' && file_test(exe, /executable) then begin
+    file = 'total_nan_flags_commands.pro'
+    lines = ['!except = 2', 'cpu, tpool_nthreads=3, tpool_min_elts=1, tpool_max_elts=0', $
+             'a = replicate(1d, 4096) & a[[7, 99, 2000]] = !values.d_nan & a[3000] = !values.d_infinity', $
+             'a[3001] = -!values.d_infinity', $
+             'b = reform(a, 64, 64) & f = float(a) & c = dcomplex(a, 1d) & g = complex(f, 1.)', $
+             'x = total(a, /nan) + total(total(b, 1, /nan)) + total(total(b, 2, /nan))', $
+             'x = total(a, /nan, /cumulative) & x = total(b, 2, /nan, /cumulative)', $
+             'x = total(f, /nan) + total(total(reform(f, 64, 64), 1, /nan))', $
+             'x = total(c, /nan) + total(total(reform(c, 64, 64), 1, /nan)) + total(g, /nan)', $
+             'x = total(c, /nan, /cumulative) & x = total(g, /nan, /cumulative)', $
+             'c = dcomplex([1d308, 1d308], [!values.d_nan, !values.d_nan])', $
+             'if total(c, /nan) ne dcomplex(0d) then exit, status=1', $
+             'c = replicate(c[0], 2, 2048) & x = total(c, 1, /nan) & x = total(c, 2, /nan)', $
+             'c = dcomplex([1d-100, 0d], [!values.d_nan, 1d])', $
+             'x = total(reform(c[lindgen(4096) mod 2], 2, 2048), 1, /nan, double=0)', $
+             "print, 'TOTAL_EXPECT_FLAGS'", $
+             'a = [1d308, 1d308, -1d308, -1d308] & x = total(a, /nan)', $
+             'b = dblarr(4, 1024) & b[*,1023] = a & b[0] = !values.d_nan', $
+             'x = total(b, 1, /nan)', $
+             'x = total([!values.d_nan, 1d-100], /nan, double=0)', $
+             "print, 'TOTAL_NAN_FLAGS_OK'", 'exit, status=0']
+    openw, lun, file, /get_lun
+    printf, lun, lines, format='(A)'
+    free_lun, lun
+    spawn, exe + ' -quiet < ' + file, out, err, exit_status=status
+    file_delete, file, /quiet
+    log = strjoin([out, err], string(10b))
+    split = strpos(log, 'TOTAL_EXPECT_FLAGS')
+    if status ne 0 || split lt 0 || strpos(log, 'TOTAL_NAN_FLAGS_OK') lt 0 || strpos(log, 'Execution halted') ge 0 then begin
+      errors_add, errors, '/NAN commands failed in a second session'
+    endif else begin
+      if strpos(strmid(log, 0, split), 'arithmetic error') ge 0 then $
+        errors_add, errors, '/NAN reported an exception from a discarded value'
+      ; The two sums of opposite overflowing partials each raise both flags.
+      ; The final conversion to FLOAT underflows after filtering the NaN.
+      if total(strpos(out, 'Floating illegal operand') ge 0) ne 2 || $
+         total(strpos(out, 'Floating overflow') ge 0) ne 2 || $
+         total(strpos(out, 'Floating underflow') ge 0) ne 1 then $
+        errors_add, errors, '/NAN reported the wrong exceptions from retained values'
+    endelse
+    if errors gt 0 then print, log
+  endif else if !version.os_family ne 'Windows' then begin
+    message, /continue, 'GDL executable not found: skipped'
+  endif
+
+  banner_for_testsuite, 'TEST_TOTAL_NAN_FLAGS', errors, /short, verb=verbose
+  errors_cumul, cumul_errors, errors
+  if keyword_set(test) then stop
+end
+
+pro TEST_TOTAL_LAZY_NAN, cumul_errors, test=test, verbose=verbose
+  compile_opt idl2
+  ; /NAN sums each block or line as if nothing were missing, and again,
+  ; skipping, only where that sum is not finite. Either way the result must
+  ; be the plain sum with the missing values replaced by zero, to the bit.
+  ; Blocks hold 1024 elements: x[2500] is missing in the third, x[4100:4101]
+  ; (Inf and -Inf) in the fifth, the other blocks are clean.
+  errors = 0
+  saved_cpu = !cpu
+  n = 64L * 80
+  for threads = 1, 3, 2 do begin
+    cpu, tpool_nthreads=threads, tpool_min_elts=1, tpool_max_elts=0
+    for it = 0, 3 do begin
+      re = sin(dindgen(n) * 0.37d) * 1d3
+      im = cos(dindgen(n) * 0.61d)
+      case it of
+        0: x = float(re)
+        1: x = re
+        2: x = complex(re, im)
+        3: x = dcomplex(re, im)
+      endcase
+      ; Complex: a missing component makes the element missing in sums, but
+      ; only the component in cumulative sums.
+      y = x
+      yc = x
+      if it lt 2 then begin
+        x[2500] = !values.f_nan & x[4100] = !values.f_infinity & x[4101] = -!values.f_infinity
+        y[[2500, 4100, 4101]] = 0
+        yc = y
+      endif else begin
+        make = it eq 2 ? 'complex' : 'dcomplex'
+        x[2500] = call_function(make, !values.d_nan, im[2500])
+        x[4100] = call_function(make, re[4100], !values.d_infinity)
+        x[4101] = call_function(make, -!values.d_infinity, im[4101])
+        y[[2500, 4100, 4101]] = 0
+        yc[2500] = call_function(make, 0, im[2500])
+        yc[4100] = call_function(make, re[4100], 0)
+        yc[4101] = call_function(make, 0, im[4101])
+      endelse
+      m = reform(x, 64, 80) & my = reform(y, 64, 80) & mc = reform(yc, 64, 80)
+      s = reform(x, 4, n / 4) & sy = reform(y, 4, n / 4)
+      what = size(x, /tname) + ', ' + strtrim(threads, 2) + ' threads: '
+      if ~array_equal(total(x, /nan), total(y)) || ~array_equal(total(x, /nan, /double), total(y, /double)) then $
+        errors_add, errors, what + 'sum'
+      if ~array_equal(total(m, 1, /nan), total(my, 1)) || ~array_equal(total(s, 1, /nan), total(sy, 1)) then $
+        errors_add, errors, what + 'line sums'
+      if ~array_equal(total(m, 2, /nan), total(my, 2)) then errors_add, errors, what + 'strided sums'
+      if ~array_equal(total(x, /nan, /cumulative), total(yc, /cumulative)) || $
+         ~array_equal(total(m, 1, /nan, /cumulative), total(mc, 1, /cumulative)) || $
+         ~array_equal(total(m, 2, /nan, /cumulative), total(mc, 2, /cumulative)) then $
+        errors_add, errors, what + 'cumulative sums'
+      ; Many missing values: whole slabs are summed again.
+      d = lindgen(n / 7) * 7 + 3
+      xd = x & yd = y & ycd = yc
+      if it lt 2 then begin
+        xd[d] = !values.f_nan & yd[d] = 0 & ycd[d] = 0
+      endif else begin
+        xd[d] = call_function(make, !values.d_nan, imaginary(x[d]))
+        yd[d] = 0
+        ycd[d] = call_function(make, 0, imaginary(x[d]))
+      endelse
+      md = reform(xd, 64, 80) & myd = reform(yd, 64, 80) & mcd = reform(ycd, 64, 80)
+      if ~array_equal(total(xd, /nan), total(yd)) || ~array_equal(total(md, 1, /nan), total(myd, 1)) || $
+         ~array_equal(total(md, 2, /nan), total(myd, 2)) || $
+         ~array_equal(total(xd, /nan, /cumulative), total(ycd, /cumulative)) || $
+         ~array_equal(total(md, 2, /nan, /cumulative), total(mcd, 2, /cumulative)) then $
+        errors_add, errors, what + 'many missing values'
+    endfor
+  endfor
+  cpu, restore=saved_cpu
+  ; A block that overflows is summed twice and gives the same infinity. A
+  ; single-precision prefix that overflows makes a line look missing.
+  big = replicate(1d308, 4) & big[1] = !values.d_nan
+  if ~array_equal(total(big, /nan), total([1d308, 0, 1d308, 1d308])) then errors_add, errors, 'overflowing sum'
+  big = [3e38, 3e38, !values.f_nan]
+  if ~array_equal(total(big, /nan, /cumulative), total([3e38, 3e38, 0], /cumulative)) then $
+    errors_add, errors, 'overflowing single-precision prefix'
+  re = [1d308, 1d308, 1d]
+  c = dcomplex(re, [!values.d_nan, 2d, 3d])
+  clean = dcomplex(re, [0d, 2d, 3d])
+  if ~array_equal(total(c, /nan, /cumulative), total(clean, /cumulative)) then $
+    errors_add, errors, 'finite complex components after prefix overflow'
+  ; A cumulative line starts with its first value: a first -0 stays -0.
+  first = [-0d, 1d]
+  firstc = complex([-0., 1.], [-0., 2.])
+  first = total(first, /cumulative, /nan)
+  firstc = total(firstc, /cumulative, /nan)
+  if string(first[0], format='(f4.1)') ne '-0.0' || string(real_part(firstc[0]), format='(f4.1)') ne '-0.0' || $
+     string(imaginary(firstc[0]), format='(f4.1)') ne '-0.0' then errors_add, errors, 'first -0 of a cumulative sum'
+
+  for length = 1, 9 do begin
+    lines = 4 + 2048 / length
+    n = length * lines
+    re = dindgen(n) / 7d & im = 3d - re
+    re[[1024, n-1]] = !values.d_nan & im[[1023, n-2]] = !values.d_infinity
+    x = reform(dcomplex(re, im), length, lines)
+    re[[1024, n-1]] = 0d & im[[1023, n-2]] = 0d
+    y = reform(dcomplex(re, im), length, lines)
+    if ~array_equal(total(x, 1, /nan, /cumulative, double=0), total(y, 1, /cumulative, double=0)) then $
+      errors_add, errors, 'short cumulative line of length ' + strtrim(length, 2)
+  endfor
+
+  banner_for_testsuite, 'TEST_TOTAL_LAZY_NAN', errors, /short, verb=verbose
+  errors_cumul, cumul_errors, errors
+  if keyword_set(test) then stop
+end
+
+pro TEST_TOTAL_STRIDES, cumul_errors, test=test, verbose=verbose
+  compile_opt idl2
+  ; Sums along a strided dimension add each line in storage order, whatever
+  ; the stride (strides 2-8 have their own code) and however many rows are
+  ; left after groups of four: the result is that of a plain loop, to the bit.
+  errors = 0
+  for it = 0, 3 do begin
+    for stride = 2, 10 do begin
+      foreach length, [1, 2, 3, 4, 5, 6, 7, 9, 13] do begin
+        n = stride * length * 2
+        re = sin(dindgen(n) * 0.37d) * 1d3
+        im = cos(dindgen(n) * 0.61d) * 1d2
+        case it of
+          0: x = float(re)
+          1: x = re
+          2: x = complex(re, im)
+          3: x = dcomplex(re, im)
+        endcase
+        x = reform(x, stride, length, 2)
+        sum = it lt 2 ? dblarr(stride, 2) : dcomplexarr(stride, 2)
+        cum = it lt 2 ? dblarr(stride, length, 2) : dcomplexarr(stride, length, 2)
+        for s = 0, 1 do for j = 0, stride - 1 do begin
+          acc = it lt 2 ? 0d : dcomplex(0d, 0d)
+          for i = 0, length - 1 do begin
+            acc = i eq 0 ? (it lt 2 ? double(x[j, i, s]) : dcomplex(x[j, i, s])) : acc + x[j, i, s]
+            cum[j, i, s] = acc
+          endfor
+          sum[j, s] = acc
+        endfor
+        if it eq 0 then begin
+          sum = float(sum) & cum = float(cum)
+        endif else if it eq 2 then begin
+          sum = complex(sum) & cum = complex(cum)
+        endif
+        what = size(x, /tname) + ' [' + strjoin(strtrim([stride, length, 2], 2), ', ') + ']'
+        if ~array_equal(total(x, 2), reform(sum, stride, 2)) || ~array_equal(total(x, 2, /nan), reform(sum, stride, 2)) then $
+          errors_add, errors, what + ' sum'
+        if ~array_equal(total(x, 2, /cumulative), cum) || ~array_equal(total(x, 2, /cumulative, /nan), cum) then $
+          errors_add, errors, what + ' cumulative sum'
+      endforeach
+    endfor
+  endfor
+
+  banner_for_testsuite, 'TEST_TOTAL_STRIDES', errors, /short, verb=verbose
+  errors_cumul, cumul_errors, errors
+  if keyword_set(test) then stop
+end
+
 pro TEST_TOTAL_COMPLEX, cumul_errors, test=test, verbose=verbose
 
   compile_opt idl2
@@ -473,6 +739,14 @@ TEST_TOTAL_SINGLE, cumul_errors, test=test, verbose=verbose
 TEST_TOTAL_CUMULATIVE_SINGLETON, cumul_errors
 ;
 TEST_TOTAL_COMPLEX, cumul_errors, test=test, verbose=verbose
+;
+TEST_TOTAL_STRIDES, cumul_errors, test=test, verbose=verbose
+;
+TEST_TOTAL_LANES, cumul_errors, test=test, verbose=verbose
+;
+TEST_TOTAL_NAN_FLAGS, cumul_errors, test=test, verbose=verbose
+;
+TEST_TOTAL_LAZY_NAN, cumul_errors, test=test, verbose=verbose
 ;
 TEST_TOTAL_LARGE, cumul_errors, test=test, verbose=verbose
 ;

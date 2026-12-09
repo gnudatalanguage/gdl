@@ -44,6 +44,7 @@ strtok_fun, getenv_fun, tag_names_fun, stregex_fun:
 #include <paths.h>
 #endif
 
+#include <algorithm>
 #include <cfenv>
 #include <cmath>
 #include <cstdint>
@@ -2606,6 +2607,12 @@ unsigned int JSHash(const std::string& str)
     return new DIntGDL(0);
   }
 
+  // TOTAL performance priorities, which decide the trade-offs below:
+  // - Tune for AVX2 (x86-64-v3) and AArch64 NEON. A choice that is faster
+  //   there wins even if a build for plain x86-64 (SSE2 only) gets slower.
+  // - Clean data first: NaN and Inf are exceptions. /NAN should cost clean
+  //   data (almost) nothing; data with missing values may take a slower path.
+  // Results do not depend on these choices: each path adds in a fixed order.
   template<class Real>
   bool total_finite(Real x) {
     static_assert(std::is_floating_point<Real>::value, "expected a floating-point component");
@@ -2627,6 +2634,40 @@ unsigned int JSHash(const std::string& str)
     return total_finite(value.real()) && total_finite(value.imag());
   }
 
+  // Replace a nonfinite value with +0 using a bit mask. Unlike a boolean test,
+  // this keeps /NAN loops free of branches, and compilers keep it in integer
+  // registers. clang turns total_finite into a vector FP compare on AArch64
+  // (FCMGT), which raises FE_INVALID on a quiet NaN.
+  template<class Real>
+  Real total_zero_nonfinite(Real x) {
+    static_assert(std::is_floating_point<Real>::value, "expected a floating-point component");
+    using Bits = std::conditional_t<sizeof(Real) == 4, std::uint32_t, std::uint64_t>;
+    if (!std::numeric_limits<Real>::is_iec559 || sizeof(Real) != sizeof(Bits))
+      return std::isfinite(x) ? x : Real(0);
+    const Real infinity = std::numeric_limits<Real>::infinity();
+    Bits bits, exponent;
+    std::memcpy(&bits, &x, sizeof(bits));
+    std::memcpy(&exponent, &infinity, sizeof(exponent));
+    bits &= -static_cast<Bits>((bits & exponent) != exponent);
+    std::memcpy(&x, &bits, sizeof(bits));
+    return x;
+  }
+
+  // /NAN: a missing real value adds zero. Converting to double first gives
+  // the mask whole vectors of the accumulator type.
+  template<class Value>
+  DDouble total_skip_missing(Value x) {
+    return total_zero_nonfinite(static_cast<DDouble>(x));
+  }
+
+  template<class Real>
+  std::complex<Real> total_skip_missing(std::complex<Real> x) {
+    return total_finite(x) ? x : std::complex<Real>();
+  }
+
+  constexpr int totalRangeFlags = FE_OVERFLOW | FE_UNDERFLOW;
+  constexpr int totalMathFlags = FE_INVALID | totalRangeFlags;
+
   template<class Result, class Input>
   Result* total_integer_input(Input* src) {
     const SizeT count = src->N_Elements();
@@ -2646,12 +2687,19 @@ unsigned int JSHash(const std::string& str)
   template<class Value>
   using TotalAccumulator = std::conditional_t<std::is_arithmetic<Value>::value, DDouble, DComplexDbl>;
 
-  // Sum short blocks in double. Four independent accumulators shorten
-  // the dependency chain and let the compiler vectorize across lanes.
+  // Sum short blocks in double. One accumulator would be a single chain of
+  // dependent additions. For real data, sixteen partial sums let the
+  // additions overlap and fill the vector registers (AVX2, Apple M-series).
+  // Complex data and lines shorter than 32 elements of 4 bytes (FLOAT, LONG,
+  // ULONG) or 64 of other sizes keep four: there the extra setup and final
+  // reduction cost more than they save (2-3x slower for short lines such as
+  // TOTAL(xyz, 1) of a 3xN array). Both paths combine in a fixed order, so
+  // the result does not depend on the compiler, the vector width or the
+  // number of threads.
   constexpr SizeT totalBlockSize = 1024;
 
   template<class Value, class Filter>
-  auto total_block(const Value* data, SizeT count, Filter value) {
+  auto total_four(const Value* data, SizeT count, Filter value) {
     using Acc = TotalAccumulator<Value>;
     Acc a{}, b{}, c{}, d{};
     SizeT i = 0;
@@ -2663,6 +2711,66 @@ unsigned int JSHash(const std::string& str)
     }
     for (; i < count; ++i) a += value(data[i]);
     return (a + b) + (c + d);
+  }
+
+  template<class Value, class Filter>
+  auto total_block(const Value* data, SizeT count, Filter value) {
+    using Acc = TotalAccumulator<Value>;
+    if (!std::is_arithmetic<Value>::value || count < (sizeof(Value) == 4 ? 32 : 64))
+      return total_four(data, count, value);
+    constexpr int lanes = 16;
+    // BYTE, INT and UINT lanes sum exactly in DLong (at most 64 elements
+    // each), so they hold the values double lanes would, and the compiler
+    // may reorder the additions: gcc vectorizes double lanes of BYTE input
+    // into one chain of scalar additions.
+    using Item = decltype(value(*data));
+    constexpr bool narrow = std::is_integral<Item>::value && sizeof(Item) <= 2;
+    static_assert(!narrow || totalBlockSize / lanes * 0xFFFF <= std::numeric_limits<DLong>::max(),
+                  "a lane of a block must not overflow");
+    using Lane = std::conditional_t<narrow, DLong, Acc>;
+    Lane part[lanes] = {};
+    const SizeT whole = count - count % lanes;
+    for (SizeT i = 0; i < whole; i += lanes) {
+      // Without this, gcc -O2 keeps part[] in memory.
+#pragma GCC unroll 16
+      for (int k = 0; k < lanes; ++k) part[k] += value(data[i + k]);
+    }
+    Acc sum[lanes];
+#pragma GCC unroll 16
+    for (int k = 0; k < lanes; ++k) sum[k] = part[k];
+    // Constant lane indices only: a lane picked at run time keeps the lanes
+    // in memory, a store-forwarding stall on every line. The last count % 16
+    // elements get four sums of their own.
+#pragma GCC unroll 4
+    for (int width = lanes / 2; width > 0; width /= 2)
+#pragma GCC unroll 8
+      for (int k = 0; k < width; ++k) sum[k] += sum[k + width];
+    if (whole == count) return sum[0];
+    return sum[0] + total_four(data + whole, count - whole, value);
+  }
+
+  // /NAN: first add every value as if none were missing, with the code of a
+  // sum without /NAN (plain). A finite sum means none was (a NaN or an
+  // infinity cannot cancel out), and skipping nothing adds the same values in
+  // the same order. Only a block that holds missing values (or overflows) is
+  // summed again, skipping them, so clean data runs at the speed of a plain
+  // sum.
+  template<class Plain, class Skip>
+  struct TotalLazy {
+    Plain plain;
+    Skip skip;
+  };
+
+  template<class Plain, class Skip>
+  TotalLazy<Plain, Skip> total_lazy(Plain plain, Skip skip) {
+    return {plain, skip};
+  }
+
+  template<class Value, class Plain, class Skip>
+  auto total_block(const Value* data, SizeT count, TotalLazy<Plain, Skip> lazy) {
+    auto sum = total_block(data, count, lazy.plain);
+    if (!total_finite(sum)) sum = total_block(data, count, lazy.skip);
+    return sum;
   }
 
   // Reduce the same tree of blocks whether the leaves are evaluated here
@@ -2678,19 +2786,18 @@ unsigned int JSHash(const std::string& str)
   // flags from the workers, leaving their previous flags intact.
   template<class Work>
   void total_parallel_for(SizeT count, int threads, const Work& work) {
-    constexpr int mask = FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW;
     int raised = 0;
     threads = static_cast<int>(std::min<SizeT>(threads, count));
     TRACEOMP(__FILE__, __LINE__)
 #pragma omp parallel num_threads(threads) reduction(|:raised)
     {
       std::fexcept_t saved;
-      std::fegetexceptflag(&saved, mask);
-      std::feclearexcept(mask);
+      std::fegetexceptflag(&saved, totalMathFlags);
+      std::feclearexcept(totalMathFlags);
 #pragma omp for
       for (OMPInt i = 0; i < count; ++i) work(i);
-      raised |= std::fetestexcept(mask);
-      std::fesetexceptflag(&saved, mask);
+      raised |= std::fetestexcept(totalMathFlags);
+      std::fesetexceptflag(&saved, totalMathFlags);
     }
     if (raised) std::feraiseexcept(raised);
   }
@@ -2749,13 +2856,54 @@ unsigned int JSHash(const std::string& str)
 
   template<class Value>
   Value total_prefix_value(Value x) {
-    return total_finite(x) ? x : Value(0);
+    return total_zero_nonfinite(x);
   }
 
   template<class Real>
   std::complex<Real> total_prefix_value(std::complex<Real> x) {
     return {total_prefix_value(x.real()), total_prefix_value(x.imag())};
   }
+
+  // Lines across short rows, such as TOTAL(xyz, 2) of a [3, N] array. With
+  // the stride a compile-time constant, each sum stays in a register from row
+  // to row; the general loop of total_rows_strided reloads it every four
+  // rows. Sums gain up to stride 8 (1.1-6x, more for complex), cumulative
+  // sums up to 4 (up to 2.4x; real cumulative sums of 8 or more get slower).
+  // Each line still adds in storage order, so results do not change.
+  template<bool Cumulative, int Stride, class Value, class Out, class Filter>
+  std::enable_if_t<(Stride > (Cumulative ? 4 : 8)), bool>
+  total_rows_narrow(const Value*, Out*, SizeT, SizeT, SizeT, Filter) {
+    return false;
+  }
+
+  template<bool Cumulative, int Stride, class Value, class Out, class Filter>
+  std::enable_if_t<(Stride <= (Cumulative ? 4 : 8)), bool>
+  total_rows_narrow(const Value* data, Out* dest, SizeT count, SizeT length, SizeT stride, Filter value) {
+    if (stride != Stride) return total_rows_narrow<Cumulative, Stride + 1>(data, dest, count, length, stride, value);
+    using Acc = TotalAccumulator<Value>;
+    const SizeT slab = Stride * length;
+    for (SizeT start = 0, out = 0; start < count; start += slab, out += Stride) {
+      Acc sum[Stride];
+      for (int j = 0; j < Stride; ++j) {
+        sum[j] = Cumulative ? static_cast<Acc>(value(data[start + j])) : Acc{};
+        if (Cumulative) dest[start + j] = static_cast<Out>(sum[j]);
+      }
+      for (SizeT row = start + (Cumulative ? Stride : 0); row < start + slab; row += Stride) {
+#pragma GCC unroll 8
+        for (int j = 0; j < Stride; ++j) {
+          sum[j] += value(data[row + j]);
+          if (Cumulative) dest[row + j] = static_cast<Out>(sum[j]);
+        }
+      }
+      if (!Cumulative) {
+        for (int j = 0; j < Stride; ++j) dest[out + j] = static_cast<Out>(sum[j]);
+      }
+    }
+    return true;
+  }
+
+  template<bool Cumulative, class Value, class Out, class Filter>
+  void total_rows_strided(const Value* data, Out* dest, SizeT count, SizeT length, SizeT stride, Filter value);
 
   template<bool Cumulative, class Value, class Out, class Filter>
   void total_rows(const Value* data, Out* dest, SizeT count, SizeT length, SizeT stride, Filter value) {
@@ -2774,9 +2922,17 @@ unsigned int JSHash(const std::string& str)
       }
       return;
     }
+    total_rows_strided<Cumulative>(data, dest, count, length, stride, value);
+  }
 
-    // Traverse strided axes in storage order, with one double-precision
-    // accumulator per independent sum in the current row.
+  // Traverse strided axes in storage order, with one double-precision
+  // accumulator per independent sum in the current row. Kept out of
+  // total_rows: there, this code made LLVM compile the contiguous loop above
+  // differently (FLOAT cumulative lines of 31-48 elements 1.4x slower).
+  template<bool Cumulative, class Value, class Out, class Filter>
+  void total_rows_strided(const Value* data, Out* dest, SizeT count, SizeT length, SizeT stride, Filter value) {
+    using Acc = TotalAccumulator<Value>;
+    if (total_rows_narrow<Cumulative, 2>(data, dest, count, length, stride, value)) return;
     const SizeT slab = stride * length;
     std::vector<Acc> sums(stride);
     for (SizeT start = 0, out = 0; start < count; start += slab, out += stride) {
@@ -2789,19 +2945,18 @@ unsigned int JSHash(const std::string& str)
         std::fill(sums.begin(), sums.end(), Acc{});
       }
       SizeT row = start + (Cumulative ? stride : 0);
-      if (Cumulative) {
-        // Keep the double prefix in a register for four output rows.
-        const SizeT batchEnd = start + slab - ((length - 1) % 4) * stride;
-        for (; row < batchEnd; row += 4 * stride) {
-          for (SizeT j = 0; j < stride; ++j) {
-            auto sum = sums[j];
-            for (SizeT k = 0; k < 4; ++k) {
-              const SizeT i = row + k * stride + j;
-              sum += value(data[i]);
-              dest[i] = static_cast<Out>(sum);
-            }
-            sums[j] = sum;
+      // Keep each sum in a register for four rows: one row at a time, a store
+      // and a load of sums[j] lie on the chain of additions (1.3-2.2x slower).
+      const SizeT batchEnd = start + slab - ((Cumulative ? length - 1 : length) % 4) * stride;
+      for (; row < batchEnd; row += 4 * stride) {
+        for (SizeT j = 0; j < stride; ++j) {
+          auto sum = sums[j];
+          for (SizeT k = 0; k < 4; ++k) {
+            const SizeT i = row + k * stride + j;
+            sum += value(data[i]);
+            if (Cumulative) dest[i] = static_cast<Out>(sum);
           }
+          sums[j] = sum;
         }
       }
       for (; row < start + slab; row += stride) {
@@ -2813,6 +2968,164 @@ unsigned int JSHash(const std::string& str)
       if (!Cumulative) {
         for (SizeT j = 0; j < stride; ++j) dest[out + j] = static_cast<Out>(sums[j]);
       }
+    }
+  }
+
+  // Stores the prefixes of a contiguous run that continues sum.
+  template<class Value, class Out, class Acc, class Filter>
+  Acc total_prefix(const Value* data, Out* dest, SizeT count, Acc sum, Filter value) {
+    for (SizeT i = 0; i < count; ++i) {
+      sum += value(data[i]);
+      dest[i] = static_cast<Out>(sum);
+    }
+    return sum;
+  }
+
+  // Check the final prefixes of many short lines together. This lets
+  // independent lines run in parallel in vector registers on clean input.
+  template<int Length, class Value, class Out, class Plain, class Skip>
+  void total_short_prefixes(const Value* data, Out* dest, SizeT count, TotalLazy<Plain, Skip> lazy) {
+    using Acc = TotalAccumulator<Value>;
+    constexpr SizeT chunk = totalBlockSize / Length * Length;
+    for (SizeT start = 0; start < count; start += chunk) {
+      const SizeT end = start + std::min(chunk, count - start);
+      bool clean = true;
+      for (SizeT i = start; i < end; i += Length) {
+        Acc sum = static_cast<Acc>(data[i]);
+        dest[i] = static_cast<Out>(sum);
+        sum = total_prefix(data + i + 1, dest + i + 1, Length - 1, sum, lazy.plain);
+        clean &= total_finite(sum);
+      }
+      if (!clean) total_rows<true>(data + start, dest + start, end - start, Length, 1, lazy.skip);
+    }
+  }
+
+  // Contiguous lines can be long: check the prefix after every block,
+  // so that a missing value costs that block again, not the whole line.
+  // (Not inlined: inside the large /NAN function, Apple clang kept the line
+  // length and output pointer on the stack, and FLOAT lines of 9-64 elements
+  // ran 1.9x slower.)
+#ifdef _MSC_VER
+#define TOTAL_NOINLINE __declspec(noinline)
+#else
+#define TOTAL_NOINLINE __attribute__((noinline))
+#endif
+  template<class Value, class Out, class Plain, class Skip>
+  TOTAL_NOINLINE void total_prefix_blocks(const Value* data, Out* dest, SizeT count, SizeT length, TotalLazy<Plain, Skip> lazy) {
+    using Acc = TotalAccumulator<Value>;
+    for (SizeT start = 0; start < count; start += length) {
+      // -0 + x is x for every x (rounding to nearest): a first -0 stays.
+      Acc sum = -Acc{};
+      for (SizeT from = start; from < start + length; from += totalBlockSize) {
+        const SizeT run = std::min(totalBlockSize, start + length - from);
+        // An if, not ?:, with which gcc keeps a complex sum in memory.
+        Acc next = total_prefix(data + from, dest + from, run, sum, lazy.plain);
+        if (!total_finite(next)) next = total_prefix(data + from, dest + from, run, sum, lazy.skip);
+        sum = next;
+      }
+    }
+  }
+
+  // /NAN along strided lines or cumulatively (see TotalLazy). A line adds in
+  // storage order either way.
+  template<bool Cumulative, class Value, class Out, class Plain, class Skip>
+  void total_rows(const Value* data, Out* dest, SizeT count, SizeT length, SizeT stride, TotalLazy<Plain, Skip> lazy) {
+    using Acc = TotalAccumulator<Value>;
+    if (Cumulative && stride == 1) {
+      if (length == 1) {
+        for (SizeT i = 0; i < count; ++i) dest[i] = static_cast<Out>(lazy.skip(data[i]));
+        return;
+      }
+      if (std::is_arithmetic<Value>::value) {
+        switch (length) {
+        case 2: return total_short_prefixes<2>(data, dest, count, lazy);
+        case 3: return total_short_prefixes<3>(data, dest, count, lazy);
+        case 4: return total_short_prefixes<4>(data, dest, count, lazy);
+        case 5: return total_short_prefixes<5>(data, dest, count, lazy);
+        case 6: return total_short_prefixes<6>(data, dest, count, lazy);
+        case 7: return total_short_prefixes<7>(data, dest, count, lazy);
+        case 8: return total_short_prefixes<8>(data, dest, count, lazy);
+        }
+      } else if (length <= 4) {
+        // Short complex prefixes are cheaper to filter component by component.
+        return total_rows<Cumulative>(data, dest, count, length, stride, lazy.skip);
+      }
+      return total_prefix_blocks(data, dest, count, length, lazy);
+    }
+    // Otherwise add every value, then add again, skipping missing values,
+    // the lines whose sum or last prefix is not finite: one by one if they
+    // are few, else the whole slab with the vector code. A strided line
+    // alone touches a cache line per element.
+    total_rows<Cumulative>(data, dest, count, length, stride, lazy.plain);
+    const SizeT slab = stride * length;
+    bool clean = true;
+    for (SizeT start = 0, out = 0; start < count; start += slab, out += stride) {
+      const Out* ends = dest + (Cumulative ? start + slab - stride : out);
+      for (SizeT j = 0; j < stride; ++j) clean &= total_finite(ends[j]);
+    }
+    if (clean) return;
+    std::vector<SizeT> missing;
+    for (SizeT start = 0, out = 0; start < count; start += slab, out += stride) {
+      const Out* ends = dest + (Cumulative ? start + slab - stride : out);
+      missing.clear();
+      for (SizeT j = 0; j < stride; ++j)
+        if (!total_finite(ends[j])) missing.push_back(j);
+      if (missing.size() * 8 > stride) {
+        total_rows<Cumulative>(data + start, dest + (Cumulative ? start : out), slab, length, stride, lazy.skip);
+        continue;
+      }
+      for (SizeT j : missing) {
+        const SizeT first = start + j;
+        Acc sum{};
+        SizeT i = first;
+        if (Cumulative) {
+          sum = static_cast<Acc>(lazy.skip(data[i]));
+          dest[i] = static_cast<Out>(sum);
+          i += stride;
+        }
+        for (; i < start + slab; i += stride) {
+          sum += lazy.skip(data[i]);
+          if (Cumulative) dest[i] = static_cast<Out>(sum);
+        }
+        if (!Cumulative) dest[out + j] = static_cast<Out>(sum);
+      }
+    }
+  }
+
+  template<class Value, class Out, class Filter>
+  void total_lines(const Value* data, Out* dest, SizeT lines, SizeT length, int threads, Filter value) {
+    if (threads == 1 || lines == 1) {
+      for (SizeT i = 0; i < lines; ++i)
+        dest[i] = static_cast<Out>(total_pairwise(data + i * length, length, threads, value));
+    } else {
+      total_parallel_for(lines, threads, [&](SizeT i) {
+        dest[i] = static_cast<Out>(total_pairwise(data + i * length, length, 1, value));
+      });
+    }
+  }
+
+  // /NAN along contiguous lines: sum them all plainly, then again (see
+  // TotalLazy) those whose sum is not finite. Testing every line as it is
+  // summed would cost short lines more.
+  template<class Value, class Out, class Plain, class Skip>
+  void total_lines(const Value* data, Out* dest, SizeT lines, SizeT length, int threads, TotalLazy<Plain, Skip> lazy) {
+    total_lines(data, dest, lines, length, threads, lazy.plain);
+    SizeT missing = 0;
+    for (SizeT i = 0; i < lines; ++i) missing += !total_finite(dest[i]);
+    if (!missing) return;
+    // A line of one block skips missing values at once (total_block with
+    // lazy would add it plainly a second time). Many such lines are redone
+    // on the threads of the first pass; a few cost less than starting them.
+    const auto redo = [&](SizeT i, int inner) {
+      if (total_finite(dest[i])) return;
+      const Value* line = data + i * length;
+      dest[i] = static_cast<Out>(length <= totalBlockSize ? total_block(line, length, lazy.skip)
+                                                          : total_pairwise(line, length, inner, lazy));
+    };
+    if (threads == 1 || lines == 1 || missing * 8 <= lines) {
+      for (SizeT i = 0; i < lines; ++i) redo(i, threads);
+    } else {
+      total_parallel_for(lines, threads, [&](SizeT i) { redo(i, 1); });
     }
   }
 
@@ -2836,15 +3149,7 @@ unsigned int JSHash(const std::string& str)
     } else if (stride != 1) {
       total_rows<false>(data, dest, count, length, stride, value);
     } else {
-      const SizeT columns = count / length;
-      if (threads == 1 || columns == 1) {
-        for (SizeT i = 0; i < columns; ++i)
-          dest[i] = static_cast<typename Result::Ty>(total_pairwise(data + i * length, length, threads, value));
-      } else {
-        total_parallel_for(columns, threads, [&](SizeT i) {
-          dest[i] = static_cast<typename Result::Ty>(total_pairwise(data + i * length, length, 1, value));
-        });
-      }
+      total_lines(data, dest, count / length, length, threads, value);
     }
     return result.release();
   }
@@ -2856,6 +3161,40 @@ unsigned int JSHash(const std::string& str)
     using Double = std::conditional_t<real, DDoubleGDL, DComplexDblGDL>;
     return wideResult ? total_float_result<Double>(src, dim, cumulative, value, prefix)
                       : total_float_result<Single>(src, dim, cumulative, value, prefix);
+  }
+
+  template<class Input, class Keep>
+  BaseGDL* total_floating_nan(Input* src, DLong dim, bool cumulative, bool wideResult, Keep keep) {
+    using Value = typename Input::Ty;
+    std::fexcept_t saved;
+    std::fegetexceptflag(&saved, totalMathFlags);
+    const auto value = total_lazy(keep, [](Value x) { return total_skip_missing(x); });
+    const auto prefix = total_lazy(keep, [](Value x) { return total_prefix_value(x); });
+    std::unique_ptr<BaseGDL> result(total_floating(src, dim, cumulative, wideResult, value, prefix));
+    const int flags = std::fetestexcept(totalMathFlags);
+    if (!(flags & totalRangeFlags)) {
+      // Adding finite operands can produce an invalid operation only after
+      // partial sums have overflowed to opposite infinities.
+      if (flags & FE_INVALID) std::fesetexceptflag(&saved, FE_INVALID);
+      return result.release();
+    }
+
+    const SizeT count = src->N_Elements();
+    const Value* data = &(*src)[0];
+    if (std::all_of(data, data + count, [](Value x) { return total_finite(x); }))
+      return result.release();
+
+    // A discarded complex observation can overflow its finite component in
+    // the speculative pass. Filter in input precision, then collect flags
+    // from just the additions and output conversions, including worker flags.
+    result.reset();
+    auto filtered = std::make_unique<Input>(src->Dim(), BaseGDL::NOZERO);
+    for (SizeT i = 0; i < count; ++i) {
+      const Value x = data[i];
+      (*filtered)[i] = cumulative ? total_prefix_value(x) : (total_finite(x) ? x : Value{});
+    }
+    std::fesetexceptflag(&saved, totalMathFlags);
+    return total_floating(filtered.get(), dim, cumulative, wideResult, keep, keep);
   }
 
   BaseGDL* total_fun(EnvT* e) {
@@ -2907,10 +3246,7 @@ unsigned int JSHash(const std::string& str)
         return total_floating(src, sumDim, cumulative, wideResult, keep, keep);
       };
       const auto sumFloating = [&](auto* src) {
-        if (!nan) return sumAll(src);
-        const auto value = [](auto x) { return total_finite(x) ? x : decltype(x){}; };
-        const auto prefix = [](auto x) { return total_prefix_value(x); };
-        return total_floating(src, sumDim, cumulative, wideResult, value, prefix);
+        return nan ? total_floating_nan(src, sumDim, cumulative, wideResult, keep) : sumAll(src);
       };
       switch (type) {
       case GDL_BYTE: return sumAll(static_cast<DByteGDL*>(p0));
