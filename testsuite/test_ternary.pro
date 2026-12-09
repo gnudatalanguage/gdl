@@ -1,5 +1,12 @@
+;
 ; Ternary operator (a ? b : c) where its result is passed as an argument.
-
+;
+; by @dasergatskov, Dec 2026
+;
+; For the record : Issue #2328 and PR #2329 for the double call
+; See also issue #1576 for related problem
+;
+;
 function ternary_pointer, p
   common ternary_calls, calls
   calls++
