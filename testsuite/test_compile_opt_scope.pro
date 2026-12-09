@@ -41,8 +41,12 @@ lines=[lines, 'a[0]=40', 'if a[0] ne 40 then EXIT, STATUS=4', $
        "print, 'COMPILE_OPT_SCOPE_OK'", 'EXIT, STATUS=0']
 TEST_COMPILE_OPT_SCOPE_WRITE, 'opt_commands_2261.pro', lines
 ;
+; GET_PATH_TO_EXE is slow on Windows (PowerShell): call it only once
+COMMON test_compile_opt_scope_exe, exe
+if N_ELEMENTS(exe) EQ 0 then exe=GET_PATH_TO_EXE()
+;
 if KEYWORD_SET(batch) then input=' ' else input=' < '
-SPAWN, GET_PATH_TO_EXE()+' -quiet'+input+'opt_commands_2261.pro', $
+SPAWN, exe+' -quiet'+input+'opt_commands_2261.pro', $
        out, err, EXIT_STATUS=status
 ;
 log=STRJOIN([out, err], STRING(10b))

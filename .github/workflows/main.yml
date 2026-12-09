@@ -36,9 +36,9 @@ jobs:
       id: set-matrix-windows
       run: |
         if [[ '${{ github.event_name }}' == "schedule" || '${{ github.event.inputs.type }}' == "release" || '${{ github.ref }}' == "refs/tags/v"* ]]; then 
-            matrix="{deps: ['standard'], arch: ['ucrt-x86_64'], configuration: ['Release']}"
+            matrix="{deps: ['standard'], arch: ['ucrt-x86_64', 'clang-aarch64'], configuration: ['Release']}"
         else
-            matrix="{deps: ['debug'], arch: ['ucrt-x86_64'], configuration: ['Debug']}"
+            matrix="{deps: ['debug'], arch: ['ucrt-x86_64', 'clang-aarch64'], configuration: ['Debug']}"
         fi
         echo "matrix_windows=$matrix" >> $GITHUB_OUTPUT
     - name: Create Build Matrix (Linux/macOS)
@@ -185,7 +185,7 @@ jobs:
           scripts/build_gdl.sh check
 
   build-windows:
-    runs-on: windows-latest
+    runs-on: ${{ matrix.arch == 'clang-aarch64' && 'windows-11-arm' || 'windows-latest' }}
     needs: prelude
     strategy:
       fail-fast: false
@@ -197,7 +197,7 @@ jobs:
       Configuration: ${{ matrix.configuration }}
     steps:
       - name: Setup MSYS2
-        uses: msys2/setup-msys2@v2.22.0
+        uses: msys2/setup-msys2@v2.34.0
         with:
           msystem: MSYS
           update: false
@@ -205,7 +205,7 @@ jobs:
           install: >-
             mingw-w64-${{ matrix.arch }}-toolchain
             mingw-w64-${{ matrix.arch }}-cmake
-            mingw-w64-${{ matrix.arch }}-nsis
+            ${{ matrix.arch != 'clang-aarch64' && format('mingw-w64-{0}-nsis', matrix.arch) || '' }}
             zip
             unzip
             tar
@@ -229,7 +229,7 @@ jobs:
             C:\msys64\cache
           key: cache-gdl-deps-windows-msys2-${{ matrix.arch }}-v9
       - name: Install MSMPI
-        if: matrix.deps == 'debug' || matrix.deps == 'headless'
+        if: (matrix.deps == 'debug' || matrix.deps == 'headless') && matrix.arch != 'clang-aarch64'
         run: |
           Invoke-WebRequest -Uri https://download.microsoft.com/download/a/5/2/a5207ca5-1203-491a-8fb8-906fd68ae623/msmpisetup.exe -OutFile MSMpiSetup.exe
           .\MSMpiSetup.exe -unattend
@@ -240,6 +240,7 @@ jobs:
           pacman -Q | tr ' ' '-' | sort > ~/snapshot1.txt
           scripts/build_gdl.sh prep
           pacman -Q | tr ' ' '-' | sort > ~/snapshot2.txt
+          if [[ '${{ matrix.arch }}' != 'ucrt-x86_64' ]]; then exit 0; fi
           echo "Setting up cache..."
           mkdir -p /cache
           for package in $(comm -13 ~/snapshot1.txt ~/snapshot2.txt); do
@@ -274,6 +275,7 @@ jobs:
           python-version: '3.x'
           architecture: x86
       - name: Install Numpy
+        if: matrix.arch != 'clang-aarch64'
         run: pip install numpy
       - name: Build GDL
         shell: msys2 {0}
@@ -289,12 +291,14 @@ jobs:
           scripts/build_gdl.sh build
           scripts/build_gdl.sh install
       - name: Package GDL
+        if: matrix.arch != 'clang-aarch64'
         shell: msys2 {0}  
         run: |
           export GDLDE_VERSION=$(git ls-remote --refs --tags https://github.com/gnudatalanguage/gdlde | tail -n1 | cut -d '/' -f3)
           scripts/build_gdl.sh pack
           scripts/build_gdl.sh prep_deploy
       - name: Upload GDL Installer
+        if: matrix.arch != 'clang-aarch64'
         uses: actions/upload-artifact@v4
         with:
           name: GDL Installer (${{ matrix.deps }}, ${{ matrix.arch }}, ${{ matrix.configuration }})
@@ -307,7 +311,7 @@ jobs:
 #          name: GDL (windows-latest, ${{ matrix.deps }}, ${{ matrix.arch }}, ${{ matrix.configuration }})
 #          path: gdl-*-${{ matrix.deps }}.zip
       - name: Upload Release Windows Installer (unstable)
-        if: github.event_name == 'schedule' || github.event.inputs.type == 'release'
+        if: (github.event_name == 'schedule' || github.event.inputs.type == 'release') && matrix.arch != 'clang-aarch64'
         uses: ncipollo/release-action@v1
         with:
           artifacts: "gdlsetup-*-${{ matrix.deps }}.exe,gdl-*-${{ matrix.deps }}.zip"
