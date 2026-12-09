@@ -1546,7 +1546,9 @@ static Length read_xdr_length(std::istream& is, XDR* xdrs) {
 
 static void read_xdr_padding(std::istream& is, SizeT length) {
   const std::streamsize padding = (4 - length % 4) % 4;
-  if (padding && is.ignore(padding).gcount() != padding)
+  // not ignore(): GCC 8 libstdc++ sets eofbit when it ends exactly at end of file
+  char pad[3];
+  if (padding && is.read(pad, padding).gcount() != padding)
     throw GDLIOException("Problem reading XDR file.");
 }
 
