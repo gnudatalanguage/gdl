@@ -4023,9 +4023,9 @@ unsigned int JSHash(const std::string& str)
   }
   //  servicing array_equal and also gdl_container::equals
 
-  bool array_equal_bool(BaseGDL* p0, BaseGDL* p1,
+ bool array_equal_bool(BaseGDL* p0, BaseGDL* p1,
     bool notypeconv = false, bool not_equal = false,
-    bool quiet = true) {
+    bool quiet = true, bool different_lengths = false) {
 
     if (p0 == p1) return true;
     if (p0 == 0 or p1 == 0) return false;
@@ -4098,13 +4098,14 @@ unsigned int JSHash(const std::string& str)
     static int notypeconvIx = e->KeywordIx("NO_TYPECONV");
     static int notequalIx = e->KeywordIx("NOT_EQUAL");
     static int quietIx = e->KeywordIx("QUIET");
+	static int differentLengthsIx = e->KeywordIx("DIFFERENT_LENGTHS");
     //  if(trace_me) cout << " array=? ";
     BaseGDL* p0 = e->GetParDefined(0);
     BaseGDL* p1 = e->GetParDefined(1);
 
-    bool result = array_equal_bool(p0, p1,
-      e->KeywordSet(notypeconvIx), e->KeywordSet(notequalIx),
-      e->KeywordSet(quietIx));
+	bool result = array_equal_bool(p0, p1,
+    e->KeywordSet(notypeconvIx), e->KeywordSet(notequalIx),
+    e->KeywordSet(quietIx), e->KeywordSet(differentLengthsIx));
     //   if(trace_me) cout << result<< endl;
     return new DByteGDL(result ? 1 : 0);
   }
