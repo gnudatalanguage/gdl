@@ -1,9 +1,10 @@
+
 ;
 ; Some tests for ARRAY_EQUAL()
 ;
 ; Alain Coulais, 30 August 2013
 ;
-; In fact, we may have tricky results when using 
+; In fact, we may have tricky results when using
 ; ARRAY_EQUAL() without taking into account dimentions:
 ;
 ; print, ARRAY_EQUAL([1],[1,1]) ; should return 0
@@ -13,9 +14,9 @@
 ;
 ; Modifications history :
 ;
-;* AC 2017-10-01 : 
+;* AC 2017-10-01 :
 ; - removed internal BANNER_FOR_TESTSUITE & MY_MESS (now ADD_ERROR)
-; 
+;
 ; --------------------------------------------
 ;
 pro TEST_ARRAY_EQUAL_DIFF_TYPE, cumul_errors, verbose=verbose, test=test, help=help
@@ -181,6 +182,48 @@ if KEYWORD_SET(test) then STOP
 ;
 end
 ;
+; --------------------------------------------
+; Tests for DIFFERENT_LENGTHS keyword
+;
+pro TEST_ARRAY_EQUAL_DIFFERENT_LENGTHS, cumul_errors, $
+                                      verbose=verbose, test=test, help=help
+;
+case_name='TEST_ARRAY_EQUAL_DIFFERENT_LENGTHS'
+;
+if KEYWORD_SET(help) then begin
+   print, 'pro '+case_name+', cumul_errors, verbose=verbose, test=test, help=help'
+   return
+endif
+;
+nb_pbs=0
+;
+a=[1,2,3]
+b=[1,2]
+c=[1,9]
+;
+; Equal elements in the common part should return 1
+;
+if ARRAY_EQUAL(a,b,/DIFFERENT_LENGTHS) NE 1 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: equal common elements'
+;
+; Different elements in the common part should return 0
+;
+if ARRAY_EQUAL(a,c,/DIFFERENT_LENGTHS) NE 0 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: unequal common elements'
+;
+; Without the keyword, different lengths should return 0
+;
+if ARRAY_EQUAL(a,b) NE 0 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: default behaviour'
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, case_name, nb_pbs, /status
+ERRORS_CUMUL, cumul_errors, nb_pbs
+if KEYWORD_SET(test) then STOP
+;
+end
+;
 ; ---------------------------------------------------------------------
 ;
 pro TEST_ARRAY_EQUAL, no_exit=no_exit, verbose=verbose, test=test, help=help
@@ -201,6 +244,7 @@ TEST_ARRAY_EQUAL_NOT_EQUAL, nb_errors, verbose=verbose, test=test, help=help
 ;
 TEST_ARRAY_EQUAL_CHECK_DIM, nb_errors, verbose=verbose, test=test, help=help
 TEST_ARRAY_EQUAL_SAME_TYPE, nb_errors, verbose=verbose, test=test, help=help
+TEST_ARRAY_EQUAL_DIFFERENT_LENGTHS, nb_errors, verbose=verbose, test=test, help=help
 ;
 ; ----------------- final message ----------
 ;
@@ -211,4 +255,3 @@ if (nb_errors GT 0) AND ~KEYWORD_SET(no_exit) then EXIT, status=1
 if KEYWORD_SET(test) then STOP
 ;
 end
-
