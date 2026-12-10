@@ -4,6 +4,7 @@
     begin                : March 03 2004
     copyright            : (C) 2002 by Joel Gales 2024 by Gilles Duvert
     email                : jomoga@users.sourceforge.net
+    Original resampling code inspired by N. Devillard's ESO ECLIPSE library.
  ***************************************************************************/
 
 /***************************************************************************
@@ -17,1554 +18,467 @@
 
 #include "poly_2d.hpp"
 #include "includefirst.hpp"
+#include "real2int.hpp"
 
-#define TABSPERPIX      (1000)
-#define KERNEL_WIDTH    (2.0)
-#define KERNEL_SAMPLES  (1+(int)(TABSPERPIX * KERNEL_WIDTH))
-#define DEFAULT_CUBIC_PARAMETER 0
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <complex>
+#include <limits>
+#include <memory>
+#include <type_traits>
+#include <vector>
 
 namespace lib {
+namespace {
 
-  // fast float as i^N
-  DFloat ipowF(OMPInt a, DLong n) {
+// Every call made for a pixel must be inlined into its row loop: a call
+// passes AxisSample or CubicSample through memory and makes a pixel several
+// times slower. Past their size limits both compilers stop inlining. GCC's
+// flatten inlines everything a row loop calls. Clang's flatten covers only
+// direct calls and makes things worse, so the sample functions are also
+// marked always_inline.
+#if defined(__GNUC__) && !defined(__clang__)
+#define POLY2D_FLATTEN __attribute__((flatten))
+#else
+#define POLY2D_FLATTEN
+#endif
+#if defined(__GNUC__)
+#define POLY2D_ALWAYS_INLINE __attribute__((always_inline))
+#else
+#define POLY2D_ALWAYS_INLINE
+#endif
 
-	// Stores final answer
-	DFloat ans = 1;
+struct Point {
+  DFloat x, y;
+};
 
-	while (n > 0) {
+Point operator*(Point point, DFloat scale) { return {point.x * scale, point.y * scale}; }
+Point operator+(Point a, Point b) { return {a.x + b.x, a.y + b.y}; }
 
-	  DLong last_bit = (n & 1);
-
-	  // Check if current LSB
-	  // is set
-	  if (last_bit) {
-		ans = ans * a;
-	  }
-
-	  a = a * a;
-
-	  // Right shift
-	  n = n >> 1;
-	}
-
-	return ans;
+template<typename Coefficient>
+auto horner(DFloat coordinate, SizeT terms, Coefficient coefficient) {
+  auto value = coefficient(--terms);
+  while (terms > 0) {
+    // Round the product before adding. A fused result can cross a pixel boundary.
+    const auto product = value * coordinate;
+    value = product + coefficient(--terms);
   }
-
-  DFloat * poly2d_compute_init_x(poly2d * p, const SizeT n) {
-	DFloat * res= (DFloat*) malloc(p->nc*n*sizeof(DFloat));
-	for (DLong k = 0, s=0; k < p->nc; k++) for (OMPInt i=0; i< n; ++i) res[s++]=ipowF(i, p->px[k]);
-	return res;
-  }
-  DFloat * poly2d_compute_init_y(poly2d * p, const SizeT n) {
-	DFloat * res= (DFloat*) malloc(p->nc*n*sizeof(DFloat));
-	for (DLong k = 0, s=0; k < p->nc; k++) for (OMPInt i=0; i< n; ++i) res[s++]=ipowF(i, p->py[k]);
-	return res;
-  }
-
- // cubic kernels are much faster using a precoputed table of kernel values digitzed on 1/1000 th of a pixel.
-  static DFloat*  cubicKernel;
-  static bool cubicKernelInitialized=false;
-
-DFloat cubicInterpolate (DFloat p[4], DFloat x, DFloat * precomputed_kernel) {
-		  // Which tabulated value index shall we use?
-		  DLong tabx = (DLong) (x * (DFloat) (TABSPERPIX));
-          DFloat rsc[4];
-		  rsc[0] = precomputed_kernel[TABSPERPIX + tabx];
-		  rsc[1] = precomputed_kernel[tabx];
-		  rsc[2] = precomputed_kernel[TABSPERPIX - tabx];
-		  rsc[3] = precomputed_kernel[2 * TABSPERPIX - tabx];
-
-		  DFloat sumrs = rsc[0] + rsc[1] + rsc[2] + rsc[3];
-
-		  DFloat val = 	rsc[0] * p[0] +	rsc[1] * p[1] +	rsc[2] * p[2] +	rsc[3] * p[3];
-		  val /= sumrs;
-	return val;
+  return value;
 }
 
-DFloat bicubicInterpolate (DFloat p[4][4], DFloat x, DFloat y, DFloat * precomputed_kernel) {
-	DFloat arr[4];
-	arr[0] = cubicInterpolate(p[0], x,precomputed_kernel);
-	arr[1] = cubicInterpolate(p[1], x,precomputed_kernel);
-	arr[2] = cubicInterpolate(p[2], x,precomputed_kernel);
-	arr[3] = cubicInterpolate(p[3], x,precomputed_kernel);
-	return cubicInterpolate(arr, y,precomputed_kernel);
+// At a fixed output y, P[yPower, xPower] and Q[yPower, xPower] reduce
+// to a pair of univariate polynomials in x.
+struct PolynomialMap {
+  const DFloatGDL& p;
+  const DFloatGDL& q;
+  const SizeT side;
+  const DFloat center;
+  std::vector<SizeT> yTerms;
+  bool identity;
+  bool separable = true;
+
+  PolynomialMap(const DFloatGDL& p, const DFloatGDL& q, SizeT side, DFloat center)
+      : p(p), q(q), side(side), center(center), yTerms(side, 1), identity(center == 0) {
+    SizeT xTerms = 1;
+    for (SizeT x = 0; x < side; ++x) {
+      for (SizeT y = 0; y < side; ++y) {
+        const SizeT k = x * side + y;
+        if (p[k] != (x == 1 && y == 0) || q[k] != (x == 0 && y == 1)) identity = false;
+        if ((y && p[k] != 0) || (x && q[k] != 0)) separable = false;
+        if (p[k] == 0 && q[k] == 0) continue;
+        yTerms[x] = y + 1;
+        xTerms = x + 1;
+      }
+    }
+    yTerms.resize(xTerms);
+  }
+
+  void evaluateRow(SizeT row, Point* coefficients) const {
+    const DFloat at = static_cast<DFloat>(row) + center;
+    for (SizeT x = 0; x < yTerms.size(); ++x) {
+      const SizeT start = x * side;
+      coefficients[x] = horner(at, yTerms[x], [&](SizeT k) {
+        return Point{p[start + k], q[start + k]};
+      });
+    }
+  }
+};
+
+template<typename T, typename V>
+std::enable_if_t<std::is_integral<T>::value, T> pixelValue(V value, bool saturate = false) {
+  if (saturate) {
+    if (value >= static_cast<V>(std::numeric_limits<T>::max())) return std::numeric_limits<T>::max();
+    if (value <= static_cast<V>(std::numeric_limits<T>::lowest())) return std::numeric_limits<T>::lowest();
+  }
+  return Real2Int<T>(value);
 }
 
-/*-------------------------------------------------------------------------*/
-/**
-  @brief	Generate an interpolation kernel to use in this module.
-  @param	kernel_type (integer) 1:linear 2:cubic 3 quintic
-  @param	cubic (DDouble) cubic parameter [0..1[ for cubic kernel.
-  @return	1 newly allocated array of DFloats.
-
-  The returned array of DFloats must be deallocated using free().
- */
-/*--------------------------------------------------------------------------*/
-
-// commenting unused code is the best way to avoid a frustrating uncompleteness of coverage
-// when using coverage tests.
-DFloat * generate_interpolation_kernel(/* int kernel_type, */ DFloat cubicParameter)
-{
-    DFloat  *	tab ;
-    int     	i ;
-    DFloat  	x ;
-    int     	samples = KERNEL_SAMPLES ;
-	  /*
-	    Taken from "Image Reconstruction By Piecewise Polynomial Kernels", 
-	    Meijering et al (original contribution: Joel Gales)
-	  */
-
-	// non-used code commented out by GD.
-//     if (kernel_type == 1) {
-//	  tab = (DFloat *) calloc(samples , sizeof(DFloat)) ;
-//	  tab[0] = 1.0 ;
-//	  for (i=1 ; i<samples ; ++i) {
-//	    x = (DFloat)KERNEL_WIDTH * (DFloat)i/(DFloat)(samples-1) ;
-//	    if (x < 1)
-//	      tab[i] = -x + 1;
-//	    else if (x >= 1)
-//	      tab[i] = 0;
-//	  }
-//	} else if (kernel_type == 2) { //uses cubic
-	  tab = (DFloat *) calloc(samples , sizeof(DFloat)) ;
-	  tab[0] = 1.0 ;
-	  for (i=1 ; i<samples ; ++i) {
-	    x = (DFloat)KERNEL_WIDTH * (DFloat)i/(DFloat)(samples-1) ;
-	    if (x < 1)
-	      tab[i] = (cubicParameter+2)*ipowF(x,3) - (cubicParameter+3)*ipowF(x,2) + 1;
-	    else if (x < 2)
-	      tab[i] = cubicParameter*ipowF(x,3) - 
-		(5*cubicParameter)*ipowF(x,2) + (8*cubicParameter)*x - (4*cubicParameter);
-	  }
-//    } else if (kernel_type == 3) { //quintic
-//	  tab = (DFloat *) calloc(samples , sizeof(DFloat)) ;
-//	  tab[0] = 1.0 ;
-//	  for (i=1 ; i<samples ; ++i) {
-//	    x = (DFloat)KERNEL_WIDTH * (DFloat)i/(DFloat)(samples-1) ;
-//	    if (x < 1)
-//	      tab[i] = (10.*cubicParameter-(21./16.))*ipowF(x,5) +
-//            (-18.*cubicParameter+(45./16))*ipowF(x,4)+
-//            (8.*cubicParameter-(5./2.))*ipowF(x,2)+
-//            1.0;
-//	    else if (x < 2)
-//	      tab[i] = (11.*cubicParameter-(5./16.))*ipowF(x,5)+
-//            (-88.*cubicParameter+(45./16.))*ipowF(x,4)+
-//            (270.*cubicParameter-10)*ipowF(x,3)+
-//            (-392.*cubicParameter+(35./2.))*ipowF(x,2)+
-//            (265.*cubicParameter-15.)*x+
-//            (-66.*cubicParameter+5);
-//        else if (x < 3)
-//	      tab[i] = cubicParameter*ipowF(x,5) +
-//            (-14.*cubicParameter)*ipowF(x,4) +
-//            (78.*cubicParameter)*ipowF(x,3)  +
-//            (-216.*cubicParameter)*ipowF(x,2)+
-//            297.*cubicParameter*x +
-//            (-162.*cubicParameter);
-//	  }
-//	} else {
-//      throw GDLException("Internal GDL error in generate_interpolation_kernel(), please report.");
-//	  return NULL ;
-//	}
-    return tab ;
+template<typename T, typename V>
+std::enable_if_t<!std::is_integral<T>::value, T> pixelValue(V value, bool = false) {
+  return static_cast<T>(value);
 }
 
-template< typename T1, typename T2>
-  BaseGDL* warp_linear0(
-    const SizeT nCols,
-    const SizeT nRows,
-    BaseGDL* data_,
-    const DFloat * P,
-    const DFloat * Q,
-    DFloat const initvalue_,
-	const bool doMissing) {
-//	std::cerr<<"warp_linear0\n";
-	SizeT lx = data_->Dim(0);
-	SizeT ly = data_->Dim(1);
+// Promote before subtracting unsigned samples or multiplying integer pixels by weights.
+template<typename T>
+auto sampleValue(T value) {
+  using Real = std::conditional_t<std::is_integral<T>::value && sizeof(T) == 8, long double, double>;
+  return static_cast<Real>(value);
+}
+template<typename T> DComplexDbl sampleValue(std::complex<T> value) { return DComplexDbl(value); }
 
-	dimension dim(nCols, nRows);
-	T1* res_ = new T1(dim, BaseGDL::NOZERO);
-	T2 initvalue = initvalue_;
-	SizeT nEl = nCols*nRows;
+template<typename W>
+struct AxisSample {
+  SizeT index;
+  W fraction;
+  bool inside;
+};
 
-	T2* res = (T2*) res_->DataAddr();
-	T2* const data = (T2* const) data_->DataAddr();
-	if (doMissing) {
-	  if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-		for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-	  } else {
-		TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-		  for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-	  }
-	}
-	//these are accelerators - not using them increase exec time by 2 or 3.
-	DFloat fllx=lx;
-	DFloat flly=ly;
-	DFloat fl0x=0;
-	DFloat fl0y=0;
-	DFloat p0 = P[0];
-	DFloat q0 = Q[0];
-	DFloat p1 = P[1];
-	DFloat q1 = Q[1];
-	DFloat p2 = P[2];
-	DFloat q2 = Q[2];
-	DFloat p3 = P[3];
-	DFloat q3 = Q[3];
-	DFloat p1j, p3j, q1j, q3j;
-	if (doMissing) {
-	  // do Missing values. The algorithm IS NOT THE SAME as for other case: test the following:
-	  // a=bindgen(3,3) & P=[0.9,-0,1,0] & Q=[0.9,1,0,0] & B = POLY_2D(A, P, Q, MISS=-1) & print,b
-	  // versus a=bindgen(3,3) & P=[0.9,-0,1,0] & Q=[0.9,1,0,0] & B = POLY_2D(A, P, Q) & print,b
-	  /* Double loop on the output image  */
-	  if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-		for (OMPInt j = 0; j < nRows; ++j) {
-		  p1j = p0 + p1 * j;
-		  p3j = p2 + p3 * j;
-		  q1j = q0 + q1 * j;
-		  q3j = q2 + q3 * j;
-		  for (OMPInt i = 0; i < nCols; ++i) {
-			// Compute the original source for this pixel, note order of j and i in P and Q definition of IDL doc.
-			// note 'continue' is on DFloat values 
-			DFloat x = p1j + p3j * i;
-			if (x < fl0x) continue;
-			if (x >= fllx) continue;
-			DFloat y = q1j + q3j * i;
-			if (y < fl0y) continue;
-			if (y >= flly) continue;
-			SizeT px=x;
-			SizeT py=y;
-			res[i + j * nCols] = data[px + py * lx];
-		  }
-		}
-	  } else {
-		TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) private(p1j,p3j,q1j,q3j)
-		  for (OMPInt j = 0; j < nRows; ++j) {
-		  p1j = p0 + p1 * j;
-		  p3j = p2 + p3 * j;
-		  q1j = q0 + q1 * j;
-		  q3j = q2 + q3 * j;
-		  for (OMPInt i = 0; i < nCols; ++i) {
-			// Compute the original source for this pixel, note order of j and i in P and Q definition of IDL doc.
-		    DFloat x = p1j + p3j * i;
-			if (x < fl0x) continue;
-			if (x >= fllx) continue;
-			DFloat y = q1j + q3j * i;
-			if (y < fl0y) continue;
-			if (y >= flly) continue;
-			SizeT px=x;
-			SizeT py=y;
-			res[i + j * nCols] = data[px + py * lx];
-		  }
-		}
-	  }
-	  
-	} else {
-	fllx-=1; //restrict range by 1 for following interger pixel computation to work. 
-	flly-=1; //restrict range by 1 for following interger pixel computation to work. 
-	  SizeT llx = fllx;
-	  SizeT lly = flly;
-	  SizeT l0x = fl0x;
-	  SizeT l0y = fl0y;
-	/* Double loop on the output image  */
-	if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-	  for (OMPInt j = 0; j < nRows; ++j) {
-		  p1j = p0 + p1 * j;
-		  p3j = p2 + p3 * j;
-		  q1j = q0 + q1 * j;
-		  q3j = q2 + q3 * j;
-		for (OMPInt i = 0; i < nCols; ++i) {
-		  // Compute the original source for this pixel, note order of j and i in P and Q definition of IDL doc.
-		  DFloat x = p1j + p3j * i;
-		  SizeT px=x;
-		  if (x < fl0x) px = l0x; else if (x > fllx) px = llx;
-		  DFloat y = q1j + q3j * i;
-		  SizeT py=y;
-		  if (y < fl0y) py = l0y; else if (y > flly) py = lly;
-		  res[i + j * nCols] = data[px + py * lx];
-		}
-	  }
-	} else {
-	  TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) private(p1j,p3j,q1j,q3j)
-	  for (OMPInt j = 0; j < nRows; ++j) {
-		  p1j = p0 + p1 * j;
-		  p3j = p2 + p3 * j;
-		  q1j = q0 + q1 * j;
-		  q3j = q2 + q3 * j;
-		for (OMPInt i = 0; i < nCols; ++i) {
-		  // Compute the original source for this pixel, note order of j and i in P and Q definition of IDL doc.
-		  DFloat x = p1j + p3j * i;
-		  SizeT px=x;
-		  if (x < fl0x) px = l0x; else if (x > fllx) px = fllx;
-	      DFloat y = q1j + q3j * i;
-		  SizeT py=y;
-		  if (y < fl0y) py = l0y; else if (y > flly) py = flly;
-		  res[i + j * nCols] = data[px + py * lx];
-		}
-	  }
-	}
+template<typename W = DFloat>
+AxisSample<W> locate(DFloat coordinate, SizeT length, bool interior) {
+  if (interior || (coordinate >= 0 && coordinate < static_cast<double>(length))) {
+    const auto index = static_cast<OMPInt>(coordinate);
+    return {static_cast<SizeT>(index), coordinate - static_cast<DFloat>(index), true};
   }
-	return res_;
+  return {coordinate > 0 ? length - 1 : 0, 0, false};
+}
+
+template<typename W = DFloat>
+AxisSample<W> linearAxis(DFloat coordinate, SizeT length, bool interior) {
+  auto axis = locate<W>(coordinate, length, interior);
+  if (!interior && axis.index == length - 1) axis.fraction = 0;
+  return axis;
+}
+
+// FLOAT images interpolate in single precision. Other types use double
+// weights and the promoted sample values.
+template<typename T>
+using Weight = std::conditional_t<std::is_same<T, DFloat>::value, DFloat, double>;
+template<typename T>
+using SampleValue = std::conditional_t<std::is_same<T, DFloat>::value, DFloat, decltype(sampleValue(T{}))>;
+
+// Separable four-tap cubic convolution kernel. These are the weights at
+// distances 1+t, t, 1-t and 2-t from the source position.
+template<typename W>
+std::array<W, 4> cubicWeights(W t, W a) {
+  const W u = 1 - t;
+  return {{a * t * u * u, 1 + t * t * ((a + 2) * t - (a + 3)),
+           1 + u * u * ((a + 2) * u - (a + 3)), a * u * t * t}};
+}
+
+std::array<SizeT, 4> cubicIndices(SizeT i, SizeT last) {
+  return {{i ? i - 1 : 0, i, std::min(i + 1, last), std::min(i + 2, last)}};
+}
+
+template<typename T, typename W>
+T bilinearSample(const T* data, SizeT width, AxisSample<W> x, AxisSample<W> y, bool interior) {
+  const T* top = data + y.index * width;
+  if (x.fraction == 0 && y.fraction == 0) return top[x.index];
+  const SizeT right = interior ? x.index + 1 : std::min(x.index + 1, width - 1);
+  using Value = SampleValue<T>;
+  const Weight<T> dx = x.fraction, dy = y.fraction;
+  const auto interpolate = [&](const T* row) {
+    return (1 - dx) * static_cast<Value>(row[x.index]) + dx * static_cast<Value>(row[right]);
+  };
+  const auto first = interpolate(top);
+  // Bilinear weights are convex. On platforms where long double is double,
+  // rounding the largest 64-bit integer can otherwise wrap the result to zero.
+  constexpr bool wideInteger = std::is_integral<T>::value && sizeof(T) == 8;
+  if (y.fraction == 0) return pixelValue<T>(first, wideInteger);
+  return pixelValue<T>((1 - dy) * first + dy * interpolate(top + width), wideInteger);
+}
+
+template<typename W>
+struct CubicSample : AxisSample<DFloat> {
+  std::array<SizeT, 4> indices;
+  std::array<W, 4> weights;
+
+  CubicSample(DFloat coordinate, SizeT length, W parameter, bool interior)
+      : AxisSample<DFloat>(locate(coordinate, length, interior)),
+        indices(interior ? std::array<SizeT, 4>{{index - 1, index, index + 1, index + 2}}
+                         : cubicIndices(index, length - 1)),
+        weights(cubicWeights<W>(fraction, parameter)) {}
+};
+
+template<typename T>
+POLY2D_ALWAYS_INLINE inline T cubicSample(const T* data, SizeT width, const CubicSample<Weight<T>>& x, const CubicSample<Weight<T>>& y) {
+  if (x.fraction == 0 && y.fraction == 0) return data[y.index * width + x.index];
+  using Value = SampleValue<T>;
+  // Accumulate integer samples relative to an actual pixel. Otherwise a
+  // rounded sum just below a constant integer truncates to the preceding one.
+  constexpr bool integral = std::is_integral<T>::value;
+  const T reference = integral ? data[y.index * width + x.index] : T{};
+  Value value{};
+  for (size_t j = 0; j < y.indices.size(); ++j) {
+    const T* row = data + width * y.indices[j];
+    const auto& col = x.indices;
+    const auto& w = x.weights;
+    const auto tap = [&](SizeT i) {
+      const Value v = static_cast<Value>(row[i]);
+      return integral ? v - static_cast<Value>(reference) : v;
+    };
+    value += y.weights[j] * (w[0] * tap(col[0]) + w[1] * tap(col[1]) + w[2] * tap(col[2]) + w[3] * tap(col[3]));
+  }
+  if (integral) {
+    // Preserve the original bits even when long double cannot hold ULONG64_MAX.
+    if (value == Value{}) return reference;
+    value += static_cast<Value>(reference);
+  }
+  return pixelValue<T>(value, std::is_same<T, DByte>::value);
+}
+
+struct Warp {
+  const PolynomialMap& map;
+  SizeT nCols, nRows;
+  int threads;
+  bool doMissing;
+  DFloat missing;
+  DLong mode;
+  DFloat cubic;
+
+  template<typename Row>
+  void forRows(const Row& writeRow) const {
+    if (threads == 1) {
+      for (SizeT y = 0; y < nRows; ++y) writeRow(y);
+    } else {
+      TRACEOMP(__FILE__, __LINE__)
+#pragma omp parallel for num_threads(threads)
+      for (OMPInt y = 0; y < static_cast<OMPInt>(nRows); ++y) writeRow(y);
+    }
   }
 
-  template< typename T1, typename T2>
-  BaseGDL* warp0(
-    const SizeT nCols,
-    const SizeT nRows,
-    BaseGDL * data_,
-    poly2d * poly_u,
-    poly2d * poly_v,
-    const DFloat initvalue_,
-    const bool doMissing) {
-//	std::cerr<<"warp0\n";
-	SizeT lx = data_->Dim(0);
-	SizeT ly = data_->Dim(1);
+  template<typename T, typename Prepare, typename Sample>
+  void fill(T* output, SizeT width, SizeT height, const Prepare& prepare, const Sample& sample) const {
+    const SizeT xTerms = map.yTerms.size();
+    if (map.separable && nRows > 1) {
+      // P(x) and Q(y) let every row reuse the same x indices and weights.
+      using Column = decltype(prepare(DFloat{}, width, false));
+      // Bound column storage for wide strips while reusing each block on every row.
+      constexpr SizeT maxColumns = (256 * 1024) / sizeof(Column);
+      std::vector<Column> columns;
+      columns.reserve(std::min(nCols, maxColumns));
+      for (SizeT start = 0; start < nCols; start += maxColumns) {
+        const SizeT count = std::min(nCols - start, maxColumns);
+        columns.clear();
+        for (SizeT x = start; x < start + count; ++x) {
+          const auto at = horner(static_cast<DFloat>(x) + map.center, xTerms,
+                                 [&](SizeT k) { return map.p[k * map.side]; });
+          columns.push_back(prepare(at, width, false));
+        }
+        forRows([&](SizeT y) POLY2D_FLATTEN {
+          const auto at = horner(static_cast<DFloat>(y) + map.center, map.yTerms[0],
+                                 [&](SizeT k) { return map.q[k]; });
+          const auto sourceY = prepare(at, height, false);
+          T* dest = output + y * nCols + start;
+          for (SizeT x = 0; x < count; ++x) dest[x] = sample(columns[x], sourceY, false);
+        });
+      }
+      return;
+    }
 
-	dimension dim(nCols, nRows);
-	T1* res_ = new T1(dim, BaseGDL::NOZERO);
-	T2 initvalue = initvalue_;
-	const SizeT nEl = nCols*nRows;
-
-	T2* res = (T2*) res_->DataAddr();
-	T2* const data = (T2* const) data_->DataAddr();
-	if (doMissing) {
-	if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-		for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-	  } else {
-		TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-		  for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-	  }
-	}
-	DFloat fllx=lx-1;  //-1 for neighbor
-	DFloat flly=ly-1;
-	DFloat fl0x=0;
-	DFloat fl0y=0;
-	//these are accelerators - not using them increase exec time by 2 or 3.
-	DLong nc=poly_u->nc;
-	assert(poly_u->nc == poly_v->nc);
-	DFloat * const coefux=poly2d_compute_init_x(poly_u, nCols);
-	DFloat * const coefuy=poly2d_compute_init_y(poly_u, nRows);
-	DFloat * const coefvx=poly2d_compute_init_x(poly_v, nCols);
-	DFloat * const coefvy=poly2d_compute_init_y(poly_v, nRows);
-	/* Double loop on the output image  */
-	if (doMissing) {
-	if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-	  for (OMPInt j = 0; j < nRows; ++j) {
-		for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-		  }
-		  if (x < fl0x) continue;
-		  if (x >= fllx) continue; // already initialised to 'missing' value.
-		  for (auto k=0; k< nc; ++k) {
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-		  if (y < fl0y) continue;
-		  if (y >= flly)	continue;
-		  SizeT px = x;
-		  SizeT py = y;
-		  res[i + j * nCols] = data[px + py * lx];
-		}
-	  }
-	} else {
-	  TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for collapse(2) num_threads(GDL_NTHREADS)
-	  for (OMPInt j = 0; j < nRows; ++j) {
-		for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-		  }
-		  if (x < fl0x) continue;
-		  if (x >= fllx) continue; // already initialised to 'missing' value.
-		  for (auto k=0; k< nc; ++k) {
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-		  if (y < fl0y) continue;
-		  if (y >= flly)	continue;
-		  SizeT px = x;
-		  SizeT py = y;
-		  res[i + j * nCols] = data[px + py * lx];
-		}
-	  }
-	}
-	} else {
-	  fllx -= 1; //restrict range by 1 for following interger pixel computation to work. 
-	  flly -= 1; //restrict range by 1 for following interger pixel computation to work. 
-	  SizeT llx = fllx;
-	  SizeT lly = flly;
-	  SizeT l0x = fl0x;
-	  SizeT l0y = fl0y;
-	/* Double loop on the output image  */
-	if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-	  for (OMPInt j = 0; j < nRows; ++j) {
-		for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-		  SizeT px=x;
-		  SizeT py=y;
-		  if (x < fl0x) px = l0x; else if (x > fllx) px = llx;
-		  if (y < fl0y) py = l0y; else if (y > flly) py = lly;
-		  res[i + j * nCols] = data[px + py * lx];
-		}
-	  }
-	} else {
-	  TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for collapse(2) num_threads(GDL_NTHREADS)
-	  for (OMPInt j = 0; j < nRows; ++j) {
-		for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-		  SizeT px=x;
-		  SizeT py=y;
-		  if (x < fl0x) px = l0x; else if (x > fllx) px = llx;
-		  if (y < fl0y) py = l0y; else if (y > flly) py = lly;
-		  res[i + j * nCols] = data[px + py * lx];
-		}
-	  }
-	}
-	}
-	free(coefux);
-	free(coefuy);
-	free(coefvx);
-	free(coefvy);
-	return res_;
-  }
-
-  template< typename T1, typename T2>
-  BaseGDL* warp_linear1(
-   const SizeT nCols,
-    const SizeT nRows,
-    BaseGDL* data_,
-    const DFloat * P,
-    const DFloat * Q,
-    const DFloat initvalue_,
-	const bool doMissing) {
-//	std::cerr << "warp_linear1\n";
-	SizeT lx = data_->Dim(0);
-	SizeT ly = data_->Dim(1);
-
-	dimension dim(nCols, nRows);
-	T1* res_ = new T1(dim, BaseGDL::NOZERO);
-	T2 initvalue = initvalue_;
-	SizeT nEl = nCols*nRows;
-
-	T2* res = (T2*) res_->DataAddr();
-	T2 * const data = (T2 * const) data_->DataAddr();
-	if (doMissing) {
-	  if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-		for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-	  } else {
-		TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-		  for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-	  }
-	}
-	//these are accelerators - not using them increase exec time by 2 or 3.
-	DFloat xmax = lx;
-	DFloat ymax = ly;
-	DFloat xmin = 0;
-	DFloat ymin = 0;
-	DFloat xbound = lx - 1; //-1 for linear
-	DFloat ybound = ly - 1;
-	DFloat p0 = P[0];
-	DFloat q0 = Q[0];
-	DFloat p1 = P[1];
-	DFloat q1 = Q[1];
-	DFloat p2 = P[2];
-	DFloat q2 = Q[2];
-	DFloat p3 = P[3];
-	DFloat q3 = Q[3];
-	DFloat p1j, p3j, q1j, q3j;
-
-	/* Double loop on the output internal image  */
-	if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-	  for (OMPInt j = 0; j < nRows; ++j) {
-		p1j = p0 + p1 * j;
-		p3j = p2 + p3 * j;
-		q1j = q0 + q1 * j;
-		q3j = q2 + q3 * j;
-		for (OMPInt i = 0; i < nCols; ++i) {
-		  // Compute the original source for this pixel, note order of j and i in P and Q definition of IDL doc.
-		  DFloat x = p1j + p3j * i;
-		  if (doMissing) {
-			if (x < xmin) continue;
-			if (x >= xmax) continue;
-		  }
-		  DFloat y = q1j + q3j * i;
-		  if (doMissing) {
-			if (y < ymin) continue;
-			if (y >= ymax) continue;
-		  }
-		  SizeT px;
-		  SizeT py;
-		  DFloat dx;
-		  DFloat dy;
-		  if (x >= xbound) {
-			px = lx - 2;
-			dx = 1;
-		  } else {
-			px = x;
-			dx = x - px;
-		  }
-		  if (y >= ybound) {
-			py = ly - 2;
-			dy = 1;
-		  } else {
-			py = y;
-			dy = y - py;
-		  }
-		  SizeT pix[4];
-		  pix[0] = px + py * lx;
-		  pix[1] = pix[0] + 1;
-		  pix[2] = pix[0] + lx;
-		  pix[3] = pix[2] + 1;
-
-		  DFloat a = data[pix[0]] + dx * (data[pix[1]] - data[pix[0]]);
-		  DFloat b = data[pix[2]] + dx * (data[pix[3]] - data[pix[2]]);
-		  res[i + j * nCols] = a + dy * (b - a);
-		}
-	  }
-	} else {
-	  TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) private(p1j,p3j,q1j,q3j)
-		for (OMPInt j = 0; j < nRows; ++j) {
-		p1j = p0 + p1 * j;
-		p3j = p2 + p3 * j;
-		q1j = q0 + q1 * j;
-		q3j = q2 + q3 * j;
-		for (OMPInt i = 0; i < nCols; ++i) {
-		  // Compute the original source for this pixel, note order of j and i in P and Q definition of IDL doc.
-		  DFloat x = p1j + p3j * i;
-		  if (doMissing) {
-			if (x < xmin) continue;
-			if (x >= xmax) continue;
-		  }
-		  DFloat y = q1j + q3j * i;
-		  if (doMissing) {
-			if (y < ymin) continue;
-			if (y >= ymax) continue;
-		  }
-		  SizeT px;
-		  SizeT py;
-		  DFloat dx;
-		  DFloat dy;
-		  if (x >= xbound) {
-			px = lx - 2;
-			dx = 1;
-		  } else {
-			px = x;
-			dx = x - px;
-		  }
-		  if (y >= ybound) {
-			py = ly - 2;
-			dy = 1;
-		  } else {
-			py = y;
-			dy = y - py;
-		  }
-		  SizeT pix[4];
-		  pix[0] = px + py * lx;
-		  pix[1] = pix[0] + 1;
-		  pix[2] = pix[0] + lx;
-		  pix[3] = pix[2] + 1;
-
-		  DFloat a = data[pix[0]] + dx * (data[pix[1]] - data[pix[0]]);
-		  DFloat b = data[pix[2]] + dx * (data[pix[3]] - data[pix[2]]);
-		  res[i + j * nCols] = a + dy * (b - a);
-		}
-	  }
-	}
-	return res_;
-  }
-
-  template< typename T1, typename T2>
-  BaseGDL* warp1(
-    const SizeT nCols,
-    const SizeT nRows,
-    BaseGDL * data_,
-    poly2d * poly_u,
-    poly2d * poly_v,
-    const DFloat initvalue_,
-    const bool doMissing) {
-//	std::cerr<<"warp1\n";
-	SizeT lx = data_->Dim(0);
-	SizeT ly = data_->Dim(1);
-
-    dimension dim(nCols, nRows);
-    T1* res_ = new T1(dim, BaseGDL::NOZERO);
-	T2 initvalue = initvalue_;
-	const SizeT nEl = nCols*nRows;
-
-    T2* res = (T2*) res_->DataAddr();
-	T2* const data = (T2* const) data_->DataAddr();
-    if (doMissing) {
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
+    std::vector<Point> scratch(threads * xTerms);
+    const DFloat center = map.center;
+    forRows([&](SizeT y) POLY2D_FLATTEN {
+      Point* row = scratch.data() + (threads == 1 ? 0 : currentThreadNumber()) * xTerms;
+      map.evaluateRow(y, row);
+      T* dest = output + y * nCols;
+      // Read the coefficients from locals: a store to dest may alias the
+      // scratch row and would force a reload on every pixel. A signed
+      // column index converts to DFloat in one instruction.
+      const auto draw = [&](SizeT terms, auto interior, const auto& coefficient) {
+        for (OMPInt x = 0; x < static_cast<OMPInt>(nCols); ++x) {
+          const auto at = horner(static_cast<DFloat>(x) + center, terms, coefficient);
+          dest[x] = sample(prepare(at.x, width, interior), prepare(at.y, height, interior), interior);
+        }
+      };
+      // Let the compiler unroll the common linear and cubic polynomials.
+      if (xTerms == 2) {
+        const Point c0 = row[0], c1 = row[1];
+        const auto linearRow = [c0, c1](SizeT k) { return k ? c1 : c0; };
+        // A linear scanline stays between its endpoints in both coordinates.
+        // If the widest (cubic) stencil fits there, all taps on the row fit.
+        const auto fits = [&](DFloat x) {
+          const DFloat column = x + center;
+          const auto fitsAxis = [&](DFloat base, DFloat slope, SizeT length) {
+            const double term = static_cast<double>(slope) * column;
+            const double value = base + term;
+            // Leave room for rounding with either fused or separate multiply/add.
+            const double error = 4 * std::numeric_limits<DFloat>::epsilon() * (std::abs(base) + std::abs(term) + 1);
+            return value >= 1 + error && value < static_cast<double>(length) - 2 - error;
+          };
+          return fitsAxis(c0.x, c1.x, width) && fitsAxis(c0.y, c1.y, height);
+        };
+        if (mode != 0 && fits(0) && fits(nCols - 1)) draw(2, std::true_type{}, linearRow);
+        else draw(2, std::false_type{}, linearRow);
+      } else if (xTerms == 4) {
+        const std::array<Point, 4> cubicRow{{row[0], row[1], row[2], row[3]}};
+        draw(4, std::false_type{}, [&cubicRow](SizeT k) { return cubicRow[k]; });
       } else {
-      TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
+        draw(xTerms, std::false_type{}, [row](SizeT k) { return row[k]; });
       }
-    }
-	//these are accelerators - not using them increase exec time by 2 or 3.
-	DFloat fllx = lx;
-	DFloat flly = ly;
-	DFloat fl0x=0;
-	DFloat fl0y=0;
-	DLong nc=poly_u->nc;
-	assert(poly_u->nc == poly_v->nc);
-	DFloat * const coefux=poly2d_compute_init_x(poly_u, nCols);
-	DFloat * const coefuy=poly2d_compute_init_y(poly_u, nRows);
-	DFloat * const coefvx=poly2d_compute_init_x(poly_v, nCols);
-	DFloat * const coefvy=poly2d_compute_init_y(poly_v, nRows);
-	/* Double loop on the output image  */
-	if (doMissing) {
-	  if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-		for (OMPInt j = 0; j < nRows; ++j) {
-		  for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-		  }
-			if (x < fl0x) continue;
-			if (x >= fllx) continue;
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-			if (y < fl0y) continue;
-			if (y >= flly) continue;
-			SizeT px = x;
-			SizeT py = y;
-			SizeT pixnum[4];
-			DFloat dx = x - px;
-			DFloat dy = y - py;
-			pixnum[0] = px + py * lx;
-			pixnum[1] = pixnum[0] + 1;
-			pixnum[2] = pixnum[0] + lx;
-			pixnum[3] = pixnum[2] + 1;
-			DFloat a = data[pixnum[0]] + dx * (data[pixnum[1]] - data[pixnum[0]]);
-			DFloat b = data[pixnum[2]] + dx * (data[pixnum[3]] - data[pixnum[2]]);
-			res[i + j * nCols] = a + dy * (b - a);
-		  }
-		}
-	  } else {
-		TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for collapse(2) num_threads(GDL_NTHREADS)
-		  for (OMPInt j = 0; j < nRows; ++j) {
-		  for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-		  }
-			if (x < fl0x) continue;
-			if (x >= fllx) continue;
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-			if (y < fl0y) continue;
-			if (y >= flly) continue;
-			SizeT px = x;
-			SizeT py = y;
-			SizeT pixnum[4];
-			DFloat dx = x - px;
-			DFloat dy = y - py;
-			pixnum[0] = px + py * lx;
-			pixnum[1] = pixnum[0] + 1;
-			pixnum[2] = pixnum[0] + lx;
-			pixnum[3] = pixnum[2] + 1;
-			DFloat a = data[pixnum[0]] + dx * (data[pixnum[1]] - data[pixnum[0]]);
-			DFloat b = data[pixnum[2]] + dx * (data[pixnum[3]] - data[pixnum[2]]);
-			res[i + j * nCols] = a + dy * (b - a);
-		  }
-		}
-	  }
-	} else {
-	  fllx -= 2; //restrict range by 1 for following interger pixel computation to work. 
-	  flly -= 2; //restrict range by 1 for following interger pixel computation to work. 
-	  SizeT llx = fllx;
-	  SizeT lly = flly;
-	  SizeT l0x = fl0x;
-	  SizeT l0y = fl0y;
-	   if ((GDL_NTHREADS = parallelize(nEl)) == 1) {
-		for (OMPInt j = 0; j < nRows; ++j) {
-		  for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-			SizeT px=x;
-			SizeT py=y;
-			if (x < fl0x) px = l0x; else if (x > fllx) px = llx;
-			if (y < fl0y) py = l0y; else if (y > flly) py = lly;
-			SizeT pixnum[4];
-			DFloat dx = x - px;
-			DFloat dy = y - py;
-			pixnum[0]=px + py * lx;
-			pixnum[1]=pixnum[0]+1;
-			pixnum[2]=pixnum[0]+lx;
-			pixnum[3]=pixnum[2]+1;
-			DFloat a = data[pixnum[0]] + dx * (data[pixnum[1]]-data[pixnum[0]]);
-			DFloat b = data[pixnum[2]] + dx * (data[pixnum[3]]-data[pixnum[2]]);
-			res[i + j * nCols] = a + dy * (b-a);
-		  }
-		}
-	  } else {
-	  TRACEOMP(__FILE__,__LINE__)
-  #pragma omp parallel for collapse(2) num_threads(GDL_NTHREADS)
-		for (OMPInt j = 0; j < nRows; ++j) {
-		  for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-			SizeT px=x;
-			SizeT py=y;
-			if (x < fl0x) px = l0x; else if (x > fllx) px = llx;
-			if (y < fl0y) py = l0y; else if (y > flly) py = lly;
-			SizeT pixnum[4];
-			DFloat dx = x - px;
-			DFloat dy = y - py;
-			pixnum[0]=px + py * lx;
-			pixnum[1]=pixnum[0]+1;
-			pixnum[2]=pixnum[0]+lx;
-			pixnum[3]=pixnum[2]+1;
-			DFloat a = data[pixnum[0]] + dx * (data[pixnum[1]]-data[pixnum[0]]);
-			DFloat b = data[pixnum[2]] + dx * (data[pixnum[3]]-data[pixnum[2]]);
-			res[i + j * nCols] = a + dy * (b-a);
-		  }
-		}
-	  }
-	}
-	free(coefux);
-	free(coefuy);
-	free(coefvx);
-	free(coefvy);
-    return res_;
+    });
   }
 
-  template< typename T1, typename T2>
-  BaseGDL* warp_linear2(
-   const SizeT nCols,
-    const SizeT nRows,
-    BaseGDL* data_,
-    const DFloat * P,
-    const DFloat * Q,
-    const DFloat cubicParameter,
-    const DFloat initvalue_,
-	const bool doMissing) {
-//	std::cerr<<"warp_linear2\n";
-    const SizeT lx = data_->Dim(0);
-    const SizeT ly = data_->Dim(1);
-
-	DFloat* kernel=cubicKernel; //already computed
-	bool destroyKernel=false;
-	//initialize kernel if not default 
-	if (cubicParameter!=DEFAULT_CUBIC_PARAMETER) {
-	  kernel = generate_interpolation_kernel(/*2, */cubicParameter);
-	  destroyKernel = true;
-	}	
-    dimension dim(nCols, nRows);
-    T1* res_ = new T1(dim, BaseGDL::NOZERO);
-	T2 initvalue = initvalue_;
-    const SizeT nEl = nCols*nRows;
-
-    T2* res = (T2*) res_->DataAddr();
-	T2* const data = (T2* const) data_->DataAddr();
-    if (doMissing) {
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-      } else {
-      TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-      }
+  template<typename Image>
+  BaseGDL* apply(Image* image) const {
+    using T = typename Image::Ty;
+    const auto* data = static_cast<const T*>(image->DataAddr());
+    const SizeT width = image->Dim(0), height = image->Dim(1);
+    auto result = std::make_unique<Image>(dimension(nCols, nRows), BaseGDL::NOZERO);
+    auto* output = static_cast<T*>(result->DataAddr());
+    if (map.identity && nCols <= width && nRows <= height) {
+      forRows([&](SizeT y) { std::copy_n(data + y * width, nCols, output + y * nCols); });
+      return result.release();
     }
-   /* Pre compute leaps for 16 closest neighbors positions */
-    SizeT leaps[4][4];
-    leaps[0][0] = -1 - lx;
-    leaps[0][1] = 0  - lx;
-    leaps[0][2] = 1  - lx;
-    leaps[0][3] = 2  - lx;
 
-    leaps[1][0] = -1;
-    leaps[1][1] = 0;
-    leaps[1][2] = 1;
-    leaps[1][3] = 2;
-
-    leaps[2][0] = -1 + lx;
-    leaps[2][1] = 0  +lx;
-    leaps[2][2] = 1 + lx;
-    leaps[2][3] = 2 + lx;
-
-    leaps[3][0] = -1 + 2 * lx;
-    leaps[3][1] = 0 + 2 * lx;
-    leaps[3][2] = 1 + 2 * lx;
-    leaps[3][3] = 2 + 2 * lx;
-
-	//these are accelerators - not using them increase exec time by 2 or 3.
-	DFloat xmax = lx;
-	DFloat ymax = ly;
-	DFloat xmin = 1;
-	DFloat ymin = 1;
-	DFloat xbound = lx - 2; //-2 for cubic
-	DFloat ybound = ly - 2;
-	DFloat p0 = P[0];
-	DFloat q0 = Q[0];
-	DFloat p1 = P[1];
-	DFloat q1 = Q[1];
-	DFloat p2 = P[2];
-	DFloat q2 = Q[2];
-	DFloat p3 = P[3];
-	DFloat q3 = Q[3];
-	DFloat p1j, p3j, q1j, q3j;
-
-    /* Double loop on the output internal image  */
-    if ((GDL_NTHREADS=parallelize( nEl ))==1) {
-		for (OMPInt j = 0; j < nRows; ++j) {
-		p1j = p0 + p1 * j;
-		p3j = p2 + p3 * j;
-		q1j = q0 + q1 * j;
-		q3j = q2 + q3 * j;
-		for (OMPInt i = 0; i < nCols; ++i) {
-		  // Compute the original source for this pixel, note order of j and i in P and Q definition of IDL doc.
-		  DFloat x = p1j + p3j * i;
-		  if (doMissing) {
-			if (x < xmin) continue;
-			if (x >= xmax) continue;
-		  }
-		  DFloat y = q1j + q3j * i;
-		  if (doMissing) {
-			if (y < ymin) continue;
-			if (y >= ymax) continue;
-		  }
-		  SizeT px;
-		  SizeT py;
-		  DFloat dx;
-		  DFloat dy;
-		  if (x >= xbound) {
-			px = lx - 3;
-			dx = 1;
-		  } else if (x < xmin) {
-			px = 1;
-			dx = 0;
-		  } else {
-			px = x;
-			dx = x - px;
-		  }
-		  if (y >= ybound) {
-			py = ly - 3;
-			dy = 1;
-		  } else if (y < ymin) {
-			py = 1;
-			dy = 0;
-		  } else {
-			py = y;
-			dy = y - py;
-		  }
-		  DFloat pix[4][4];
-		  SizeT curpix=py*lx+px;
-		  pix[0][0]=data[curpix+leaps[0][0]];
-		  pix[0][1]=data[curpix+leaps[0][1]];
-		  pix[0][2]=data[curpix+leaps[0][2]];
-		  pix[0][3]=data[curpix+leaps[0][3]];
-		  pix[1][0]=data[curpix+leaps[1][0]];
-		  pix[1][1]=data[curpix+leaps[1][1]];
-		  pix[1][2]=data[curpix+leaps[1][2]];
-		  pix[1][3]=data[curpix+leaps[1][3]];
-		  pix[2][0]=data[curpix+leaps[2][0]];
-		  pix[2][1]=data[curpix+leaps[2][1]];
-		  pix[2][2]=data[curpix+leaps[2][2]];
-		  pix[2][3]=data[curpix+leaps[2][3]];
-		  pix[3][0]=data[curpix+leaps[3][0]];
-		  pix[3][1]=data[curpix+leaps[3][1]];
-		  pix[3][2]=data[curpix+leaps[3][2]];
-		  pix[3][3]=data[curpix+leaps[3][3]];
-		  DFloat val = bicubicInterpolate(pix, dx, dy, kernel); 
-		  if (data_->Type()==GDL_BYTE) {
-			res[i + j * nCols] = val > 255 ? 255:val < 0? 0: val;
-			} else  res[i + j * nCols] = val;
-          }
+    const T missingPixel = doMissing ? pixelValue<T>(missing) : T{};
+    if (map.identity) {
+      const SizeT overlap = std::min(width, nCols);
+      forRows([&](SizeT y) {
+        T* dest = output + y * nCols;
+        if (doMissing && y >= height) {
+          std::fill_n(dest, nCols, missingPixel);
+        } else {
+          const T* row = data + std::min(y, height - 1) * width;
+          std::copy_n(row, overlap, dest);
+          std::fill(dest + overlap, dest + nCols, doMissing ? missingPixel : row[overlap - 1]);
         }
-	  } else {
-    TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) private(p1j,p3j,q1j,q3j)
-		for (OMPInt j = 0; j < nRows; ++j) {
-		p1j = p0 + p1 * j;
-		p3j = p2 + p3 * j;
-		q1j = q0 + q1 * j;
-		q3j = q2 + q3 * j;
-		for (OMPInt i = 0; i < nCols; ++i) {
-		  // Compute the original source for this pixel, note order of j and i in P and Q definition of IDL doc.
-		  DFloat x = p1j + p3j * i;
-		  if (doMissing) {
-			if (x < xmin) continue;
-			if (x >= xmax) continue;
-		  }
-		  DFloat y = q1j + q3j * i;
-		  if (doMissing) {
-			if (y < ymin) continue;
-			if (y >= ymax) continue;
-		  }
-		  SizeT px;
-		  SizeT py;
-		  DFloat dx;
-		  DFloat dy;
-		  if (x >= xbound) {
-			px = lx - 3 ;
-			dx = 1;
-		  } else if (x < xmin) {
-			px = 0;
-			dx = 0;
-		  } else {
-			px = x;
-			dx = x - px;
-		  }
-		  if (y >= ybound) {
-			py = ly - 3;
-			dy = 1;
-		  } else if (y < ymin) {
-			py = 1;
-			dy = 0;
-		  } else {
-			py = y;
-			dy = y - py;
-		  }
-		  DFloat pix[4][4];
-		  SizeT curpix=py*lx+px;
-		  pix[0][0]=data[curpix+leaps[0][0]];
-		  pix[0][1]=data[curpix+leaps[0][1]];
-		  pix[0][2]=data[curpix+leaps[0][2]];
-		  pix[0][3]=data[curpix+leaps[0][3]];
-		  pix[1][0]=data[curpix+leaps[1][0]];
-		  pix[1][1]=data[curpix+leaps[1][1]];
-		  pix[1][2]=data[curpix+leaps[1][2]];
-		  pix[1][3]=data[curpix+leaps[1][3]];
-		  pix[2][0]=data[curpix+leaps[2][0]];
-		  pix[2][1]=data[curpix+leaps[2][1]];
-		  pix[2][2]=data[curpix+leaps[2][2]];
-		  pix[2][3]=data[curpix+leaps[2][3]];
-		  pix[3][0]=data[curpix+leaps[3][0]];
-		  pix[3][1]=data[curpix+leaps[3][1]];
-		  pix[3][2]=data[curpix+leaps[3][2]];
-		  pix[3][3]=data[curpix+leaps[3][3]];
-		  DFloat val = bicubicInterpolate(pix, dx, dy, kernel);
-		  if (data_->Type()==GDL_BYTE) {
-			res[i + j * nCols] = val > 255 ? 255:val < 0? 0: val;
-			} else  res[i + j * nCols] =val;
-          }
-        }
-	}
-	if (destroyKernel) free(kernel);
-    return res_;
-  }
-  
-  template< typename T1, typename T2>
-  BaseGDL* warp2(
-    const SizeT nCols,
-    const SizeT nRows,
-    BaseGDL * data_,
-    poly2d * poly_u,
-    poly2d * poly_v,
-    const DFloat cubicParameter,
-    const DFloat initvalue_,
-    const bool doMissing) {
-//	std::cerr<<"warp2\n";
-	SizeT lx = data_->Dim(0);
-	SizeT ly = data_->Dim(1);
-
-	DFloat* kernel=cubicKernel; //already computed
-	bool destroyKernel=false;
-	//initialize kernel if not default 
-	if (cubicParameter!=DEFAULT_CUBIC_PARAMETER) {
-	  kernel = generate_interpolation_kernel(/*2, */cubicParameter);
-	  destroyKernel = true;
-	}	
-    dimension dim(nCols, nRows);
-    T1* res_ = new T1(dim, BaseGDL::NOZERO);
-	T2 initvalue = initvalue_;
-    const SizeT nEl = nCols*nRows;
-
-    T2* res = (T2*) res_->DataAddr();
-	T2* const data = (T2* const) data_->DataAddr();
-    if (doMissing) {
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-      } else {
-      TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (OMPInt i = 0; i < nCols * nRows; ++i) res[i] = initvalue;
-      }
+      });
+      return result.release();
     }
-   /* Pre compute leaps for 16 closest neighbors positions */
-    SizeT leaps[4][4];
-    leaps[0][0] = -1 - lx;
-    leaps[0][1] = 0  - lx;
-    leaps[0][2] = 1  - lx;
-    leaps[0][3] = 2  - lx;
-
-    leaps[1][0] = -1;
-    leaps[1][1] = 0;
-    leaps[1][2] = 1;
-    leaps[1][3] = 2;
-
-    leaps[2][0] = -1 + lx;
-    leaps[2][1] = 0  +lx;
-    leaps[2][2] = 1 + lx;
-    leaps[2][3] = 2 + lx;
-
-    leaps[3][0] = -1 + 2 * lx;
-    leaps[3][1] = 0 + 2 * lx;
-    leaps[3][2] = 1 + 2 * lx;
-    leaps[3][3] = 2 + 2 * lx;
-
-	//these are accelerators - not using them increase exec time by 2 or 3.
-	DFloat xmax = lx;
-	DFloat ymax = ly;
-	DFloat xmin = 1;
-	DFloat ymin = 1;
-	DFloat xbound = lx - 2; //-2 for cubic
-	DFloat ybound = ly - 2;
-	DLong nc = poly_u->nc;
-	assert(poly_u->nc == poly_v->nc);
-	DFloat * const coefux=poly2d_compute_init_x(poly_u, nCols);
-	DFloat * const coefuy=poly2d_compute_init_y(poly_u, nRows);
-	DFloat * const coefvx=poly2d_compute_init_x(poly_v, nCols);
-	DFloat * const coefvy=poly2d_compute_init_y(poly_v, nRows);    /* Double loop on the output internal image  */
-    if ((GDL_NTHREADS=parallelize( nEl ))==1) {
-		for (OMPInt j = 0; j < nRows; ++j) {
-		for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-		  }
-		  if (doMissing) {
-			if (x < xmin) continue;
-			if (x >= xmax) continue;
-		  }
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-		  if (doMissing) {
-			if (y < ymin) continue;
-			if (y >= ymax) continue;
-		  }
-		  SizeT px;
-		  SizeT py;
-		  DFloat dx;
-		  DFloat dy;
-		  if (x >= xbound) {
-			px = lx - 3;
-			dx = 1;
-		  } else if (x < xmin) {
-			px = 1;
-			dx = 0;
-		  } else {
-			px = x;
-			dx = x - px;
-		  }
-		  if (y >= ybound) {
-			py = ly - 3;
-			dy = 1;
-		  } else if (y < ymin) {
-			py = 1;
-			dy = 0;
-		  } else {
-			py = y;
-			dy = y - py;
-		  }
-		  DFloat pix[4][4];
-		  SizeT curpix=py*lx+px;
-		  pix[0][0]=data[curpix+leaps[0][0]];
-		  pix[0][1]=data[curpix+leaps[0][1]];
-		  pix[0][2]=data[curpix+leaps[0][2]];
-		  pix[0][3]=data[curpix+leaps[0][3]];
-		  pix[1][0]=data[curpix+leaps[1][0]];
-		  pix[1][1]=data[curpix+leaps[1][1]];
-		  pix[1][2]=data[curpix+leaps[1][2]];
-		  pix[1][3]=data[curpix+leaps[1][3]];
-		  pix[2][0]=data[curpix+leaps[2][0]];
-		  pix[2][1]=data[curpix+leaps[2][1]];
-		  pix[2][2]=data[curpix+leaps[2][2]];
-		  pix[2][3]=data[curpix+leaps[2][3]];
-		  pix[3][0]=data[curpix+leaps[3][0]];
-		  pix[3][1]=data[curpix+leaps[3][1]];
-		  pix[3][2]=data[curpix+leaps[3][2]];
-		  pix[3][3]=data[curpix+leaps[3][3]];
-		  DFloat val = bicubicInterpolate(pix, dx, dy, kernel); 
-		  if (data_->Type()==GDL_BYTE) {
-			res[i + j * nCols] = val > 255 ? 255:val < 0? 0: val;
-			} else  res[i + j * nCols] = val;
-          }
-        }
-	  } else {
-    TRACEOMP(__FILE__,__LINE__)
-#pragma omp parallel for collapse(2) num_threads(GDL_NTHREADS)
-		for (OMPInt j = 0; j < nRows; ++j) {
-		for (OMPInt i = 0; i < nCols; ++i) {
-          DFloat x = 0;
-		  for (auto k=0; k< nc; ++k) {
-			x+=poly_u->c[k]*coefuy[k*ly+j]*coefux[k*lx+i];
-		  }
-		  if (doMissing) {
-			if (x < xmin) continue;
-			if (x >= xmax) continue;
-		  }
-		  DFloat y = 0;
-		  for (auto k=0; k< nc; ++k) {
-            y+=poly_v->c[k]*coefvy[k*ly+j]*coefvx[k*lx+i];
-		  }
-		  if (doMissing) {
-			if (y < ymin) continue;
-			if (y >= ymax) continue;
-		  }
-		  SizeT px;
-		  SizeT py;
-		  DFloat dx;
-		  DFloat dy;
-		  if (x >= xbound) {
-			px = lx - 3 ;
-			dx = 1;
-		  } else if (x < xmin) {
-			px = 0;
-			dx = 0;
-		  } else {
-			px = x;
-			dx = x - px;
-		  }
-		  if (y >= ybound) {
-			py = ly - 3;
-			dy = 1;
-		  } else if (y < ymin) {
-			py = 1;
-			dy = 0;
-		  } else {
-			py = y;
-			dy = y - py;
-		  }
-		  DFloat pix[4][4];
-		  SizeT curpix=py*lx+px;
-		  pix[0][0]=data[curpix+leaps[0][0]];
-		  pix[0][1]=data[curpix+leaps[0][1]];
-		  pix[0][2]=data[curpix+leaps[0][2]];
-		  pix[0][3]=data[curpix+leaps[0][3]];
-		  pix[1][0]=data[curpix+leaps[1][0]];
-		  pix[1][1]=data[curpix+leaps[1][1]];
-		  pix[1][2]=data[curpix+leaps[1][2]];
-		  pix[1][3]=data[curpix+leaps[1][3]];
-		  pix[2][0]=data[curpix+leaps[2][0]];
-		  pix[2][1]=data[curpix+leaps[2][1]];
-		  pix[2][2]=data[curpix+leaps[2][2]];
-		  pix[2][3]=data[curpix+leaps[2][3]];
-		  pix[3][0]=data[curpix+leaps[3][0]];
-		  pix[3][1]=data[curpix+leaps[3][1]];
-		  pix[3][2]=data[curpix+leaps[3][2]];
-		  pix[3][3]=data[curpix+leaps[3][3]];
-		  DFloat val = bicubicInterpolate(pix, dx, dy, kernel);
-		  if (data_->Type()==GDL_BYTE) {
-			res[i + j * nCols] = val > 255 ? 255:val < 0? 0: val;
-			} else  res[i + j * nCols] =val;
-          }
-        }
-	}
-	free(coefux);
-	free(coefuy);
-	free(coefvx);
-	free(coefvy);
-	if (destroyKernel) free(kernel);
-    return res_;
-  }
-#define POLY2D_FUNCTION warp_linear0
-  template< typename T1, typename T2, typename T3, typename T4> //<GDL_COMPLEX, GDL_FLOAT, COMPLEX, FLOAT> 
-  BaseGDL* poly2d_complex_handle_warp_linear0(
-	const SizeT nCols,
-	const SizeT nRows,
-	T1* data_,
-	const DFloat * P,
-	const DFloat * Q,
-	const DFloat missing,
-	const bool doMissing) {
-#include "snippets/poly2d_complex_handle_function.incpp"
-  }
-#undef POLY2D_FUNCTION
-#define POLY2D_FUNCTION warp_linear1
-  template< typename T1, typename T2, typename T3, typename T4> //<GDL_COMPLEX, GDL_FLOAT, COMPLEX, FLOAT> 
-  BaseGDL* poly2d_complex_handle_warp_linear1(
-	const SizeT nCols,
-	const SizeT nRows,
-	T1* data_,
-	const DFloat * P,
-	const DFloat * Q,
-	const DFloat missing,
-	const bool doMissing) {
-#include "snippets/poly2d_complex_handle_function.incpp"
-  }
-#undef POLY2D_FUNCTION
-#define POLY2D_FUNCTION warp_linear2
-  template< typename T1, typename T2, typename T3, typename T4> //<GDL_COMPLEX, GDL_FLOAT, COMPLEX, FLOAT> 
-  BaseGDL* poly2d_complex_handle_warp_linear2(
-	const SizeT nCols,
-	const SizeT nRows,
-	T1* data_,
-	const DFloat * P,
-	const DFloat * Q,
-    const DFloat cubicParameter,
-	const DFloat missing,
-	const bool doMissing) {
-#include "snippets/poly2d_complex_handle_cubic_function.incpp"
-  }
-#undef POLY2D_FUNCTION
-  // same code for warp, only the P and Q arguments are diffrent type
-#define POLY2D_FUNCTION warp0
-  template< typename T1, typename T2, typename T3, typename T4> //<GDL_COMPLEX, GDL_FLOAT, COMPLEX, FLOAT> 
-  BaseGDL* poly2d_complex_handle_warp0(
-	const SizeT nCols,
-	const SizeT nRows,
-	T1* data_,
-	poly2d * P,
-	poly2d * Q,
-	const DFloat missing,
-	const bool doMissing) {
-#include "snippets/poly2d_complex_handle_function.incpp"
-  }
-#undef POLY2D_FUNCTION
-#define POLY2D_FUNCTION warp1
-  template< typename T1, typename T2, typename T3, typename T4> //<GDL_COMPLEX, GDL_FLOAT, COMPLEX, FLOAT> 
-  BaseGDL* poly2d_complex_handle_warp1(
-	const SizeT nCols,
-	const SizeT nRows,
-	T1* data_,
-	poly2d * P,
-	poly2d * Q,
-	const DFloat missing,
-	const bool doMissing) {
-#include "snippets/poly2d_complex_handle_function.incpp"
-  }
-#undef POLY2D_FUNCTION
-#define POLY2D_FUNCTION warp2
-  template< typename T1, typename T2, typename T3, typename T4> //<GDL_COMPLEX, GDL_FLOAT, COMPLEX, FLOAT> 
-  BaseGDL* poly2d_complex_handle_warp2(
-	const SizeT nCols,
-	const SizeT nRows,
-	T1* data_,
-	poly2d * P,
-	poly2d * Q,
-	const DFloat cubicParameter,
-	const DFloat missing,
-	const bool doMissing) {
-#include "snippets/poly2d_complex_handle_cubic_function.incpp"
-  }
-#undef POLY2D_FUNCTION
-
-
-  BaseGDL* poly_2d_fun(EnvT* e) {
-    /*
-    The poly_2d code is inspired by "ECLIPSE", the  ESO C Library for an Image Processing Software Environment
-    N. Devillard, "The eclipse software", The messenger No 87 - March 1997 http://www.eso.org/projects/aot/eclipse/
-     */
-
-    SizeT nParam = e->NParam(3);
-
-    BaseGDL* p0 = e->GetParDefined(0);
-    
-    if (NumericType(p0->Type())==false)  e->Throw("Type of operand not supported.");
-    
-    if (p0->Rank() != 2)
-      e->Throw("Array must have 2 dimensions: " + e->GetParString(0));
-
-    BaseGDL* p1 = e->GetParDefined(1);
-    BaseGDL* p2 = e->GetParDefined(2);
-
-    DLong interp = 0;
-    if (nParam >= 4) e->AssureLongScalarPar(3, interp);
-    if (interp < 0 || interp > 2) e->Throw("Value of Interpolation type is out of allowed range.");
-
-    if (nParam == 5)
-      e->Throw("Incorrect number of arguments.");
-
-    DLong nCol = p0->Dim(0);
-    DLong nRow = p0->Dim(1);
-    if (nParam >= 6) {
-      e->AssureLongScalarPar(4, nCol);
-      e->AssureLongScalarPar(5, nRow);
-      if (nCol <1 || nRow <1) e->Throw("Array dimensions must be greater than 0.");
+    const auto nearest = [&](const auto& x, const auto& y, bool) {
+      return data[y.index * width + x.index];
+    };
+    const auto render = [&](const auto& prepare, const auto& sample) {
+      fill(output, width, height, prepare, [&](const auto& x, const auto& y, bool interior) POLY2D_ALWAYS_INLINE {
+        // IDL takes one whole edge pixel if either coordinate is outside.
+        if (!interior && (!x.inside || !y.inside)) return doMissing ? missingPixel : nearest(x, y, false);
+        return sample(x, y, interior);
+      });
+    };
+    const auto bilinear = [&](const auto& x, const auto& y, bool interior) {
+      return bilinearSample(data, width, x, y, interior);
+    };
+    // Pass lambdas, not functions: a function becomes a pointer that the
+    // compilers call indirectly for every pixel instead of inlining it.
+    const auto linear = [](DFloat at, SizeT length, bool interior) {
+      return linearAxis(at, length, interior);
+    };
+    if (mode == 1) {
+      render(linear, bilinear);
+    } else if (mode == 2 && cubic == 0) {
+      // With a=0 the two outer cubic weights vanish. The inner weights
+      // interpolate the central pair at t^2 * (3 - 2t).
+      const auto prepare = [](DFloat at, SizeT length, bool interior) {
+        auto axis = linearAxis<Weight<T>>(at, length, interior);
+        const auto t = axis.fraction;
+        axis.fraction = t * t * (3 - 2 * t);
+        return axis;
+      };
+      render(prepare, bilinear);
+    } else if (mode == 2) {
+      const auto prepare = [&](DFloat at, SizeT length, bool interior) {
+        return CubicSample<Weight<T>>(at, length, cubic, interior);
+      };
+      render(prepare, [&](const CubicSample<Weight<T>>& x, const CubicSample<Weight<T>>& y, bool) POLY2D_ALWAYS_INLINE {
+        return cubicSample(data, width, x, y);
+      });
+    } else if (doMissing) {
+      render([](DFloat at, SizeT length, bool interior) { return locate(at, length, interior); }, nearest);
+    } else {
+      const auto nearestIndex = [](DFloat at, SizeT length, bool) {
+        const double bounded = std::min(std::max(0.0, static_cast<double>(at)), static_cast<double>(length - 1));
+        return static_cast<SizeT>(static_cast<OMPInt>(bounded));
+      };
+      fill(output, width, height, nearestIndex, [&](SizeT x, SizeT y, bool) { return data[y * width + x]; });
     }
-    DFloat cubicParameter = DEFAULT_CUBIC_PARAMETER;
-	//initialize default kernels if necessary 
-	if (!cubicKernelInitialized) {
-	  cubicKernel = generate_interpolation_kernel(/*2,*/ DEFAULT_CUBIC_PARAMETER);
-	  cubicKernelInitialized=true;
-	}
-	// but will create a temporary kernel if needed
-    static int CUBICIx = e->KeywordIx("CUBIC");
-    if (e->KeywordSet(CUBICIx)) {
-      e->AssureFloatScalarKWIfPresent(CUBICIx, cubicParameter);
-      interp = 2; //this is what IDL does, whatever the previous velue of 'interp'
-	  if (cubicParameter > 0) cubicParameter=-1;
-//	  if (cubicParameter < -1) cubicParameter=0; // no, IDL does not filter those negative values
-    }
-
-    static int MISSINGIx = e->KeywordIx("MISSING");
-    DFloat missing = 0.0;
-    bool doMissing = (e->KeywordPresent(MISSINGIx));
-    if (doMissing) {
-      e->AssureFloatScalarKWIfPresent(MISSINGIx, missing);
-    }
-	
-    static int PIXELIx = e->KeywordIx("PIXEL_CENTER");
-    bool doPix = (e->KeywordPresent(PIXELIx));
-	DFloat pixcenter = 0.0;
-	if (doPix) {
-	  e->AssureFloatScalarKWIfPresent(PIXELIx, pixcenter);
-	}
-	
-	// check P dimension first
-    DLong Psize=p1->N_Elements();
-    if (Psize < 4) e->Throw("Value of Polynomial degree is out of allowed range.");
-    
-    DFloat dPdim = sqrt((DFloat) Psize);
-    DLong nDegree = (DLong) dPdim -1;
-    DLong nc=(nDegree + 1) * (nDegree + 1);
-    if ( p2->N_Elements() < nc ) e->Throw("Coefficient arrays must have (degree+1)^2 elements");
-
-    DFloatGDL* P = static_cast<DFloatGDL*>
-      (p1->Convert2(GDL_FLOAT, BaseGDL::COPY));
-
-    DFloatGDL* Q = static_cast<DFloatGDL*>
-      (p2->Convert2(GDL_FLOAT, BaseGDL::COPY));
-	
-	// protect from P or Q harbouring non-numbers
-	for (auto i=0; i< P->N_Elements(); ++i) if (!std::isfinite((*P)[i])) e->Throw("Value of Coefficient is out of allowed range.");
-	for (auto i=0; i< Q->N_Elements(); ++i) if (!std::isfinite((*Q)[i])) e->Throw("Value of Coefficient is out of allowed range.");
-	(*P)[0]+=pixcenter;
-	(*Q)[0]+=pixcenter;
-
-    if (nDegree == 1 ) { //&& (*P)[3] == 0 && (*Q)[3] == 0 ) { //LINEAR CASE
-      //return p0 if identity.
-      if ((*P)[0] == 0 && (*P)[1] == 0 && (*P)[2] == 1 && (*P)[3] == 0 && (*Q)[0] == 0 && (*Q)[1] == 1 && (*Q)[2] == 0 && (*Q)[3] == 0) {
-        return p0->Dup();
-      }
-      if (interp==0) {
-	if (p0->Type() == GDL_BYTE) {
-          return warp_linear0< DByteGDL, DByte>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_INT) {
-          return warp_linear0< DIntGDL, DInt>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_UINT) {
-          return warp_linear0< DUIntGDL, DUInt>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_LONG) {
-          return warp_linear0< DLongGDL, DLong>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_ULONG) {
-          return warp_linear0< DULongGDL, DULong>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_LONG64) {
-          return warp_linear0< DLong64GDL, DLong64>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_ULONG64) {
-          return warp_linear0< DULong64GDL, DULong64>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_FLOAT) {
-          return warp_linear0< DFloatGDL, DFloat>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_DOUBLE) {
-          return warp_linear0< DDoubleGDL, DDouble>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_COMPLEX) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexGDL* p0c=static_cast<DComplexGDL*>(p0);
-		  return poly2d_complex_handle_warp_linear0<DComplexGDL, DFloatGDL, DComplex, DFloat>(nCol, nRow, p0c, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_COMPLEXDBL) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexDblGDL* p0c=static_cast<DComplexDblGDL*>(p0);
-		  return poly2d_complex_handle_warp_linear0<DComplexDblGDL, DDoubleGDL, DComplexDbl, DDouble>(nCol, nRow, p0c, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        }
-      } else if (interp==1) {
-         if (p0->Type() == GDL_BYTE) {
-          return warp_linear1< DByteGDL, DByte>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_INT) {
-          return warp_linear1< DIntGDL, DInt>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_UINT) {
-          return warp_linear1< DUIntGDL, DUInt>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_LONG) {
-          return warp_linear1< DLongGDL, DLong>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_ULONG) {
-          return warp_linear1< DULongGDL, DULong>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_LONG64) {
-          return warp_linear1< DLong64GDL, DLong64>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_ULONG64) {
-          return warp_linear1< DULong64GDL, DULong64>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_FLOAT) {
-          return warp_linear1< DFloatGDL, DFloat>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-        } else if (p0->Type() == GDL_DOUBLE) {
-          return warp_linear1< DDoubleGDL, DDouble>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEX) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexGDL* p0c = static_cast<DComplexGDL*> (p0);
-		  return poly2d_complex_handle_warp_linear1<DComplexGDL, DFloatGDL, DComplex, DFloat>(nCol, nRow, p0c, (DFloat*) P->DataAddr(), (DFloat*) Q->DataAddr(), missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEXDBL) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexDblGDL* p0c = static_cast<DComplexDblGDL*> (p0);
-		  return poly2d_complex_handle_warp_linear1<DComplexDblGDL, DDoubleGDL, DComplexDbl, DDouble>(nCol, nRow, p0c, (DFloat*) P->DataAddr(), (DFloat*) Q->DataAddr(), missing, doMissing);
-		}
-      } else if (interp==2) {
-         if (p0->Type() == GDL_BYTE) {
-          return warp_linear2< DByteGDL, DByte>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-        } else if (p0->Type() == GDL_INT) {
-          return warp_linear2< DIntGDL, DInt>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-        } else if (p0->Type() == GDL_UINT) {
-          return warp_linear2< DUIntGDL, DUInt>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-        } else if (p0->Type() == GDL_LONG) {
-          return warp_linear2< DLongGDL, DLong>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-        } else if (p0->Type() == GDL_ULONG) {
-          return warp_linear2< DULongGDL, DULong>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-        } else if (p0->Type() == GDL_LONG64) {
-          return warp_linear2< DLong64GDL, DLong64>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-        } else if (p0->Type() == GDL_ULONG64) {
-          return warp_linear2< DULong64GDL, DULong64>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-        } else if (p0->Type() == GDL_FLOAT) {
-          return warp_linear2< DFloatGDL, DFloat>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-        } else if (p0->Type() == GDL_DOUBLE) {
-          return warp_linear2< DDoubleGDL, DDouble>(nCol, nRow, p0, (DFloat*) P->DataAddr(),(DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEX) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexGDL* p0c = static_cast<DComplexGDL*> (p0);
-		  return poly2d_complex_handle_warp_linear2<DComplexGDL, DFloatGDL, DComplex, DFloat>(nCol, nRow, p0c, (DFloat*) P->DataAddr(), (DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEXDBL) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexDblGDL* p0c = static_cast<DComplexDblGDL*> (p0);
-		  return poly2d_complex_handle_warp_linear2<DComplexDblGDL, DDoubleGDL, DComplexDbl, DDouble>(nCol, nRow, p0c, (DFloat*) P->DataAddr(), (DFloat*) Q->DataAddr(), cubicParameter, missing, doMissing);
-		}
-      }
-    } 
-
-	else {
-
-	  //NON-LINEAR Polynomial
-
-	  poly2d* poly_u;
-	  poly2d* poly_v;
-
-	  poly_u = (poly2d *) malloc(sizeof (poly2d));
-	  poly_u->nc = nc;
-	  poly_u->px = (DLong *) malloc(nc * sizeof (DLong));
-	  poly_u->py = (DLong *) malloc(nc * sizeof (DLong));
-	  poly_u->c = (DFloat *) malloc(nc * sizeof (DFloat));
-
-	  for (SizeT i = 0; i < (nDegree + 1)*(nDegree + 1); ++i) {
-		poly_u->px[i] = i / (nDegree + 1);
-		poly_u->py[i] = i - (poly_u->px[i] * (nDegree + 1));
-		poly_u->c[i] = (*P)[poly_u->px[i]+(nDegree + 1) * poly_u->py[i]];
-	  }
-
-	  poly_v = (poly2d *) malloc(sizeof (poly2d));
-	  poly_v->nc = nc;
-	  poly_v->px = (DLong *) malloc(nc * sizeof (DLong));
-	  poly_v->py = (DLong *) malloc(nc * sizeof (DLong));
-	  poly_v->c = (DFloat *) malloc(nc * sizeof (DFloat));
-
-	  for (SizeT i = 0; i < (nDegree + 1)*(nDegree + 1); ++i) {
-		poly_v->px[i] = i / (nDegree + 1);
-		poly_v->py[i] = i - (poly_v->px[i] * (nDegree + 1));
-		poly_v->c[i] = (*Q)[poly_v->px[i]+(nDegree + 1) * poly_v->py[i]];
-	  }
-	  BaseGDL* ret;
-	  if (interp == 0) {
-		if (p0->Type() == GDL_BYTE) {
-		  ret = warp0< DByteGDL, DByte>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_INT) {
-		  ret = warp0< DIntGDL, DInt>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_UINT) {
-		  ret = warp0< DUIntGDL, DUInt>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_LONG) {
-		  ret = warp0< DLongGDL, DLong>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_ULONG) {
-		  ret = warp0< DULongGDL, DULong>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_LONG64) {
-		  ret = warp0< DLong64GDL, DLong64>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_ULONG64) {
-		  ret = warp0< DULong64GDL, DULong64>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_FLOAT) {
-		  ret = warp0< DFloatGDL, DFloat>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_DOUBLE) {
-		  ret = warp0< DDoubleGDL, DDouble>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEX) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexGDL* p0c = static_cast<DComplexGDL*> (p0);
-		  ret = poly2d_complex_handle_warp0<DComplexGDL, DFloatGDL, DComplex, DFloat>(nCol, nRow, p0c, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEXDBL) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexDblGDL* p0c = static_cast<DComplexDblGDL*> (p0);
-		  ret = poly2d_complex_handle_warp0<DComplexDblGDL, DDoubleGDL, DComplexDbl, DDouble>(nCol, nRow, p0c, poly_u, poly_v, missing, doMissing);
-		}
-	  } else if (interp == 1) {
-		if (p0->Type() == GDL_BYTE) {
-		  ret = warp1< DByteGDL, DByte>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_INT) {
-		  ret = warp1< DIntGDL, DInt>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_UINT) {
-		  ret = warp1< DUIntGDL, DUInt>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_LONG) {
-		  ret = warp1< DLongGDL, DLong>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_ULONG) {
-		  ret = warp1< DULongGDL, DULong>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_LONG64) {
-		  ret = warp1< DLong64GDL, DLong64>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_ULONG64) {
-		  ret = warp1< DULong64GDL, DULong64>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_FLOAT) {
-		  ret = warp1< DFloatGDL, DFloat>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_DOUBLE) {
-		  ret = warp1< DDoubleGDL, DDouble>(nCol, nRow, p0, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEX) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexGDL* p0c = static_cast<DComplexGDL*> (p0);
-		  ret = poly2d_complex_handle_warp1<DComplexGDL, DFloatGDL, DComplex, DFloat>(nCol, nRow, p0c, poly_u, poly_v, missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEXDBL) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexDblGDL* p0c = static_cast<DComplexDblGDL*> (p0);
-		  ret = poly2d_complex_handle_warp1<DComplexDblGDL, DDoubleGDL, DComplexDbl, DDouble>(nCol, nRow, p0c, poly_u, poly_v, missing, doMissing);
-		}
-	  } else if (interp == 2) {
-		if (p0->Type() == GDL_BYTE) {
-		  ret = warp2< DByteGDL, DByte>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_INT) {
-		  ret = warp2< DIntGDL, DInt>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_UINT) {
-		  ret = warp2< DUIntGDL, DUInt>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_LONG) {
-		  ret = warp2< DLongGDL, DLong>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_ULONG) {
-		  ret = warp2< DULongGDL, DULong>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_LONG64) {
-		  ret = warp2< DLong64GDL, DLong64>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_ULONG64) {
-		  ret = warp2< DULong64GDL, DULong64>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_FLOAT) {
-		  ret = warp2< DFloatGDL, DFloat>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_DOUBLE) {
-		  ret = warp2< DDoubleGDL, DDouble>(nCol, nRow, p0, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEX) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexGDL* p0c = static_cast<DComplexGDL*> (p0);
-		  ret = poly2d_complex_handle_warp2<DComplexGDL, DFloatGDL, DComplex, DFloat>(nCol, nRow, p0c, poly_u, poly_v, cubicParameter, missing, doMissing);
-		} else if (p0->Type() == GDL_COMPLEXDBL) { //duplicating warp code for Complex would make the whole thing unmaintainable. Use a simpler solution.
-		  DComplexDblGDL* p0c = static_cast<DComplexDblGDL*> (p0);
-		  ret = poly2d_complex_handle_warp2<DComplexDblGDL, DDoubleGDL, DComplexDbl, DDouble>(nCol, nRow, p0c, poly_u, poly_v, cubicParameter, missing, doMissing);
-		}
-	  }
-	  free(poly_u->px);
-	  free(poly_u->py);
-	  free(poly_u->c);
-	  free(poly_u);
-	  free(poly_v->px);
-	  free(poly_v->py);
-	  free(poly_v->c);
-	  free(poly_v);
-	  return ret;
-	}
-    return NULL;
+    return result.release();
   }
+};
+
+int warpThreads(EnvT* e, SizeT pixels) {
+  static const int noThreadIx = e->KeywordIx("TPOOL_NOTHREAD");
+  static const int minIx = e->KeywordIx("TPOOL_MIN_ELTS");
+  static const int maxIx = e->KeywordIx("TPOOL_MAX_ELTS");
+  if (e->KeywordSet(noThreadIx)) return 1;
+  if (!e->KeywordPresent(minIx) && !e->KeywordPresent(maxIx)) return parallelize(pixels);
+  DLong64 minElts = CpuTPOOL_MIN_ELTS, maxElts = CpuTPOOL_MAX_ELTS;
+  if (e->KeywordPresent(minIx)) e->AssureLongScalarKW(minIx, minElts);
+  if (e->KeywordPresent(maxIx)) e->AssureLongScalarKW(maxIx, maxElts);
+  return static_cast<DLong64>(pixels) >= minElts && (!maxElts || static_cast<DLong64>(pixels) <= maxElts)
+      ? CpuTPOOL_NTHREADS : 1;
 }
+#undef POLY2D_FLATTEN
+#undef POLY2D_ALWAYS_INLINE
+} // namespace
+
+BaseGDL* poly_2d_fun(EnvT* e) {
+  const SizeT nParam = e->NParam(3);
+  auto* image = e->GetParDefined(0);
+  if (!NumericType(image->Type())) e->Throw("Type of operand not supported.");
+  if (image->Rank() != 2) e->Throw("Array must have 2 dimensions: " + e->GetParString(0));
+
+  DLong mode = 0;
+  if (nParam >= 4) e->AssureLongScalarPar(3, mode);
+  if (mode < 0 || mode > 2) e->Throw("Value of Interpolation type is out of allowed range.");
+  if (nParam == 5) e->Throw("Incorrect number of arguments.");
+  SizeT nCols = image->Dim(0), nRows = image->Dim(1);
+  if (nParam == 6) {
+    DLong nx, ny;
+    e->AssureLongScalarPar(4, nx);
+    e->AssureLongScalarPar(5, ny);
+    if (nx < 1 || ny < 1) e->Throw("Array dimensions must be greater than 0.");
+    nCols = nx;
+    nRows = ny;
+  }
+
+  static const int cubicIx = e->KeywordIx("CUBIC");
+  static const int missingIx = e->KeywordIx("MISSING");
+  static const int centerIx = e->KeywordIx("PIXEL_CENTER");
+  constexpr DFloat defaultCubicParameter = 0;
+  DFloat cubic = defaultCubicParameter, missing = 0, center = 0;
+  if (e->KeywordSet(cubicIx)) {
+    e->AssureFloatScalarKWIfPresent(cubicIx, cubic);
+    if (cubic > 0) cubic = -1;
+    mode = 2;
+  }
+  e->AssureFloatScalarKWIfPresent(missingIx, missing);
+  e->AssureFloatScalarKWIfPresent(centerIx, center);
+
+  const auto& p = *e->GetParAs<DFloatGDL>(1);
+  const auto& q = *e->GetParAs<DFloatGDL>(2);
+  const SizeT count = p.N_Elements();
+  if (count < 4) e->Throw("Value of Polynomial degree is out of allowed range.");
+  SizeT side = static_cast<SizeT>(std::sqrt(static_cast<double>(count)));
+  if (side > count / side) --side;
+  // IDL uses the largest complete square in P and accepts trailing entries.
+  if (q.N_Elements() < side * side)
+    e->Throw("Coefficient arrays must have (degree+1)^2 elements");
+
+  const auto finite = [](const DFloatGDL& c) {
+    for (SizeT i = 0; i < c.N_Elements(); ++i)
+      if (!std::isfinite(c[i])) return false;
+    return true;
+  };
+  if (!finite(p) || !finite(q)) e->Throw("Value of Coefficient is out of allowed range.");
+
+  const PolynomialMap map(p, q, side, center);
+  const int threads = static_cast<int>(std::min<SizeT>(nRows, warpThreads(e, nCols * nRows)));
+  const Warp warp{map, nCols, nRows, threads, e->KeywordPresent(missingIx), missing, mode, cubic};
+  switch (image->Type()) {
+    case GDL_BYTE:       return warp.apply(static_cast<DByteGDL*>(image));
+    case GDL_INT:        return warp.apply(static_cast<DIntGDL*>(image));
+    case GDL_UINT:       return warp.apply(static_cast<DUIntGDL*>(image));
+    case GDL_LONG:       return warp.apply(static_cast<DLongGDL*>(image));
+    case GDL_ULONG:      return warp.apply(static_cast<DULongGDL*>(image));
+    case GDL_LONG64:     return warp.apply(static_cast<DLong64GDL*>(image));
+    case GDL_ULONG64:    return warp.apply(static_cast<DULong64GDL*>(image));
+    case GDL_FLOAT:      return warp.apply(static_cast<DFloatGDL*>(image));
+    case GDL_DOUBLE:     return warp.apply(static_cast<DDoubleGDL*>(image));
+    case GDL_COMPLEX:    return warp.apply(static_cast<DComplexGDL*>(image));
+    case GDL_COMPLEXDBL: return warp.apply(static_cast<DComplexDblGDL*>(image));
+    default: e->Throw("Type of operand not supported.");
+  }
+  return nullptr;
+}
+} // namespace lib
