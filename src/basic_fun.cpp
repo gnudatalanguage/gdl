@@ -35,6 +35,14 @@ strtok_fun, getenv_fun, tag_names_fun, stregex_fun:
 
 #include "includefirst.hpp"
 
+#include <algorithm>
+#include <cfenv>
+#include <complex>
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+#include <vector>
+
 #ifndef _WIN32
 #include <unistd.h>
 #endif
@@ -71,6 +79,7 @@ extern "C" char **environ;
 #include "basic_pro.hpp"
 #include "base64.hpp"
 #include "gdlfpexceptions.hpp"
+#include "real2int.hpp"
 
 #ifdef HAVE_LOCALE_H
 #include <locale.h>
@@ -3482,545 +3491,931 @@ unsigned int JSHash(const std::string& str)
   }
 
 
-  // passing 2nd argument by value is slightly better for float and double,
-  // but incur some overhead for the complex class.
+  // PRODUCT performance priorities, which decide the trade-offs below:
+  // - Tune for AVX2 (x86-64-v3) and AArch64 NEON. A choice that is faster
+  //   there wins even if a build for plain x86-64 (SSE2 only) gets slower.
+  // - Clean data first: NaN and Inf are exceptions. /NAN should cost clean
+  //   data (almost) nothing; data with missing values may take a slower path.
+  // - The result must not depend on the number of threads.
+  // Real products are free of FMA contraction (nothing to fuse). Complex
+  // multiplication may be contracted (gcc's default where FMA exists), and
+  // not alike in every kernel: complex /NAN may then differ in the last bit
+  // from PRODUCT of the data with ones for the missing values. On clean
+  // data, lazy /NAN runs only the plain kernel, as PRODUCT without /NAN does
+  // (cumulative products in place or along long contiguous lines skip
+  // missing values at once).
 
-  template<class T> inline void MultOmitNaN(T& dest, T value) {
-    if (std::isfinite(value)) {
-      dest *= value;
-    }
-  }
+  // Keeps a kernel out of line where, inlined, the loop around it would leave
+  // its multiplications too few registers.
+#if defined(__GNUC__)
+#define PRODUCT_NOINLINE __attribute__((noinline))
+#else
+#define PRODUCT_NOINLINE
+#endif
 
-  template<class T> inline void MultOmitNaNCpx(T& dest, T value) {
-    dest *= T(std::isfinite(value.real()) ? value.real() : 1,  std::isfinite(value.imag()) ? value.imag() : 1);
-  }
-
-  template<> inline void MultOmitNaN(DComplex& dest, DComplex value) {
-    MultOmitNaNCpx<DComplex>(dest, value);
-  }
-
-  template<> inline void MultOmitNaN(DComplexDbl& dest, DComplexDbl value) {
-    MultOmitNaNCpx<DComplexDbl>(dest, value);
-  }
-
-  template<class T> inline void Nan2One(T& value) {
-    if (!std::isfinite(value)) value = 1;
-  }
-
-  template<class T> inline void Nan2OneCpx(T& value) {
-    value = T(std::isfinite(value.real()) ? value.real() : 1,  std::isfinite(value.imag()) ? value.imag() : 1);
-  }
-
-  template<> inline void Nan2One(DComplex& value) {
-    Nan2OneCpx< DComplex>(value);
-  }
-
-  template<> inline void Nan2One(DComplexDbl& value) {
-    Nan2OneCpx< DComplexDbl>(value);
-  }
-
-  // product over all elements
+  // All ones if x is finite, else zero: an integer compare of the exponent
+  // field, the fastest form with AVX2 and NEON. A finiteness test can still
+  // become a vector FP compare that raises FE_INVALID on a quiet NaN: gcc's
+  // CMPNLEPD for std::isfinite, and LLVM's FCMGT on AArch64 for any form of
+  // this bit test (the shift/add form included). product_nan clears it.
+  template<class T>
+  using ProductBits = std::conditional_t<sizeof(T) == 4, std::uint32_t, std::uint64_t>;
 
   template<class T>
-  BaseGDL* product_template(T* src, bool omitNaN) {
-    typename T::Ty prod = 1;
-    SizeT nEl = src->N_Elements();
+  std::enable_if_t<std::is_floating_point<T>::value, ProductBits<T>> product_finite_mask(T x) {
+    static_assert(std::numeric_limits<T>::is_iec559, "IEEE 754 floating point expected");
+    using Bits = ProductBits<T>;
+    constexpr int fraction = std::numeric_limits<T>::digits - 1;
+    constexpr Bits exponent = ((Bits(1) << (8 * sizeof(T) - 1 - fraction)) - 1) << fraction;
+    Bits bits;
+    std::memcpy(&bits, &x, sizeof(bits));
+    return -static_cast<Bits>((bits & exponent) != exponent);
+  }
 
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      if (!omitNaN) for (OMPInt i = 0; i < nEl; ++i) prod *= (*src)[ i];
-      else for (OMPInt i = 0; i < nEl; ++i) if (std::isfinite((*src)[ i])) prod *= (*src)[ i];
+  template<class T>
+  ProductBits<T> product_finite_mask(std::complex<T> x) {
+    return product_finite_mask(x.real()) & product_finite_mask(x.imag());
+  }
+
+  template<class T>
+  bool product_finite(T x) {
+    return product_finite_mask(x) != 0;
+  }
+
+  // The bits of x where keep is set, else those of other.
+  template<class T, class Bits>
+  T product_select(T x, Bits keep, T other) {
+    static_assert(sizeof(T) == sizeof(Bits), "mask must match the floating-point representation");
+    Bits bits, replacement;
+    std::memcpy(&bits, &x, sizeof(bits));
+    std::memcpy(&replacement, &other, sizeof(replacement));
+    bits = (bits & keep) | (replacement & ~keep);
+    std::memcpy(&x, &bits, sizeof(bits));
+    return x;
+  }
+
+  // /NAN: a nonfinite factor counts as 1.
+  template<class T>
+  T product_factor(T x) {
+    return product_select(x, product_finite_mask(x), T(1));
+  }
+
+  // A complex factor counts as 1 if either component is nonfinite.
+  template<class T>
+  std::complex<T> product_factor(std::complex<T> x) {
+    const auto keep = product_finite_mask(x);
+    return {product_select(x.real(), keep, T(1)), product_select(x.imag(), keep, T(0))};
+  }
+
+  template<class T>
+  std::enable_if_t<!std::is_integral<T>::value, T> product_multiply(T a, T b) {
+    return a * b;
+  }
+
+  template<class T>
+  std::enable_if_t<std::is_integral<T>::value, T> product_multiply(T a, T b) {
+    // Keep the low bits on overflow, including after promotion of 16-bit operands.
+    using Word = std::make_unsigned_t<decltype(+a)>;
+    return static_cast<T>(static_cast<Word>(a) * static_cast<Word>(b));
+  }
+
+  // For a lazy /NAN reduction, first multiply every value as if none were
+  // missing (plain), with the code of a product without /NAN. A finite
+  // product proves all its factors were finite, since NaN and infinity
+  // propagate through multiplication. Retry nonfinite blocks with each
+  // missing factor replaced by one, in the same order: to the bit for real
+  // data, and for complex data where both kernels contract alike.
+  template<class Plain, class Skip>
+  struct ProductLazy {
+    Plain plain;
+    Skip skip;
+  };
+
+  template<class Plain, class Skip>
+  ProductLazy<Plain, Skip> product_lazy(Plain plain, Skip skip) {
+    return {plain, skip};
+  }
+
+  // value(i): element i of the input, as a factor of the result type.
+  template<class Value, class Data, class Factor>
+  auto product_loader(const Data* data, Factor factor) {
+    return [data, factor](SizeT i) { return static_cast<Value>(factor(data[i])); };
+  }
+
+  template<class Value, class Data, class Plain, class Skip>
+  auto product_loader(const Data* data, ProductLazy<Plain, Skip> factor) {
+    return product_lazy(product_loader<Value>(data, factor.plain), product_loader<Value>(data, factor.skip));
+  }
+
+  // 1 * x, to the bit as product_multiply(Value(1), x) gives it, so that a
+  // product can start from its first factor: a multiplication fewer in each
+  // short product.
+  template<class T>
+  T product_one_times(T x) {
+    return x;
+  }
+
+  // (1 + 0i)(c + di) is (1c - 0d) + (1d + 0c)i, with the recovery of C99
+  // Annex G where both parts are NaN.
+  template<class T>
+  std::complex<T> product_one_times(std::complex<T> x) {
+    const T re = x.real() - T(0) * x.imag();
+    const T im = x.imag() + T(0) * x.real();
+    if (std::isnan(re) && std::isnan(im)) return std::complex<T>(1) * x;
+    return {re, im};
+  }
+
+  template<class Value, class Load>
+  Value product_serial(SizeT first, SizeT end, const Load& value) {
+    if (first == end) return Value(1);
+    Value product = product_one_times(value(first));
+    for (SizeT i = first + 1; i < end; ++i) product = product_multiply(product, value(i));
+    return product;
+  }
+
+  // The products of short contiguous lines first ... end - 1, four lines at
+  // a time: the same products as product_serial gives, with a quarter of the
+  // loop branches and four chains of multiplications to overlap. note(p)
+  // sees each product p.
+  template<class Value, class Load, class Note>
+  void product_short_lines(Value* dest, SizeT first, SizeT end, SizeT length, const Load& value, const Note& note) {
+    SizeT i = first;
+    for (; end - i >= 4; i += 4) {
+      const SizeT s = i * length;
+      Value a = product_one_times(value(s));
+      Value b = product_one_times(value(s + length));
+      Value c = product_one_times(value(s + 2 * length));
+      Value d = product_one_times(value(s + 3 * length));
+      for (SizeT k = 1; k < length; ++k) {
+        a = product_multiply(a, value(s + k));
+        b = product_multiply(b, value(s + length + k));
+        c = product_multiply(c, value(s + 2 * length + k));
+        d = product_multiply(d, value(s + 3 * length + k));
+      }
+      dest[i] = a;
+      dest[i + 1] = b;
+      dest[i + 2] = c;
+      dest[i + 3] = d;
+      note(a);
+      note(b);
+      note(c);
+      note(d);
+    }
+    for (; i < end; ++i) {
+      dest[i] = product_serial<Value>(i * length, (i + 1) * length, value);
+      note(dest[i]);
+    }
+  }
+
+  template<class Value, class Load>
+  void product_short_lines(Value* dest, SizeT first, SizeT end, SizeT length, const Load& value) {
+    product_short_lines(dest, first, end, length, value, [](const Value&) {});
+  }
+
+  // Integer products vectorize as written, from an aligned start.
+  template<class Value, class Load>
+  Value product_range(SizeT first, SizeT end, SizeT, const Load& value, std::true_type) {
+    Value product(1);
+    for (SizeT i = first; i < end; ++i) product = product_multiply(product, value(i));
+    return product;
+  }
+
+  // Floating-point multiplication is not associative, so a single running
+  // product is one long chain of dependent multiplications. Sixteen partial
+  // products let the multiplications overlap and fill the vector registers
+  // on long lines. The tail gets four products of its own. Short lines keep
+  // their input order, including intermediate rounding and overflow.
+  constexpr int productLanes = 16;
+
+  template<class Value, class Load>
+  void product_lanes(Value (&part)[productLanes], SizeT first, SizeT end, const Load& value) {
+    for (SizeT i = first; i < end; i += productLanes) {
+      // Without this, gcc -O2 keeps part[] in memory.
+#pragma GCC unroll 16
+      for (int k = 0; k < productLanes; ++k) part[k] *= value(i + k);
+    }
+  }
+
+  // Constant lane indices only: a lane picked at run time keeps the lanes in
+  // memory, a store-forwarding stall on every short line.
+  template<class Value>
+  Value product_combine(Value (&part)[productLanes]) {
+#pragma GCC unroll 4
+    for (int width = productLanes / 2; width > 0; width /= 2) {
+#pragma GCC unroll 8
+      for (int k = 0; k < width; ++k) part[k] *= part[k + width];
+    }
+    return part[0];
+  }
+
+  template<class Value, class Load>
+  Value product_four(SizeT first, SizeT end, const Load& value) {
+    Value a(1), b(1), c(1), d(1);
+    SizeT i = first;
+    for (; end - i >= 4; i += 4) {
+      a *= value(i);
+      b *= value(i + 1);
+      c *= value(i + 2);
+      d *= value(i + 3);
+    }
+    for (; i < end; ++i) a *= value(i);
+    return (a * b) * (c * d);
+  }
+
+  template<class Value, class Load>
+  Value product_range(SizeT first, SizeT end, SizeT serialLimit, const Load& value, std::false_type) {
+    if (end - first < serialLimit) return product_serial<Value>(first, end, value);
+    Value part[productLanes];
+#pragma GCC unroll 16
+    for (int k = 0; k < productLanes; ++k) part[k] = Value(1);
+    const SizeT whole = end - (end - first) % productLanes;
+    product_lanes(part, first, whole, value);
+    const Value lanes = product_combine(part);
+    if (whole == end) return lanes;
+    return lanes * product_four<Value>(whole, end, value);
+  }
+
+  template<class Value, int N>
+  bool product_all_finite(const Value (&part)[N]) {
+    auto keep = product_finite_mask(part[0]);
+#pragma GCC unroll 16
+    for (int k = 1; k < N; ++k) keep &= product_finite_mask(part[k]);
+    return keep != 0;
+  }
+
+  // The same products as the range above (see ProductLazy). The partial
+  // products are checked after every block of productBlockSize values, so a
+  // missing value costs that block again, not the whole range.
+  constexpr SizeT productBlockSize = 1024;
+  static_assert(productBlockSize % productLanes == 0, "blocks must hold whole groups of lanes");
+  // Sparse missing values seldom fill this many blocks in a row: a block of
+  // 1024 values with one missing in 3000 has a missing value 29% of the time.
+  // Complex data give up sooner: a plain pass through missing values is slow
+  // there (see product_nan), and skipping them costs about 1.6 times a plain
+  // pass, where real data pay about 4 times.
+  template<class Value>
+  constexpr int productMissingRun = std::is_arithmetic<Value>::value ? 8 : 2;
+
+  template<class Value, class Plain, class Skip>
+  Value product_range(SizeT first, SizeT end, SizeT serialLimit, const ProductLazy<Plain, Skip>& lazy, std::false_type) {
+    if (end - first < serialLimit) {
+      const Value product = product_serial<Value>(first, end, lazy.plain);
+      if (product_finite(product)) return product;
+      return product_serial<Value>(first, end, lazy.skip);
+    }
+    Value part[productLanes];
+#pragma GCC unroll 16
+    for (int k = 0; k < productLanes; ++k) part[k] = Value(1);
+    const SizeT whole = end - (end - first) % productLanes;
+    // Once set, the rest skips missing values at once instead of trying
+    // every block twice. Set when a block still has a nonfinite partial
+    // product after skipping its missing values (an overflow: the product is
+    // not finite), or after productMissingRun blocks in a row held missing
+    // values (dense missing data, where every block is multiplied twice).
+    bool masked = false;
+    int run = 0;
+    for (SizeT i = first; i < whole;) {
+      const SizeT stop = masked ? whole : i + std::min(productBlockSize, whole - i);
+      if (masked) {
+        product_lanes(part, i, stop, lazy.skip);
+      } else {
+        Value saved[productLanes];
+#pragma GCC unroll 16
+        for (int k = 0; k < productLanes; ++k) saved[k] = part[k];
+        product_lanes(part, i, stop, lazy.plain);
+        if (product_all_finite(part)) {
+          run = 0;
+        } else {
+#pragma GCC unroll 16
+          for (int k = 0; k < productLanes; ++k) part[k] = saved[k];
+          product_lanes(part, i, stop, lazy.skip);
+          masked = ++run == productMissingRun<Value> || !product_all_finite(part);
+        }
+      }
+      i = stop;
+    }
+    const Value lanes = product_combine(part);
+    if (whole == end) return lanes;
+    if (masked) return lanes * product_four<Value>(whole, end, lazy.skip);
+    Value rest = product_four<Value>(whole, end, lazy.plain);
+    if (!product_finite(rest)) rest = product_four<Value>(whole, end, lazy.skip);
+    return lanes * rest;
+  }
+
+  // Run work(0) ... work(count - 1) on the threads. PRODUCT's exception guard
+  // observes only the calling thread: collect the exceptions of the workers,
+  // leaving their previous flags intact.
+  template<class Work>
+  void product_parallel_for(SizeT count, int threads, const Work& work) {
+    if (threads == 1) {
+      for (SizeT i = 0; i < count; ++i) work(i);
+      return;
+    }
+    constexpr int mask = FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW;
+    int raised = 0;
+    TRACEOMP(__FILE__, __LINE__)
+#pragma omp parallel num_threads(threads) reduction(|:raised)
+    {
+      std::fexcept_t saved;
+      std::fegetexceptflag(&saved, mask);
+      std::feclearexcept(mask);
+#pragma omp for
+      for (OMPInt i = 0; i < static_cast<OMPInt>(count); ++i) work(i);
+      raised |= std::fetestexcept(mask);
+      std::fesetexceptflag(&saved, mask);
+    }
+    if (raised) std::feraiseexcept(raised);
+  }
+
+  // Chunks of a fixed size, combined in order: the threads share them, and
+  // the product is the same on any number of threads (chunks sized by the
+  // thread count would round, and overflow, differently on each).
+  constexpr SizeT productChunkSize = 16 * productBlockSize;
+  static_assert(productChunkSize % productBlockSize == 0, "chunks must hold whole blocks");
+
+  template<class Value, class RangeProduct>
+  Value product_chunks(SizeT count, const RangeProduct& multiply) {
+    const SizeT chunks = (count + productChunkSize - 1) / productChunkSize;
+    if (chunks == 1) return multiply(0, count);
+
+    std::vector<Value> partials(chunks);
+    const int threads = static_cast<int>(std::min<SizeT>(parallelize(count), chunks));
+    product_parallel_for(chunks, threads, [&](SizeT i) {
+      const SizeT first = i * productChunkSize;
+      partials[i] = multiply(first, std::min(first + productChunkSize, count));
+    });
+    Value product = partials[0];
+    for (SizeT i = 1; i < chunks; ++i) product = product_multiply(product, partials[i]);
+    return product;
+  }
+
+  // The product of each contiguous line. Lines are independent: many lines
+  // share the threads, and each line gives the same result on any number.
+  template<class Value, class Load>
+  void product_reduce_lines(Value* dest, SizeT lines, SizeT length, int threads, SizeT serialLimit, const Load& value) {
+    const auto line = [&](SizeT i) {
+      dest[i] = product_range<Value>(i * length, (i + 1) * length, serialLimit, value, std::is_integral<Value>());
+    };
+    product_parallel_for(lines, threads, line);
+  }
+
+  template<class Value, class Load>
+  void product_lines(Value* dest, SizeT lines, SizeT length, int threads, SizeT serialLimit, const Load& value) {
+    if (length >= serialLimit) return product_reduce_lines(dest, lines, length, threads, serialLimit, value);
+    // Blocks of short lines (about productBlockSize values) share the threads.
+    const SizeT block = std::max<SizeT>(4, productBlockSize / length);
+    const SizeT blocks = (lines + block - 1) / block;
+    product_parallel_for(blocks, static_cast<int>(std::min<SizeT>(threads, blocks)), [&](SizeT b) {
+      product_short_lines(dest, b * block, std::min(lines, (b + 1) * block), length, value);
+    });
+  }
+
+  constexpr SizeT productProbeSize = 64;
+
+  // Whether some value of first ... end - 1 is missing.
+  template<class Value, class Load>
+  bool product_missing(SizeT first, SizeT end, const Load& value) {
+    auto keep = product_finite_mask(Value(1));
+    for (SizeT i = first; i < end; ++i) keep &= product_finite_mask(value(i));
+    return !keep;
+  }
+
+  // /NAN along contiguous lines (see ProductLazy), a block of lines (about
+  // productBlockSize values) at a time: multiply them plainly, then again
+  // those whose product is not finite, one by one if they are few, else all.
+  // Testing every line as it is multiplied would cost short lines more.
+  // Chunks of blocks share the threads, and as in product_range the rest of
+  // a chunk skips missing values at once after productMissingRun blocks in a
+  // row with missing values. A complex chunk skips them from its start if
+  // its first productMissingRun blocks have missing values, tested on their
+  // input just before multiplying it: a plain pass through missing complex
+  // values is slow (see product_nan), much slower than the test, while real
+  // values cost no more there than in the test. The input alone decides,
+  // and a line gives the same result on any number of threads.
+  template<class Value, class Plain, class Skip>
+  void product_lines(Value* dest, SizeT lines, SizeT length, int threads, SizeT serialLimit,
+                     const ProductLazy<Plain, Skip>& lazy) {
+    // Long lines check one block at a time already.
+    if (length > productBlockSize)
+      return product_reduce_lines(dest, lines, length, threads, serialLimit, lazy);
+    const auto multiply = [&](SizeT first, SizeT end, const auto& value) {
+      if (length < serialLimit) return product_short_lines(dest, first, end, length, value);
+      for (SizeT i = first; i < end; ++i)
+        dest[i] = product_range<Value>(i * length, (i + 1) * length, serialLimit, value, std::false_type());
+    };
+    // Multiply plainly; whether every product is finite.
+    const auto finite = [&](SizeT first, SizeT end) {
+      if (length >= serialLimit) {
+        multiply(first, end, lazy.plain);
+        return !product_missing<Value>(first, end, [&](SizeT i) { return dest[i]; });
+      }
+      auto keep = product_finite_mask(Value(1));
+      product_short_lines(dest, first, end, length, lazy.plain, [&](const Value& p) { keep &= product_finite_mask(p); });
+      return keep != 0;
+    };
+    const SizeT block = productBlockSize / length;
+    const SizeT chunk = block * (productChunkSize / productBlockSize);
+    const SizeT chunks = (lines + chunk - 1) / chunk;
+    // Only a missing value among the first values of a chunk tests its blocks.
+    product_parallel_for(chunks, static_cast<int>(std::min<SizeT>(threads, chunks)), [&](SizeT c) {
+      const SizeT start = c * chunk;
+      const SizeT last = std::min(lines, start + chunk);
+      if (!std::is_arithmetic<Value>::value && product_missing<Value>(
+            start * length, std::min(last * length, start * length + productProbeSize), lazy.plain)) {
+        SizeT first = start;
+        int dense = 0;
+        for (; first < last && dense < productMissingRun<Value>; first += block, ++dense)
+          if (!product_missing<Value>(first * length, std::min(last, first + block) * length, lazy.plain)) break;
+        if (dense == productMissingRun<Value> || first >= last) return multiply(start, last, lazy.skip);
+      }
+      int run = 0;
+      for (SizeT first = start; first < last; first += block) {
+        if (run == productMissingRun<Value>) return multiply(first, last, lazy.skip);
+        const SizeT end = std::min(last, first + block);
+        if (finite(first, end)) {
+          run = 0;
+          continue;
+        }
+        SizeT missing = 0;
+        for (SizeT i = first; i < end; ++i) missing += !product_finite(dest[i]);
+        run = missing ? run + 1 : 0;
+        if (missing > (end - first) / 8) {
+          multiply(first, end, lazy.skip);
+        } else if (missing) {
+          for (SizeT i = first; i < end; ++i)
+            if (!product_finite(dest[i])) multiply(i, i + 1, lazy.skip);
+        }
+      }
+    });
+  }
+
+  // Calls work(std::integral_constant<int, Stride>()) for a stride short
+  // enough to keep a row in registers, else work(std::integral_constant<int, 0>()).
+  template<bool Cumulative, int Stride = 2, class Work>
+  std::enable_if_t<(Stride > (Cumulative ? 4 : 8))> product_with_stride(SizeT, const Work& work) {
+    work(std::integral_constant<int, 0>());
+  }
+
+  template<bool Cumulative, int Stride = 2, class Work>
+  std::enable_if_t<(Stride <= (Cumulative ? 4 : 8))> product_with_stride(SizeT stride, const Work& work) {
+    if (stride == Stride) return work(std::integral_constant<int, Stride>());
+    product_with_stride<Cumulative, Stride + 1>(stride, work);
+  }
+
+  // A fresh slab starts each running product at its first factor (times one,
+  // for a reduction): filling the accumulators with one instead becomes a
+  // call to memset_pattern16 per slab on macOS. A later span continues from
+  // the previous output row.
+  template<bool Cumulative, bool Fresh, class Value, class Load, int Stride>
+  void product_rows_run(Value* dest, SizeT out, SizeT row, SizeT end, SizeT, const Load& value,
+                        std::integral_constant<int, Stride>) {
+    Value product[Stride];
+#pragma GCC unroll 8
+    for (int j = 0; j < Stride; ++j) {
+      if (Fresh) {
+        product[j] = Cumulative ? value(row + j) : product_one_times(value(row + j));
+        if (Cumulative) dest[row + j] = product[j];
+      } else {
+        product[j] = Cumulative ? dest[row - Stride + j] : dest[out + j];
+      }
+    }
+    if (Fresh) row += Stride;
+    for (; row < end; row += Stride) {
+#pragma GCC unroll 8
+      for (int j = 0; j < Stride; ++j) {
+        product[j] = product_multiply(product[j], value(row + j));
+        if (Cumulative) dest[row + j] = product[j];
+      }
+    }
+    if (!Cumulative) {
+#pragma GCC unroll 8
+      for (int j = 0; j < Stride; ++j) dest[out + j] = product[j];
+    }
+  }
+
+  template<bool Cumulative, class Value, class Load>
+  void product_rows_run(Value* dest, SizeT out, SizeT row, SizeT end, SizeT stride, const Load& value,
+                        std::integral_constant<int, 0>) {
+    // Complex prefixes up to stride 31 also stay in registers below: a store
+    // and a load of each one on its chain cost more than the stores lost in
+    // storage order, and leave the speed to how loads are predicted to alias.
+    if (Cumulative && stride >= (std::is_arithmetic<Value>::value ? 16 : 32)) {
+      // Write wide prefixes in storage order so stores stay contiguous.
+      for (SizeT i = row; i < end; ++i) dest[i] = product_multiply(dest[i - stride], value(i));
+      return;
+    }
+    // Keep each running product in a register for four rows: one row at a
+    // time, a store and a load of it lie on the chain of multiplications.
+    const SizeT batchEnd = end - ((end - row) / stride % 4) * stride;
+    for (; row < batchEnd; row += 4 * stride) {
+      Value* running = Cumulative ? dest + row - stride : dest + out;
+      for (SizeT j = 0; j < stride; ++j) {
+        Value product = running[j];
+        for (SizeT k = 0; k < 4; ++k) {
+          const SizeT i = row + k * stride + j;
+          product = product_multiply(product, value(i));
+          if (Cumulative) dest[i] = product;
+        }
+        if (!Cumulative) running[j] = product;
+      }
+    }
+    for (; row < end; row += stride) {
+      const Value* running = Cumulative ? dest + row - stride : dest + out;
+      Value* next = Cumulative ? dest + row : dest + out;
+      for (SizeT j = 0; j < stride; ++j) next[j] = product_multiply(running[j], value(row + j));
+    }
+  }
+
+  // Rows [row, end) of the slab that starts at element start. Its first row
+  // starts the running products.
+  template<bool Cumulative, class Value, class Load>
+  void product_rows_part(Value* dest, SizeT start, SizeT out, SizeT row, SizeT end, SizeT stride,
+                         const Load& value, std::integral_constant<int, 0> wide) {
+    if (row == start) {
+      if (Cumulative) {
+        for (SizeT j = 0; j < stride; ++j) dest[start + j] = value(start + j);
+        row += stride;
+      } else {
+        std::fill_n(dest + out, stride, Value(1));
+      }
+    }
+    product_rows_run<Cumulative>(dest, out, row, end, stride, value, wide);
+  }
+
+  // Intersect [first, last) with each slab it touches. Wide rows keep their
+  // running products in the output array between groups of rows.
+  template<bool Cumulative, class Value, class Load>
+  PRODUCT_NOINLINE void product_rows_span(Value* dest, SizeT first, SizeT last, SizeT slab, SizeT stride,
+                                          const Load& value, std::integral_constant<int, 0> wide) {
+    const SizeT begin = first - first % slab;
+    for (SizeT start = begin, out = begin / slab * stride; start < last; start += slab, out += stride)
+      product_rows_part<Cumulative>(dest, start, out, std::max(first, start), std::min(last, start + slab),
+                                    stride, value, wide);
+  }
+
+  // Short rows fit in registers. Peel a partial slab at each end so the
+  // inner loop for whole slabs starts with fresh accumulators every time.
+  template<bool Cumulative, class Value, class Load, int Stride>
+  PRODUCT_NOINLINE void product_rows_span(Value* dest, SizeT first, SizeT last, SizeT slab, SizeT stride,
+                                          const Load& value, std::integral_constant<int, Stride> narrow) {
+    SizeT out = first / slab * Stride;
+    const SizeT offset = first % slab;
+    if (offset) {
+      const SizeT end = std::min(last, first - offset + slab);
+      product_rows_run<Cumulative, false>(dest, out, first, end, stride, value, narrow);
+      if (end == last) return;
+      first = end;
+      out += Stride;
+    }
+    const SizeT wholeEnd = last - last % slab;
+    for (; first < wholeEnd; first += slab, out += Stride)
+      product_rows_run<Cumulative, true>(dest, out, first, first + slab, stride, value, narrow);
+    if (first < last)
+      product_rows_run<Cumulative, true>(dest, out, first, last, stride, value, narrow);
+  }
+
+  template<bool Cumulative, class Value, class Load>
+  void product_rows(Value* dest, SizeT count, SizeT length, SizeT stride, const Load& value) {
+    product_with_stride<Cumulative>(stride, [&](auto narrow) {
+      product_rows_span<Cumulative>(dest, 0, count, stride * length, stride, value, narrow);
+    });
+  }
+
+  // /NAN along strided lines (see ProductLazy), a span at a time: a block of
+  // rows of a slab, or whole slabs adding up to about a block. A missing
+  // value costs its span again, not the rest of its line, which for complex
+  // data would multiply a NaN all along (see product_nan). The lines of a
+  // span whose running product is not finite are multiplied again, skipping
+  // missing values: one by one if they are few (a strided line alone touches
+  // a cache line per element), else all with the vector code. As for
+  // contiguous data, an overflow in a retried span or productMissingRun
+  // consecutive retries makes the rest filter missing values from the start.
+  template<bool Cumulative, class Value, class Plain, class Skip>
+  void product_rows(Value* dest, SizeT count, SizeT length, SizeT stride, const ProductLazy<Plain, Skip>& lazy) {
+    product_with_stride<Cumulative>(stride, [&](auto narrow) {
+      const SizeT slab = stride * length;
+      // About productBlockSize values, and enough rows that checking and
+      // saving the running products of wide rows costs little. A span of
+      // cumulative lines starts from the products the span before has just
+      // stored, which costs about as much as multiplying 200 values: their
+      // spans are longer.
+      const SizeT size = Cumulative ? productChunkSize : productBlockSize;
+      const SizeT block = std::max<SizeT>(size / stride, 64) * stride;
+      const SizeT slabs = slab < block ? block / slab : 1;
+      std::vector<Value> saved(!Cumulative && block < slab ? stride : 0);
+      int run = 0;
+      for (SizeT first = 0; first < count;) {
+        const SizeT start = first - first % slab;
+        const SizeT last = slab < block ? std::min(count, first + slabs * slab) : std::min(first + block, start + slab);
+        // A plain pass can propagate a missing complex factor down a whole
+        // line. If both halves of a short input probe contain missing values,
+        // filter this span on the first pass. A clean probe still uses the
+        // output check below, so a missing factor anywhere is handled.
+        if (!std::is_arithmetic<Value>::value && stride >= productProbeSize && last - first >= productBlockSize) {
+          const SizeT middle = first + productProbeSize / 2;
+          if (product_missing<Value>(first, middle, lazy.plain) &&
+              product_missing<Value>(middle, first + productProbeSize, lazy.plain)) {
+            product_rows_span<Cumulative>(dest, first, last, slab, stride, lazy.skip, narrow);
+            first = last;
+            run = 0;
+            continue;
+          }
+        }
+        // Within a slab, the products of the rows before the span.
+        if (!Cumulative && first != start) std::copy_n(dest + start / length, stride, saved.begin());
+        product_rows_span<Cumulative>(dest, first, last, slab, stride, lazy.plain, narrow);
+        bool missing = false;
+        bool overflow = false;
+        for (SizeT begin = start, out = start / length; begin < last; begin += slab, out += stride) {
+          const SizeT row = std::max(first, begin);
+          const SizeT end = std::min(last, begin + slab);
+          Value* ends = dest + (Cumulative ? end - stride : out);
+          SizeT lines = 0;
+          for (SizeT j = 0; j < stride; ++j) lines += !product_finite(ends[j]);
+          if (!lines) continue;
+          missing = true;
+          if (lines > stride / 8) {
+            if (!Cumulative && row != begin) std::copy(saved.begin(), saved.end(), dest + out);
+            product_rows_span<Cumulative>(dest, row, end, slab, stride, lazy.skip, narrow);
+          } else {
+            for (SizeT j = 0; j < stride; ++j) {
+              if (product_finite(ends[j])) continue;
+              SizeT i = row + j;
+              Value product(1);
+              if (row != begin) {
+                product = Cumulative ? dest[i - stride] : saved[j];
+              } else if (Cumulative) {
+                product = dest[i] = lazy.skip(i);
+                i += stride;
+              }
+              for (; i < end; i += stride) {
+                product = product_multiply(product, lazy.skip(i));
+                if (Cumulative) dest[i] = product;
+              }
+              if (!Cumulative) ends[j] = product;
+            }
+          }
+          for (SizeT j = 0; j < stride; ++j) overflow |= !product_finite(ends[j]);
+        }
+        first = last;
+        run = missing ? run + 1 : 0;
+        if (overflow || run == productMissingRun<Value>) {
+          if (first < count) product_rows_span<Cumulative>(dest, first, count, slab, stride, lazy.skip, narrow);
+          break;
+        }
+      }
+    });
+  }
+
+  template<class Value, class Load>
+  Value product_prefix(Value* dest, SizeT first, SizeT length, const Load& value) {
+    Value prefix = dest[first] = value(first);
+    for (SizeT i = first + 1; i < first + length; ++i) {
+      prefix = product_multiply(prefix, value(i));
+      dest[i] = prefix;
+    }
+    return prefix;
+  }
+
+  template<class Value, class Load>
+  void product_prefixes(Value* dest, SizeT count, SizeT length, const Load& value) {
+    for (SizeT first = 0; first < count; first += length)
+      product_prefix(dest, first, length, value);
+  }
+
+  // Check the ends of a block of short prefixes together. All inputs remain
+  // available here because in-place prefixes always use the masked kernel.
+  // As in product_range, the rest skips missing values at once after
+  // productMissingRun blocks in a row with missing values.
+  template<int Length, class Value, class Plain, class Skip>
+  void product_short_prefixes(Value* dest, SizeT count, const ProductLazy<Plain, Skip>& lazy) {
+    constexpr SizeT block = productBlockSize / Length * Length;
+    int run = 0;
+    for (SizeT first = 0; first < count; first += block) {
+      if (run == productMissingRun<Value>) {
+        for (SizeT i = first; i < count; i += Length) product_prefix(dest, i, Length, lazy.skip);
+        return;
+      }
+      const SizeT end = first + std::min(block, count - first);
+      bool clean = true;
+      for (SizeT i = first; i < end; i += Length)
+        clean &= product_finite(product_prefix(dest, i, Length, lazy.plain));
+      run = clean ? 0 : run + 1;
+      if (!clean) {
+        for (SizeT i = first; i < end; i += Length)
+          product_prefix(dest, i, Length, lazy.skip);
+      }
+    }
+  }
+
+  template<class Value, class Plain, class Skip>
+  void product_prefixes(Value* dest, SizeT count, SizeT length, const ProductLazy<Plain, Skip>& lazy) {
+    switch (length) {
+    case 2: return product_short_prefixes<2>(dest, count, lazy);
+    case 3: return product_short_prefixes<3>(dest, count, lazy);
+    case 4: return product_short_prefixes<4>(dest, count, lazy);
+    case 5: return product_short_prefixes<5>(dest, count, lazy);
+    case 6: return product_short_prefixes<6>(dest, count, lazy);
+    case 7: return product_short_prefixes<7>(dest, count, lazy);
+    case 8: return product_short_prefixes<8>(dest, count, lazy);
+    }
+    // Medium-length lines fit in a block. Check just their final prefix, and
+    // count blocks of lines in a row with missing values (see above).
+    const SizeT block = productBlockSize / length * length;
+    int run = 0;
+    for (SizeT start = 0; start < count; start += block) {
+      const SizeT end = start + std::min(block, count - start);
+      if (run == productMissingRun<Value>) {
+        for (SizeT first = start; first < count; first += length) product_prefix(dest, first, length, lazy.skip);
+        return;
+      }
+      bool clean = true;
+      for (SizeT first = start; first < end; first += length) {
+        if (product_finite(product_prefix(dest, first, length, lazy.plain))) continue;
+        clean = false;
+        product_prefix(dest, first, length, lazy.skip);
+      }
+      run = clean ? 0 : run + 1;
+    }
+  }
+
+  template<class Result, class Input, class Factor>
+  BaseGDL* product_result(EnvT* e, Input* src, DLong dim, bool cumulative, Factor factor, bool reuse = true) {
+    using Value = typename Result::Ty;
+    const SizeT count = src->N_Elements();
+    constexpr SizeT serialLimit = sizeof(typename Input::Ty) == 4 ? 32 : 64;
+    const auto value = product_loader<Value>(&(*src)[0], factor);
+    if (!dim && !cumulative) {
+      const auto reduce = [&](SizeT first, SizeT end) {
+        return product_range<Value>(first, end, serialLimit, value, std::is_integral<Value>());
+      };
+      if (count < serialLimit) return new Result(reduce(0, count));
+      return new Result(product_chunks<Value>(count, reduce));
+    }
+
+    dimension shape = src->Dim();
+    const SizeT stride = dim ? shape.Stride(dim - 1) : 1;
+    const SizeT slab = dim ? shape.Stride(dim) : count;
+    const SizeT length = slab / stride;
+    if (!cumulative) shape.Remove(dim - 1);
+    if (cumulative && count == 1) shape = dimension();
+
+    // IDL reuses same-type temporaries, including mapped SHMVAR() views.
+    std::unique_ptr<Result, GDLValueDeleter> result;
+    if (reuse && cumulative && std::is_same<Input, Result>::value && e->StealLocalPar(0)) {
+      BaseGDL* input = src;
+      result.reset(static_cast<Result*>(input));
+      result->SetDim(shape);
     } else {
-      if (!omitNaN) {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(*:prod)
-          for (OMPInt i = 0; i < nEl; ++i) prod *= (*src)[ i];
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(*:prod)
-          for (OMPInt i = 0; i < nEl; ++i) if (std::isfinite((*src)[ i])) prod *= (*src)[ i];
-      }
+      result.reset(new Result(shape, BaseGDL::NOZERO));
     }
-    return new T(prod);
-  }
-
-  template<>
-  BaseGDL* product_template(DComplexGDL* src, bool omitNaN) {
-    SizeT nEl = src->N_Elements();
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      DComplexGDL::Ty prod = 1;
-      if (!omitNaN) {
-        for (SizeT i = 0; i < nEl; ++i) prod *= (*src)[ i];
+    auto* dest = &(*result)[0];
+    if (!cumulative) {
+      if (stride == 1) {
+        const SizeT lines = count / length;
+        const int threads = static_cast<int>(std::min<SizeT>(parallelize(count), lines));
+        product_lines(dest, lines, length, threads, serialLimit, value);
       } else {
-        for (SizeT i = 0; i < nEl; ++i) MultOmitNaN(prod, (*src)[ i]);
+        product_rows<false>(dest, count, length, stride, value);
       }
-      return new DComplexGDL(prod);
+    } else if (stride != 1) {
+      product_rows<true>(dest, count, length, stride, value);
     } else {
-        DFloat prodr = 1;
-        DFloat prodi = 1;
-        if (!omitNaN) {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(*:prodr,prodi)
-          for (OMPInt i = 0; i < nEl; ++i) {
-            prodr *= (*src)[i].real();
-            prodi *= (*src)[i].imag();
-          }
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(*:prodr,prodi)
-          for (OMPInt i = 0; i < nEl; ++i) {
-            prodr *= (std::isfinite((*src)[i].real())) ? (*src)[i].real() : 1;
-            prodi *= (std::isfinite((*src)[i].imag())) ? (*src)[i].imag() : 1;
-        }
+      product_prefixes(dest, count, length, value);
     }
-      return new DComplexGDL(std::complex<DFloat>(prodr,prodi));
-    }
+    return result.release();
   }
 
-  template<>
-  BaseGDL* product_template(DComplexDblGDL* src, bool omitNaN) {
-    SizeT nEl = src->N_Elements();
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      DComplexDblGDL::Ty prod = 1;
-      if (!omitNaN) {
-        for (SizeT i = 0; i < nEl; ++i) prod *= (*src)[ i];
-      } else {
-        for (SizeT i = 0; i < nEl; ++i) MultOmitNaN(prod, (*src)[ i]);
-      }
-      return new DComplexDblGDL(prod);
-    } else {
-      DDouble prodr = 1;
-      DDouble prodi = 1;
-      if (!omitNaN) {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(*:prodr,prodi)
-          for (OMPInt i = 0; i < nEl; ++i) {
-          prodr *= (*src)[i].real();
-          prodi *= (*src)[i].imag();
-        }
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS) reduction(*:prodr,prodi)
-          for (OMPInt i = 0; i < nEl; ++i) {
-          prodr *= (std::isfinite((*src)[i].real())) ? (*src)[i].real() : 1;
-          prodi *= (std::isfinite((*src)[i].imag())) ? (*src)[i].imag() : 1;
-        }
-      }
-      return new DComplexDblGDL(std::complex<DDouble>(prodr, prodi));
+  template<class Factor>
+  struct ProductIsLazy : std::false_type {};
+  template<class Plain, class Skip>
+  struct ProductIsLazy<ProductLazy<Plain, Skip>> : std::true_type {};
+
+  // /NAN must not report an exception that skipping the missing values would
+  // not raise. Finiteness tests can raise FE_INVALID on a quiet NaN (see
+  // product_finite_mask). The speculative pass of a lazy product multiplies
+  // the missing values too: Inf * 0, and for complex data the finite part of
+  // a missing value, which can overflow or underflow. Multiplying finite
+  // values raises FE_INVALID only after an overflow, so FE_INVALID without an
+  // overflow is cleared. Any other doubtful exception is settled by computing
+  // again from a copy without the missing values, if there are any.
+  // calculate(input, factor, reuse) returns the product.
+  template<class Input, class Calculate, class Factor>
+  BaseGDL* product_nan(Input* src, const Calculate& calculate, Factor factor, bool inPlace) {
+    using Value = typename Input::Ty;
+    constexpr int mask = FE_INVALID | FE_OVERFLOW | FE_UNDERFLOW;
+    // Real arithmetic on Inf and NaN raises no range error, and skipping the
+    // missing values makes every other multiplication too.
+    constexpr int doubtful = Input::IS_COMPLEX && ProductIsLazy<Factor>::value ? mask : FE_INVALID;
+    std::fexcept_t saved;
+    std::fegetexceptflag(&saved, mask);
+    std::unique_ptr<BaseGDL, GDLValueDeleter> result(calculate(src, factor, true));
+    int raised = std::fetestexcept(mask);
+    if ((raised & FE_INVALID) && !(raised & FE_OVERFLOW)) {
+      std::fesetexceptflag(&saved, FE_INVALID);
+      raised &= ~FE_INVALID;
     }
-  }
-  
-  template<typename T>
-  BaseGDL* product_cu_template(T* res, bool omitNaN) {
-    SizeT nEl = res->N_Elements();
-    if (omitNaN) {
-      for (SizeT i = 0; i < nEl; ++i)
-        Nan2One((*res)[i]);
-    }
-    for (SizeT i = 1, ii = 0; i < nEl; ++i, ++ii)
-      (*res)[i] *= (*res)[ii];
-    return res;
-  }
-
-  // product over one dim
-
-  template< typename T>
-  BaseGDL* product_over_dim_template(T* src,
-    const dimension& srcDim,
-    SizeT prodDimIx,
-    bool omitNaN) {
-    SizeT nEl = src->N_Elements();
-
-    // get dest dim and number of products
-    dimension destDim = srcDim;
-    SizeT nProd = destDim.Remove(prodDimIx);
-
-    T* res = new T(destDim, BaseGDL::INDGEN,1,0);
-
-    // prodStride is also the number of linear src indexing
-    SizeT prodStride = srcDim.Stride(prodDimIx);
-    SizeT outerStride = srcDim.Stride(prodDimIx + 1);
-	//compare prodStride and nEl/outerStride. Use best suited method, one uses expensive integer division times nEl/outerStride the other a test x prodStride.
-	// estimated ratio is ~20 times faster for the test
-	if (2 * outerStride > 20 * nEl / outerStride + prodStride) { // outerStride tests +outerStride ops
-      if (omitNaN) {
-        for (SizeT o = 0, k = 0; o < nEl; o += outerStride, ++k) {
-          SizeT jump = k*prodStride; //there is an obvious optimisation for sumDimIx=0 where j=0 always. Strangely, it seems ineffective and has been dropped.
-          for (SizeT i = 0, j = 0; i < outerStride; ++i, ++j) {
-            if (j >= prodStride) j = 0; //this is so much better than slow integer divides or %
-            MultOmitNaN((*res)[j + jump] , (*src)[ i + o]);
-          }
-        }
-      } else {
-        for (SizeT o = 0, k = 0; o < nEl; o += outerStride, ++k) {
-          SizeT jump = k*prodStride; //there is an obvious optimisation for sumDimIx=0 where j=0 always. Strangely, it seems ineffective and has been dropped.
-          for (SizeT i = 0, j = 0; i < outerStride; ++i, ++j) {
-            if (j >= prodStride) j = 0; //this is so much better than slow integer divides or %
-            (*res)[j + jump] *= (*src)[ i + o];
-          }
-        }
-      }
-  } else {
-	SizeT prodLimit = nProd * prodStride;
-	if (omitNaN) {
-	  for (SizeT o = 0; o < nEl; o += outerStride) {
-		SizeT rIx = (o / outerStride) * prodStride;
-		for (SizeT i = 0; i < prodStride; ++i) {
-		  SizeT oi = o + i;
-		  SizeT oiLimit = prodLimit + oi;
-		  for (SizeT s = oi; s < oiLimit; s += prodStride) MultOmitNaN((*res)[ rIx], (*src)[ s]);
-		  ++rIx;
-		}
-	  }
-	} else {
-	  for (SizeT o = 0; o < nEl; o += outerStride) {
-		SizeT rIx = (o / outerStride) * prodStride;
-		for (SizeT i = 0; i < prodStride; ++i) {
-		  SizeT oi = o + i;
-		  SizeT oiLimit = prodLimit + oi;
-		  for (SizeT s = oi; s < oiLimit; s += prodStride) (*res)[ rIx] *= (*src)[ s];
-		  ++rIx;
-		}
-          }
-        }
-      }
-    return res;
-  }
-
-  // cumulative over one dim
-
-  template< typename T>
-  BaseGDL* product_over_dim_cu_template(T* res,
-    SizeT sumDimIx,
-    bool omitNaN) {
-    SizeT nEl = res->N_Elements();
-    const dimension& resDim = res->Dim();
-    if (omitNaN) {
-      for (SizeT i = 0; i < nEl; ++i)
-        Nan2One((*res)[i]);
-    }
-    SizeT cumStride = resDim.Stride(sumDimIx);
-    SizeT outerStride = resDim.Stride(sumDimIx + 1);
-    for (SizeT o = 0; o < nEl; o += outerStride) {
-      SizeT cumLimit = o + outerStride;
-      for (SizeT i = o + cumStride, ii = o; i < cumLimit; ++i, ++ii)
-        (*res)[ i] *= (*res)[ ii];
-    }
-    return res;
+    // A stolen input is gone (and skipped its missing values): keep the flags.
+    if (!(raised & doubtful) || inPlace) return result.release();
+    // With no missing value, every multiplication was genuine.
+    const SizeT count = src->N_Elements();
+    const Value* data = &(*src)[0];
+    if (std::all_of(data, data + count, [](Value x) { return product_finite(x); }))
+      return result.release();
+    // For the exact exceptions, multiply a copy with the missing values
+    // replaced by one, with the plain kernel, which tests nothing.
+    result.reset();
+    auto filtered = std::make_unique<Input>(src->Dim(), BaseGDL::NOZERO);
+    std::transform(data, data + count, &(*filtered)[0], [](Value x) { return product_factor(x); });
+    std::fesetexceptflag(&saved, mask);
+    return calculate(filtered.get(), [](Value x) { return x; }, false);
   }
 
   BaseGDL* product_fun(EnvT* e) {
-	// PRODUCT is watched for overflows
-	std::unique_ptr<ReportFPExceptionsGuard> p=GDLStartAutoStopRegisteringFPExceptions(); //stops monitoring when exiting from here
-	
-    SizeT nParam = e->NParam(1);
+    GDLStartRegisteringFPExceptions();
+    ReportFPExceptionsGuard fpExceptions;
+    const SizeT nParam = e->NParam(1);
+    BaseGDL* src = e->GetParDefined(0);
+    if (src->N_Elements() == 0) e->Throw("Variable is undefined: " + e->GetParString(0));
+    if (src->Type() == GDL_STRING)
+      e->Throw("String expression not allowed in this context: " + e->GetParString(0));
 
-    BaseGDL* p0 = e->GetParDefined(0);
+    DLong dim = 0;
+    if (nParam == 2) e->AssureLongScalarPar(1, dim);
+    if (dim < 0 || static_cast<SizeT>(dim) > src->Rank())
+      e->Throw("Array must have " + i2s(dim) + " dimensions: " + e->GetParString(0));
 
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 0)
-      e->Throw("Variable is undefined: " + e->GetParString(0));
-
-    if (p0->Type() == GDL_STRING)
-      e->Throw("String expression not allowed "
-      "in this context: " + e->GetParString(0));
-
-    static int cumIx = e->KeywordIx("CUMULATIVE");
-    static int nanIx = e->KeywordIx("NAN");
-    static int intIx = e->KeywordIx("INTEGER");
-    static int preIx = e->KeywordIx("PRESERVE_TYPE");
-    bool KwCumul = e->KeywordSet(cumIx);
-    bool KwNaN = e->BooleanKeywordAbsentOrSet(nanIx);
-    bool KwInt = e->KeywordSet(intIx);
-    bool KwPre = e->KeywordSet(preIx);
-    bool nanInt = false;
-
-    DLong sumDim = 0;
-    if (nParam == 2)
-      e->AssureLongScalarPar(1, sumDim);
-
-    if (sumDim == 0) {
-      if (!KwCumul) {
-        if (KwPre) {
-          switch (p0->Type()) {
-          case GDL_BYTE: return product_template<DByteGDL>(static_cast<DByteGDL*> (p0), nanInt);
-          case GDL_INT: return product_template<DIntGDL>(static_cast<DIntGDL*> (p0), nanInt);
-          case GDL_UINT: return product_template<DUIntGDL>(static_cast<DUIntGDL*> (p0), nanInt);
-          case GDL_LONG: return product_template<DLongGDL>(static_cast<DLongGDL*> (p0), nanInt);
-          case GDL_ULONG: return product_template<DULongGDL>(static_cast<DULongGDL*> (p0), nanInt);
-          case GDL_LONG64: return product_template<DLong64GDL>(static_cast<DLong64GDL*> (p0), nanInt);
-          case GDL_ULONG64: return product_template<DULong64GDL>(static_cast<DULong64GDL*> (p0), nanInt);
-          case GDL_FLOAT: return product_template<DFloatGDL>(static_cast<DFloatGDL*> (p0), KwNaN);
-          case GDL_DOUBLE: return product_template<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), KwNaN);
-          case GDL_COMPLEX: return product_template<DComplexGDL>(static_cast<DComplexGDL*> (p0), KwNaN);
-          case GDL_COMPLEXDBL: return product_template<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), KwNaN);
-          default: assert(false);
-          }
-        }
-
-        // Integer parts derivated from Total code by Erin Sheldon
-        // In IDL PRODUCT(), the INTEGER keyword takes precedence
-        if (KwInt) {
-          // We use GDL_LONG64 unless the input is GDL_ULONG64
-          if ((p0->Type() == GDL_LONG64) && (!KwNaN)) {
-            return product_template<DLong64GDL>
-              (static_cast<DLong64GDL*> (p0), nanInt);
-          }
-          if ((p0->Type() == GDL_ULONG64) && (!KwNaN)) {
-            return product_template<DULong64GDL>
-              (static_cast<DULong64GDL*> (p0), nanInt);
-          }
-
-          // Convert to Long64
-          DLong64GDL* p0L64 = static_cast<DLong64GDL*>
-            (p0->Convert2(GDL_LONG64, BaseGDL::COPY));
-          Guard<DLong64GDL> guard(p0L64);
-          if (KwNaN) {
-            DFloatGDL* p0f = static_cast<DFloatGDL*>
-              (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-            Guard<DFloatGDL> guard(p0f);
-            for (SizeT i = 0; i < nEl; ++i) {
-              if (!std::isfinite((*p0f)[i])) (*p0L64)[i] = 1;
-            }
-          }
-          return product_template<DLong64GDL>(p0L64, nanInt);
-        } // integer results
-
-        if (p0->Type() == GDL_DOUBLE) {
-          return product_template<DDoubleGDL>
-            (static_cast<DDoubleGDL*> (p0), KwNaN);
-        }
-        if (p0->Type() == GDL_COMPLEXDBL) {
-          return product_template<DComplexDblGDL>
-            (static_cast<DComplexDblGDL*> (p0), KwNaN);
-        }
-        if (p0->Type() == GDL_COMPLEX) {
-          DComplexDblGDL* p0D = static_cast<DComplexDblGDL*>
-            (p0->Convert2(GDL_COMPLEXDBL, BaseGDL::COPY));
-          Guard<DComplexDblGDL> p0D_guard(p0D);
-          //p0D_guard.Reset( p0D);
-          return product_template<DComplexDblGDL>(p0D, KwNaN);
-        }
-
-        DDoubleGDL* p0D = static_cast<DDoubleGDL*>
-          (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-        Guard<DDoubleGDL> p0D_guard(p0D);
-        //      p0D_guard.Reset( p0D);
-        return product_template<DDoubleGDL>(p0D, KwNaN);
-      } else { // KwCumul
-
-        if (KwPre) {
-          switch (p0->Type()) {
-          case GDL_BYTE: return product_cu_template<DByteGDL>(static_cast<DByteGDL*> (p0->Dup()), nanInt);
-          case GDL_INT: return product_cu_template<DIntGDL>(static_cast<DIntGDL*> (p0->Dup()), nanInt);
-          case GDL_UINT: return product_cu_template<DUIntGDL>(static_cast<DUIntGDL*> (p0->Dup()), nanInt);
-          case GDL_LONG: return product_cu_template<DLongGDL>(static_cast<DLongGDL*> (p0->Dup()), nanInt);
-          case GDL_ULONG: return product_cu_template<DULongGDL>(static_cast<DULongGDL*> (p0->Dup()), nanInt);
-          case GDL_LONG64: return product_cu_template<DLong64GDL>(static_cast<DLong64GDL*> (p0->Dup()), nanInt);
-          case GDL_ULONG64: return product_cu_template<DULong64GDL>(static_cast<DULong64GDL*> (p0->Dup()), nanInt);
-          case GDL_FLOAT: return product_cu_template<DFloatGDL>(static_cast<DFloatGDL*> (p0->Dup()), KwNaN);
-          case GDL_DOUBLE: return product_cu_template<DDoubleGDL>(static_cast<DDoubleGDL*> (p0->Dup()), KwNaN);
-          case GDL_COMPLEX: return product_cu_template<DComplexGDL>(static_cast<DComplexGDL*> (p0->Dup()), KwNaN);
-          case GDL_COMPLEXDBL: return product_cu_template<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0->Dup()), KwNaN);
-          default: assert(false);
-          }
-        }
-
-        // Integer parts derivated from Total code by Erin Sheldon
-        // In IDL PRODUCT(), the INTEGER keyword takes precedence
-        if (KwInt) {
-          // We use GDL_LONG64 unless the input is GDL_ULONG64
-          if ((p0->Type() == GDL_LONG64) && (!KwNaN)) {
-            return product_cu_template<DLong64GDL>
-              (static_cast<DLong64GDL*> (p0->Dup()), nanInt);
-          }
-          if ((p0->Type() == GDL_ULONG64) && (!KwNaN)) {
-            return product_cu_template<DULong64GDL>
-              (static_cast<DULong64GDL*> (p0->Dup()), nanInt);
-          }
-          // Convert to Long64
-          DLong64GDL* p0L64 = static_cast<DLong64GDL*>
-            (p0->Convert2(GDL_LONG64, BaseGDL::COPY));
-          Guard<DLong64GDL> guard(p0L64);
-          if (KwNaN) {
-            DFloatGDL* p0f = static_cast<DFloatGDL*>
-              (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-            Guard<DFloatGDL> guard(p0f);
-            for (SizeT i = 0; i < nEl; ++i) {
-              if (!std::isfinite((*p0f)[i])) (*p0L64)[i] = 1;
-            }
-          }
-          return product_cu_template<DLong64GDL>
-            (static_cast<DLong64GDL*> (p0L64->Dup()), nanInt);
-        } // integer results
-
-        // special case as GDL_DOUBLE type overrides /GDL_DOUBLE
-        if (p0->Type() == GDL_DOUBLE) {
-          return product_cu_template< DDoubleGDL>
-            (static_cast<DDoubleGDL*> (p0->Dup()), KwNaN);
-        }
-        if (p0->Type() == GDL_COMPLEXDBL) {
-          return product_cu_template< DComplexDblGDL>
-            (static_cast<DComplexDblGDL*> (p0->Dup()), KwNaN);
-        }
-        if (p0->Type() == GDL_COMPLEX) {
-          return product_cu_template< DComplexDblGDL>
-            (static_cast<DComplexDblGDL*>
-            (p0->Convert2(GDL_COMPLEXDBL, BaseGDL::COPY)), KwNaN);
-        }
-        return product_cu_template< DDoubleGDL>
-          (static_cast<DDoubleGDL*>
-          (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY)), KwNaN);
+    static const int cumIx = e->KeywordIx("CUMULATIVE");
+    static const int nanIx = e->KeywordIx("NAN");
+    static const int intIx = e->KeywordIx("INTEGER");
+    static const int preIx = e->KeywordIx("PRESERVE_TYPE");
+    const bool cumulative = e->KeywordSet(cumIx);
+    const bool nan = e->KeywordSet(nanIx);
+    const bool preserve = e->KeywordSet(preIx);
+    const bool integer = e->KeywordSet(intIx) && !preserve;
+    const auto keep = [](auto x) { return x; };
+    const auto integerInput = [&](auto* input) {
+      using Input = std::remove_pointer_t<decltype(input)>;
+      if (preserve) return product_result<Input>(e, input, dim, cumulative, keep);
+      if (integer) {
+        using Result = std::conditional_t<std::is_same<Input, DULong64GDL>::value, DULong64GDL, DLong64GDL>;
+        return product_result<Result>(e, input, dim, cumulative, keep);
       }
+      return product_result<DDoubleGDL>(e, input, dim, cumulative, keep);
+    };
+    const auto floatingInput = [&](auto* input) {
+      using Input = std::remove_pointer_t<decltype(input)>;
+      if (integer) {
+        const auto asInteger = [nan](auto x) {
+          const auto real = std::real(x);
+          return nan && !product_finite(real) ? DLong64(1) : Real2Int<DLong64>(real);
+        };
+        return product_result<DLong64GDL>(e, input, dim, cumulative, asInteger);
+      }
+      using Value = typename Input::Ty;
+      using Wide = std::conditional_t<Input::IS_COMPLEX, DComplexDblGDL, DDoubleGDL>;
+      const auto calculate = [&](Input* in, auto factor, bool reuse) {
+        if (preserve) return product_result<Input>(e, in, dim, cumulative, factor, reuse);
+        return product_result<Wide>(e, in, dim, cumulative, factor, reuse);
+      };
+      if (!nan) return calculate(input, keep, true);
+      const auto skip = [](Value x) { return product_factor(x); };
+      if (cumulative) {
+        // A stolen input is overwritten before a lazy pass could retry.
+        const bool inPlace = (preserve || std::is_same<Input, Wide>::value) && e->LocalPar(0);
+        const SizeT stride = dim ? input->Dim().Stride(dim - 1) : 1;
+        const SizeT length = dim ? input->Dim()[dim - 1] : input->N_Elements();
+        if (inPlace || (stride == 1 && (length < 2 || length > productBlockSize)))
+          return product_nan(input, calculate, skip, inPlace);
+      }
+      return product_nan(input, calculate, product_lazy([](Value x) { return x; }, skip), false);
+    };
+    const char* kind;
+    switch (src->Type()) {
+    case GDL_BYTE:       return integerInput(static_cast<DByteGDL*>(src));
+    case GDL_INT:        return integerInput(static_cast<DIntGDL*>(src));
+    case GDL_UINT:       return integerInput(static_cast<DUIntGDL*>(src));
+    case GDL_LONG:       return integerInput(static_cast<DLongGDL*>(src));
+    case GDL_ULONG:      return integerInput(static_cast<DULongGDL*>(src));
+    case GDL_LONG64:     return integerInput(static_cast<DLong64GDL*>(src));
+    case GDL_ULONG64:    return integerInput(static_cast<DULong64GDL*>(src));
+    case GDL_FLOAT:      return floatingInput(static_cast<DFloatGDL*>(src));
+    case GDL_DOUBLE:     return floatingInput(static_cast<DDoubleGDL*>(src));
+    case GDL_COMPLEX:    return floatingInput(static_cast<DComplexGDL*>(src));
+    case GDL_COMPLEXDBL: return floatingInput(static_cast<DComplexDblGDL*>(src));
+    case GDL_STRUCT: kind = "Struct"; break;
+    case GDL_PTR:    kind = "Ptr";    break;
+    case GDL_OBJ:    kind = "Object"; break;
+    default:
+      e->Throw("Numeric expression required.");
+      return nullptr;
     }
-
-    // product over sumDim
-    dimension srcDim = p0->Dim();
-    SizeT srcRank = srcDim.Rank();
-
-    if (sumDim < 1 || sumDim > srcRank)
-      e->Throw("Array must have " + i2s(sumDim) +
-      " dimensions: " + e->GetParString(0));
-
-    if (!KwCumul) {
-
-      if (KwPre) {
-        switch (p0->Type()) {
-        case GDL_BYTE: return product_over_dim_template<DByteGDL>(static_cast<DByteGDL*> (p0), srcDim, sumDim - 1, nanInt);
-        case GDL_INT: return product_over_dim_template<DIntGDL>(static_cast<DIntGDL*> (p0), srcDim, sumDim - 1, nanInt);
-        case GDL_UINT: return product_over_dim_template<DUIntGDL>(static_cast<DUIntGDL*> (p0), srcDim, sumDim - 1, nanInt);
-        case GDL_LONG: return product_over_dim_template<DLongGDL>(static_cast<DLongGDL*> (p0), srcDim, sumDim - 1, nanInt);
-        case GDL_ULONG: return product_over_dim_template<DULongGDL>(static_cast<DULongGDL*> (p0), srcDim, sumDim - 1, nanInt);
-        case GDL_LONG64: return product_over_dim_template<DLong64GDL>(static_cast<DLong64GDL*> (p0), srcDim, sumDim - 1, nanInt);
-        case GDL_ULONG64: return product_over_dim_template<DULong64GDL>(static_cast<DULong64GDL*> (p0), srcDim, sumDim - 1, nanInt);
-        case GDL_FLOAT: return product_over_dim_template<DFloatGDL>(static_cast<DFloatGDL*> (p0), srcDim, sumDim - 1, KwNaN);
-        case GDL_DOUBLE: return product_over_dim_template<DDoubleGDL>(static_cast<DDoubleGDL*> (p0), srcDim, sumDim - 1, KwNaN);
-        case GDL_COMPLEX: return product_over_dim_template<DComplexGDL>(static_cast<DComplexGDL*> (p0), srcDim, sumDim - 1, KwNaN);
-        case GDL_COMPLEXDBL: return product_over_dim_template<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0), srcDim, sumDim - 1, KwNaN);
-        default: assert(false);
-        }
-      }
-
-      // Integer parts derivated from Total code by Erin Sheldon
-      // In IDL PRODUCT(), the INTEGER keyword takes precedence
-      if (KwInt) {
-        // We use GDL_LONG64 unless the input is GDL_ULONG64
-        if ((p0->Type() == GDL_LONG64) && (!KwNaN)) {
-          return product_over_dim_template<DLong64GDL>
-            (static_cast<DLong64GDL*> (p0), srcDim, sumDim - 1, nanInt);
-        }
-        if ((p0->Type() == GDL_ULONG64) && (!KwNaN)) {
-          return product_over_dim_template<DULong64GDL>
-            (static_cast<DULong64GDL*> (p0), srcDim, sumDim - 1, nanInt);
-        }
-
-        // Conver to Long64
-        DLong64GDL* p0L64 = static_cast<DLong64GDL*>
-          (p0->Convert2(GDL_LONG64, BaseGDL::COPY));
-        Guard<DLong64GDL> guard(p0L64);
-        if (KwNaN) {
-          DFloatGDL* p0f = static_cast<DFloatGDL*>
-            (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-          Guard<DFloatGDL> guard(p0f);
-          for (SizeT i = 0; i < nEl; ++i) {
-            if (!std::isfinite((*p0f)[i])) (*p0L64)[i] = 1;
-          }
-        }
-        return product_over_dim_template<DLong64GDL>
-          (p0L64, srcDim, sumDim - 1, nanInt);
-      } // integer results
-
-      if (p0->Type() == GDL_DOUBLE) {
-        return product_over_dim_template< DDoubleGDL>
-          (static_cast<DDoubleGDL*> (p0), srcDim, sumDim - 1, KwNaN);
-      }
-      if (p0->Type() == GDL_COMPLEXDBL) {
-        return product_over_dim_template< DComplexDblGDL>
-          (static_cast<DComplexDblGDL*> (p0), srcDim, sumDim - 1, KwNaN);
-      }
-      if (p0->Type() == GDL_COMPLEX) {
-        DComplexDblGDL* p0D = static_cast<DComplexDblGDL*>
-          (p0->Convert2(GDL_COMPLEXDBL, BaseGDL::COPY));
-        Guard<DComplexDblGDL> p0D_guard(p0D);
-        //      p0D_guard.Reset( p0D);
-        return product_over_dim_template< DComplexDblGDL>
-          (p0D, srcDim, sumDim - 1, KwNaN);
-      }
-
-      DDoubleGDL* p0D = static_cast<DDoubleGDL*>
-        (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY));
-      Guard<DDoubleGDL> p0D_guard(p0D);
-      //p0D_guard.Reset( p0D);
-      return product_over_dim_template< DDoubleGDL>
-        (p0D, srcDim, sumDim - 1, KwNaN);
-    } else { // KwCumul
-
-      if (KwPre) {
-        switch (p0->Type()) {
-        case GDL_BYTE: return product_over_dim_cu_template<DByteGDL>(static_cast<DByteGDL*> (p0->Dup()), sumDim - 1, nanInt);
-        case GDL_INT: return product_over_dim_cu_template<DIntGDL>(static_cast<DIntGDL*> (p0->Dup()), sumDim - 1, nanInt);
-        case GDL_UINT: return product_over_dim_cu_template<DUIntGDL>(static_cast<DUIntGDL*> (p0->Dup()), sumDim - 1, nanInt);
-        case GDL_LONG: return product_over_dim_cu_template<DLongGDL>(static_cast<DLongGDL*> (p0->Dup()), sumDim - 1, nanInt);
-        case GDL_ULONG: return product_over_dim_cu_template<DULongGDL>(static_cast<DULongGDL*> (p0->Dup()), sumDim - 1, nanInt);
-        case GDL_LONG64: return product_over_dim_cu_template<DLong64GDL>(static_cast<DLong64GDL*> (p0->Dup()), sumDim - 1, nanInt);
-        case GDL_ULONG64: return product_over_dim_cu_template<DULong64GDL>(static_cast<DULong64GDL*> (p0->Dup()), sumDim - 1, nanInt);
-        case GDL_FLOAT: return product_over_dim_cu_template<DFloatGDL>(static_cast<DFloatGDL*> (p0->Dup()), sumDim - 1, KwNaN);
-        case GDL_DOUBLE: return product_over_dim_cu_template<DDoubleGDL>(static_cast<DDoubleGDL*> (p0->Dup()), sumDim - 1, KwNaN);
-        case GDL_COMPLEX: return product_over_dim_cu_template<DComplexGDL>(static_cast<DComplexGDL*> (p0->Dup()), sumDim - 1, KwNaN);
-        case GDL_COMPLEXDBL: return product_over_dim_cu_template<DComplexDblGDL>(static_cast<DComplexDblGDL*> (p0->Dup()), sumDim - 1, KwNaN);
-        default: assert(false);
-        }
-      }
-
-      // Integer parts derivated from Total code by Erin Sheldon
-      // In IDL PRODUCT(), the INTEGER keyword takes precedence
-      if (KwInt) {
-        // We use GDL_LONG64 unless the input is GDL_ULONG64
-        if ((p0->Type() == GDL_LONG64) && (!KwNaN)) {
-          return product_over_dim_cu_template<DLong64GDL>
-            (static_cast<DLong64GDL*> (p0->Dup()), sumDim - 1, nanInt);
-        }
-        if ((p0->Type() == GDL_ULONG64) && (!KwNaN)) {
-          return product_over_dim_cu_template<DULong64GDL>
-            (static_cast<DULong64GDL*> (p0->Dup()), sumDim - 1, nanInt);
-        }
-
-        // Convert to Long64
-        if (KwNaN) {
-          DFloatGDL* p0f = static_cast<DFloatGDL*>
-            (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-          Guard<DFloatGDL> guard(p0f);
-          for (SizeT i = 0; i < nEl; ++i) {
-            if (!std::isfinite((*p0f)[i])) (*p0f)[i] = 1;
-          }
-          return product_over_dim_cu_template<DLong64GDL>
-            (static_cast<DLong64GDL*>
-            (p0f->Convert2(GDL_LONG64, BaseGDL::COPY)), sumDim - 1, nanInt);
-        } else {
-          return product_over_dim_cu_template<DLong64GDL>
-            (static_cast<DLong64GDL*>
-            (p0->Convert2(GDL_LONG64, BaseGDL::COPY)), sumDim - 1, nanInt);
-        }
-      } // integer results
-
-      if (p0->Type() == GDL_DOUBLE) {
-        return product_over_dim_cu_template< DDoubleGDL>
-          (static_cast<DDoubleGDL*> (p0->Dup()), sumDim - 1, KwNaN);
-      }
-      if (p0->Type() == GDL_COMPLEXDBL) {
-        return product_over_dim_cu_template< DComplexDblGDL>
-          (static_cast<DComplexDblGDL*> (p0->Dup()), sumDim - 1, KwNaN);
-      }
-      if (p0->Type() == GDL_COMPLEX) {
-        return product_over_dim_cu_template< DComplexDblGDL>
-          (static_cast<DComplexDblGDL*>
-          (p0->Convert2(GDL_COMPLEXDBL, BaseGDL::COPY)), sumDim - 1, KwNaN);
-      }
-
-      return product_over_dim_cu_template< DDoubleGDL>
-        (static_cast<DDoubleGDL*>
-        (p0->Convert2(GDL_DOUBLE, BaseGDL::COPY)), sumDim - 1, KwNaN);
-    }
+    e->Throw(std::string(kind) + " expression not allowed in this context: " + e->GetParString(0));
+    return nullptr;
   }
+
+#undef PRODUCT_NOINLINE
+
   //  servicing array_equal and also gdl_container::equals
 
   bool array_equal_bool(BaseGDL* p0, BaseGDL* p1,
