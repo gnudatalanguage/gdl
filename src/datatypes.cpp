@@ -31,6 +31,7 @@
 
 // needed with gcc-3.3.2
 #include <cassert>
+#include <algorithm>
 
 #define INCLUDE_DATATYPESREF_CPP 1
 #include "datatypesref.cpp"
@@ -3649,6 +3650,81 @@ Data_<Sp>* Data_<Sp>::Index( ArrayIndexListT* ixList)
       (*res)[0]=(*this)[ (*allIx)[ 0]];
       return res;
     }
+
+  // regular index (ranges, '*', scalars; no index arrays): copy row by row
+  AllIxStridedT s;
+  if( allIx->GetStrided( s))
+    {
+      // drop dimensions of size 1 and merge dimensions that are contiguous in memory
+      SizeT n[MAXRANK], st[MAXRANK];
+      SizeT r = 0;
+      for( SizeT l=0; l<s.rank; ++l)
+	{
+	  if( s.n[l] == 1) continue;
+	  if( r > 0 && s.step[l] == st[r-1] * n[r-1])
+	    n[r-1] *= s.n[l];
+	  else
+	    {
+	      n[r] = s.n[l];
+	      st[r] = s.step[l];
+	      ++r;
+	    }
+	}
+      assert( r > 0);
+      const SizeT n0 = n[0];
+      const SizeT st0 = st[0];
+      assert( nCp % n0 == 0);
+      const SizeT nOuter = nCp / n0;
+      const Ty* src = &(*this)[ s.start];
+      Ty* dst = &(*res)[ 0];
+      if( (GDL_NTHREADS=parallelize( nCp, TP_ARRAY_INITIALISATION)) > 1)
+	{
+	  // big arrays: in parallel
+	  if( nOuter == 1) // one single (contiguous or strided) run
+	    {
+	      TRACEOMP(__FILE__,__LINE__)
+#pragma omp parallel for num_threads(GDL_NTHREADS)
+	      for( OMPInt k=0; k<(OMPInt)n0; ++k) dst[ k] = src[ k * st0];
+	      return res;
+	    }
+	  TRACEOMP(__FILE__,__LINE__)
+#pragma omp parallel for num_threads(GDL_NTHREADS)
+	  for( OMPInt o=0; o<(OMPInt)nOuter; ++o)
+	    {
+	      SizeT off = 0;
+	      SizeT q = o;
+	      for( SizeT l=1; l<r; ++l) { off += (q % n[ l]) * st[ l]; q /= n[ l];}
+	      const Ty* p = src + off;
+	      Ty* d = dst + o * n0;
+	      if( st0 == 1)
+		std::copy( p, p + n0, d);
+	      else
+		for( SizeT k=0; k<n0; ++k) d[ k] = p[ k * st0];
+	    }
+	  return res;
+	}
+      SizeT cnt[MAXRANK] = {0};
+      SizeT off = 0;
+      for( SizeT o=0; o<nOuter; ++o)
+	{
+	  const Ty* p = src + off;
+	  if( st0 == 1)
+	    std::copy( p, p + n0, dst);
+	  else
+	    for( SizeT k=0; k<n0; ++k) dst[ k] = p[ k * st0];
+	  dst += n0;
+	  // next row: odometer over the outer dimensions
+	  for( SizeT l=1; l<r; ++l)
+	    {
+	      off += st[ l];
+	      if( ++cnt[ l] < n[ l]) break;
+	      off -= st[ l] * n[ l];
+	      cnt[ l] = 0;
+	    }
+	}
+      return res;
+    }
+
   (*res)[0]=(*this)[ allIx->InitSeqAccess()];
   for( SizeT c=1; c<nCp; ++c)
     (*res)[c]=(*this)[ allIx->SeqAccess()];
