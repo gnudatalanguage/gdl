@@ -307,24 +307,40 @@ pro TEST_PRODUCT_SHMVAR
   if !version.os_family eq 'Windows' then return
 
   factors = [2d, 3d, 4d]
+  prefix = [2d, 6d, 24d]
   shmmap, template=factors, get_name=name
   segment = shmvar(name)
   segment[*] = factors
+  reduced = product(shmvar(name))
+  reduction_ok = reduced eq 24d && array_equal(segment, factors)
+  running = product(segment, /cumulative)
+  named_ok = array_equal(running, prefix) && array_equal(segment, factors)
+  running = product(shmvar(name), /cumulative, /integer)
+  converted_ok = array_equal(running, long64(prefix), /no_typeconv) && array_equal(segment, factors)
+
+  ; A same-type temporary becomes the result. A second view observes the
+  ; prefixes and subsequent writes through either view.
   running = product(shmvar(name), /cumulative)
-  input_ok = array_equal(segment, factors)
+  plain_ok = array_equal(running, prefix) && array_equal(segment, prefix)
   segment[0] = 10d
-  result_ok = array_equal(running, [2d, 6d, 24d])
-  ; SHMVAR() is a temporary view. A lazy prefix must retain the original
-  ; factors for a redo and leave the shared data visible to its owner.
+  plain_alias = running[0] eq 10d
+
   segment[*] = [2d, !values.d_nan, 3d]
   running = product(shmvar(name), 1, /cumulative, /nan)
-  input_ok = input_ok && finite(segment[1], /nan) && segment[2] eq 3d
-  result_ok = result_ok && array_equal(running, [2d, 2d, 6d])
+  prefix = [2d, 2d, 6d]
+  nan_ok = array_equal(running, prefix) && array_equal(segment, prefix)
+  running[2] = 11d
+  nan_alias = segment[2] eq 11d
   running = 0
   segment = 0
   shmunmap, name
-  if ~input_ok then message, 'Cumulative PRODUCT overwrote the shared segment'
-  if ~result_ok then message, 'Cumulative PRODUCT result changed after a write to the shared segment'
+  if ~reduction_ok then message, 'Incorrect reduction of a temporary shared view'
+  if ~named_ok then message, 'Incorrect cumulative PRODUCT of a named shared view'
+  if ~converted_ok then message, 'Incorrect type-changing cumulative PRODUCT of a shared view'
+  if ~plain_ok then message, 'Cumulative PRODUCT did not store the prefixes in the shared segment'
+  if ~plain_alias then message, 'Cumulative PRODUCT lost the shared mapping'
+  if ~nan_ok then message, 'Cumulative PRODUCT with /NAN did not store the prefixes in the shared segment'
+  if ~nan_alias then message, 'Cumulative PRODUCT with /NAN lost the shared mapping'
 end
 
 pro TEST_PRODUCT_LANES

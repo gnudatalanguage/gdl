@@ -4260,15 +4260,14 @@ unsigned int JSHash(const std::string& str)
     if (!cumulative) shape.Remove(dim - 1);
     if (cumulative && count == 1) shape = dimension();
 
-    std::unique_ptr<Result> result;
-    // A temporary SHMVAR() still points into the caller's shared segment.
-    if (reuse && cumulative && std::is_same<Input, Result>::value &&
-        !src->IsShared() && e->StealLocalPar(0)) {
+    // IDL reuses same-type temporaries, including mapped SHMVAR() views.
+    std::unique_ptr<Result, GDLValueDeleter> result;
+    if (reuse && cumulative && std::is_same<Input, Result>::value && e->StealLocalPar(0)) {
       BaseGDL* input = src;
       result.reset(static_cast<Result*>(input));
       result->SetDim(shape);
     } else {
-      result = std::make_unique<Result>(shape, BaseGDL::NOZERO);
+      result.reset(new Result(shape, BaseGDL::NOZERO));
     }
     auto* dest = &(*result)[0];
     if (!cumulative) {
@@ -4310,7 +4309,7 @@ unsigned int JSHash(const std::string& str)
     constexpr int doubtful = Input::IS_COMPLEX && ProductIsLazy<Factor>::value ? mask : FE_INVALID;
     std::fexcept_t saved;
     std::fegetexceptflag(&saved, mask);
-    std::unique_ptr<BaseGDL> result(calculate(src, factor, true));
+    std::unique_ptr<BaseGDL, GDLValueDeleter> result(calculate(src, factor, true));
     int raised = std::fetestexcept(mask);
     if ((raised & FE_INVALID) && !(raised & FE_OVERFLOW)) {
       std::fesetexceptflag(&saved, FE_INVALID);
@@ -4383,8 +4382,7 @@ unsigned int JSHash(const std::string& str)
       const auto skip = [](Value x) { return product_factor(x); };
       if (cumulative) {
         // A stolen input is overwritten before a lazy pass could retry.
-        const bool inPlace = (preserve || std::is_same<Input, Wide>::value) &&
-                             !input->IsShared() && e->LocalPar(0);
+        const bool inPlace = (preserve || std::is_same<Input, Wide>::value) && e->LocalPar(0);
         const SizeT stride = dim ? input->Dim().Stride(dim - 1) : 1;
         const SizeT length = dim ? input->Dim()[dim - 1] : input->N_Elements();
         if (inPlace || (stride == 1 && (length < 2 || length > productBlockSize)))
