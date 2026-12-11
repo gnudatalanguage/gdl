@@ -26,6 +26,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include "gdlbyteswap.hpp"
 
 
 #include "ofmt.hpp"
@@ -1345,11 +1346,13 @@ ostream& Data_<Sp>::Write( ostream& os, bool swapEndian, bool compress, XDR *xdr
   if (swapEndian && sizeof(Ty) != 1) {
     // Complex values swap each component independently.
     constexpr size_t width = Sp::IS_COMPLEX ? sizeof(Ty) / 2 : sizeof(Ty);
-    std::array<char, width> word;
-    auto* bytes = reinterpret_cast<const char*>(&(*this)[0]);
-    for (SizeT offset = 0; offset < count * sizeof(Ty); offset += width) {
-      std::reverse_copy(bytes + offset, bytes + offset + width, word.begin());
-      os.write(word.data(), word.size());
+    std::array<char, gdlswap::blockSize> scratch;
+    const auto* bytes = reinterpret_cast<const char*>(dd.GetBuffer());
+    const SizeT nBytes = count * sizeof(Ty);
+    for (SizeT offset = 0; offset < nBytes && os.good(); offset += scratch.size()) {
+      const SizeT n = std::min<SizeT>(scratch.size(), nBytes - offset);
+      gdlswap::copySwapped<width>(scratch.data(), bytes + offset, n);
+      os.write(scratch.data(), n);
     }
   } else if (xdrs != nullptr) {
     // XDR encodes 16-bit integers in a 4-byte word.
@@ -1465,38 +1468,61 @@ bool compress, XDR *xdrs ) {
   return os;
 }
 
+// As IDL: when READU hits the end of the file, the complete elements read are
+// kept and the rest of the variable (incomplete element included) is set to 0.
+template<class Sp>
+static void ZeroAfterEOF(Data_<Sp>* var, SizeT nComplete) {
+  const SizeT count = var->N_Elements();
+  if (nComplete < count)
+    std::fill_n(&(*var)[0] + nComplete, count - nComplete, typename Sp::Ty());
+}
+
 template<class Sp>
 istream& Data_<Sp>::Read( istream& is, bool swapEndian,
 bool compress, XDR *xdrs ) {
-  if ( is.eof( ) )
+  if ( is.eof( ) ) {
+    ZeroAfterEOF(this, 0);
     throw GDLIOException( "End of file encountered." );
+  }
 
   SizeT count = dd.size( );
+  SizeT nComplete = count;
 
   if (swapEndian && sizeof(Ty) != 1) {
     // Complex values swap each component independently.
     constexpr size_t width = Sp::IS_COMPLEX ? sizeof(Ty) / 2 : sizeof(Ty);
-    std::array<char, width> word;
-    auto* bytes = reinterpret_cast<char*>(&(*this)[0]);
-    for (SizeT offset = 0; offset < count * sizeof(Ty); offset += width) {
-      if (!is.read(word.data(), word.size())) break;
-      std::reverse_copy(word.begin(), word.end(), bytes + offset);
+    std::array<char, gdlswap::blockSize> scratch;
+    auto* bytes = reinterpret_cast<char*>(dd.GetBuffer());
+    const SizeT nBytes = count * sizeof(Ty);
+    SizeT nRead = 0;
+    for (SizeT offset = 0; offset < nBytes && is.good(); offset += scratch.size()) {
+      const SizeT n = std::min<SizeT>(scratch.size(), nBytes - offset);
+      is.read(scratch.data(), n);
+      // An incomplete element is zeroed below.
+      gdlswap::copySwapped<width>(bytes + offset, scratch.data(), is.gcount());
+      nRead += is.gcount();
     }
+    nComplete = nRead / sizeof(Ty);
   } else if (xdrs != nullptr) {
     // XDR encodes 16-bit integers in a 4-byte word.
     alignas(DLong) std::array<char, sizeof(Ty) == 2 ? 4 : sizeof(Ty)> word{};
-    for (SizeT i = 0; i < count; ++i) {
+    SizeT i = 0;
+    for (; i < count; ++i) {
       if (!is.read(word.data(), word.size())) break;
       xdrmem_create(xdrs, word.data(), word.size(), XDR_DECODE);
       if (!xdr_convert(xdrs, &(*this)[i])) cerr << "Error in XDR read" << endl;
       xdr_destroy(xdrs);
     }
+    nComplete = i;
   } else {
     is.read( reinterpret_cast<char*> (&(*this)[0]), count * sizeof (Ty) );
+    nComplete = is.gcount() / sizeof(Ty);
   }
 
-  if ( is.eof( ) )
+  if ( is.eof( ) ) {
+    ZeroAfterEOF(this, nComplete);
     throw GDLIOException( "End of file encountered." );
+  }
 
   if ( !is.good( ) ) {
     throw GDLIOException( "Error reading data." );
@@ -1520,16 +1546,21 @@ static Length read_xdr_length(std::istream& is, XDR* xdrs) {
 
 static void read_xdr_padding(std::istream& is, SizeT length) {
   const std::streamsize padding = (4 - length % 4) % 4;
-  if (padding && is.ignore(padding).gcount() != padding)
+  // not ignore(): GCC 8 libstdc++ sets eofbit when it ends exactly at end of file
+  char pad[3];
+  if (padding && is.read(pad, padding).gcount() != padding)
     throw GDLIOException("Problem reading XDR file.");
 }
 
 template<>
 istream& Data_<SpDByte>::Read( istream& is, bool swapEndian, bool compress, XDR *xdrs ) {
-  if ( is.eof( ) )
+  if ( is.eof( ) ) {
+    ZeroAfterEOF(this, 0);
     throw GDLIOException( "End of file encountered." );
+  }
 
   SizeT count = dd.size( );
+  SizeT nComplete = count;
 
   if ( xdrs != NULL ) {
     if (read_xdr_length<DULong>(is, xdrs) == 0 || count == 0) return is;
@@ -1543,10 +1574,13 @@ istream& Data_<SpDByte>::Read( istream& is, bool swapEndian, bool compress, XDR 
     std::copy_n(buf.get(), count, dd.GetBuffer());
   } else {
     is.read( reinterpret_cast<char*> (&(*this)[0]), count );
+    nComplete = is.gcount();
   }
 
-  if ( is.eof( ) )
+  if ( is.eof( ) ) {
+    ZeroAfterEOF(this, nComplete);
     throw GDLIOException( "End of file encountered." );
+  }
 
   if ( !is.good( ) ) {
     throw GDLIOException( "Error reading data." );

@@ -2132,19 +2132,28 @@ RetCode      ON_IOERRORNode::Run()
 RetCode   RETFNode::Run()
 {
     ProgNodeP _t = this->getFirstChild();
-    assert( _t != NULL);
-    EnvUDT* callStackBack = static_cast<EnvUDT*>(GDLInterpreter::CallStack().back());
-    EnvUDT::CallContext actualCallContext = callStackBack->GetCallContext();
-    if ( actualCallContext == EnvUDT::RFUNCTION)
+    assert(_t != nullptr);
+    auto* callStackBack = GDLInterpreter::CallStackBack();
+    if (callStackBack == interpreter->executeEnv)
     {
-      // pure r-function
-      BaseGDL* e=_t->Eval(); //ProgNode::interpreter->expr(_t);
-      interpreter->SetRetTree( _t->getNextSibling()); // ???
+      // RETURN ends the dynamic statement list. Its caller keeps running.
+      GDLDelete(_t->Eval());
+      interpreter->SetRetTree(_t->getNextSibling());
+      return RC_RETURN;
+    }
 
-      assert(ProgNode::interpreter->returnValue == NULL);
-      assert(ProgNode::interpreter->returnValueL == NULL);
-      ProgNode::interpreter->returnValue=e;
-      //GDLInterpreter::CallStack().back()->RemoveLoc( e); // steal e from local list
+    const auto actualCallContext = callStackBack->GetCallContext();
+    if (actualCallContext == EnvUDT::RFUNCTION)
+    {
+      BaseGDL* e = nullptr;
+      if (_t->getType() == GDLTokenTypes::VAR)
+        e = callStackBack->StealLocal(_t->GetVarIx());
+      if (e == nullptr)
+        e = _t->Eval();
+      interpreter->SetRetTree(_t->getNextSibling());
+      assert(interpreter->returnValue == nullptr);
+      assert(interpreter->returnValueL == nullptr);
+      interpreter->returnValue = e;
     }
     else if ( actualCallContext == EnvUDT::LRFUNCTION)
     {

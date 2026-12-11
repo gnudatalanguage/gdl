@@ -1054,6 +1054,8 @@ namespace lib {
     }
 
 
+    static int tcIx = e->KeywordIx("TRANSFER_COUNT");
+    try {
     if (f77) {
       SizeT recordLength = fileUnits[lun - 1].F77ReadStart();
 
@@ -1142,11 +1144,19 @@ namespace lib {
           recvBuf->erase(0, pos);
         }
       }
+    } catch (GDLIOException&) {
+      // As IDL: TRANSFER_COUNT is 0 when READU stops on an error (end of file...)
+      if (e->WriteableKeywordPresent(tcIx)) {
+        BaseGDL** tcKW = &e->GetTheKW(tcIx);
+        GDLDelete(*tcKW);
+        *tcKW = new DLongGDL(0);
+      }
+      throw;
+    }
 
     BaseGDL* p = e->GetParDefined(nParam - 1);
     SizeT cc = p->Dim(0);
     BaseGDL** tcKW = NULL;
-    static int tcIx = e->KeywordIx("TRANSFER_COUNT");
     if (e->WriteableKeywordPresent(tcIx)) {
       BaseGDL* p = e->GetParDefined(nParam - 1);
       tcKW = &e->GetTheKW(tcIx);

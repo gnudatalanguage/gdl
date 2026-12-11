@@ -5,21 +5,30 @@
 ;
 ; APPEND_POINTS_TESTQ concatenates two set of points formated for qhull
 ;
+; ---------------------------------------
+; Modifications history :
+;
+; - 2026-DEC-06 : DAS. testing if GDL is compiling with QHULL or not (skip)
+; - 2026-NOV-30 : AC. small cleaning ! In fact IDL & GDL don't issue
+;   same messages and we don't know why and where ...
+;
+; ---------------------------------------
+;
 function APPEND_POINTS_TEST_QHULL, a, b
-    return, transpose( [ transpose(a), transpose(b) ] )
+return, TRANSPOSE( [ TRANSPOSE(a), TRANSPOSE(b) ] )
 end
 ;
 ; MAKE_CUBE_QHULL generates an origin centered unit cube in N dimensions 
 ;
 function MAKE_CUBE_QHULL, n_dim
-    n_vert=2^n_dim
-    cube=make_array(n_dim,n_vert)
-    for i=0, n_dim-1 do begin
-        for j=0, n_vert-1 do begin
-            cube[i,j]=((j/(2^i)) MOD 2)-0.5
-        endfor
-    endfor
-    return, cube
+n_vert=2^n_dim
+cube=MAKE_ARRAY(n_dim,n_vert)
+for i=0, n_dim-1 do begin
+   for j=0, n_vert-1 do begin
+      cube[i,j]=((j/(2^i)) MOD 2)-0.5
+   endfor
+endfor
+return, cube
 end
 ;
 ; GEN_TEST_QHULL generates custom input array
@@ -163,46 +172,97 @@ ERRORS_CUMUL, cumul_errors, errors
 if KEYWORD_SET(test) then STOP
 end
 ;
-; Tests for QHULL procedure, QGRID3() function
+; ---------------------------------------------
+;
+;; --- QGRID3, only 3D point sets ---
+;
+pro TEST_QHULL_QGRID3, cumul_errors, test=test, quiet=quiet
+;
+errors=0
+;
+; Box filled with random points
+in1=APPEND_POINTS_TEST_QHULL(100*MAKE_CUBE_QHULL(3), 100*RANDOMU(12,3,100)-5)
+x=TRANSPOSE(in1[0,*]) & y=TRANSPOSE(in1[1,*]) & z=TRANSPOSE(in1[2,*])
+QHULL, x,y,z, triang, /DELAUNAY
+f=2.1*x-3*y+!PI*z
+;
+res=QGRID3(x, y, z, f, triang, START=-4, DIMENSION=9, DELTA=1) ;box of 9*9 points contained in [-4,4]
+; Since f is a purely linear function, qgrid3 interpolation should be
+; -near- perfect
+;
+; computing expected result
+res_exp=MAKE_ARRAY(9,9,9)
+for i=0, 8 do begin
+   for j=0, 8 do begin
+      for k=0,8 do begin
+         res_exp(i,j,k) = 2.1d*(i-4)-3d*(j-4)+!PI*(k-4)
+      endfor
+   endfor
+endfor
+;
+if TOTAL((res-res_exp)*(res-res_exp)) GT 1E-8 then ERRORS_ADD, errors, 'Qgrid3 numerical error 1'
+;
+; --------------
+;
+BANNER_FOR_TESTSUITE, 'TEST_QHULL_QGRID3', errors, /status, verbose=verbose
+ERRORS_CUMUL, cumul_errors, errors
+if KEYWORD_SET(test) then STOP
+;
+end
+;
+; ---------------------------- --------------
+;
+; Tests for QHULL procedure
 ;
 pro TEST_QHULL, test=test, quiet=quiet, help=help, no_exit=no_exit
 
 if KEYWORD_SET(help) then begin
-    print, 'pro TEST_QHULL, test=test, quiet=quiet, help=help, no_exit=no_exit'
-    return
+   print, 'pro TEST_QHULL, test=test, quiet=quiet, help=help, no_exit=no_exit'
+   return
 endif
-
+;
+FORWARD_FUNCTION QHULL_EXISTS
+;
+DEFSYSV, '!gdl', exists=is_gdl
+;
+if (is_gdl) then begin 
+   if ~QHULL_EXISTS() then begin
+      MESSAGE, /informational, 'Skipping test: GDL was compiled without Qhull support'
+      if KEYWORD_SET(no_exit) then return
+      EXIT, status=77
+   endif
+endif
+;
 cumul_errors=0
 error_level=1e-6
 errors=0
-
-;; --- QHULL ---
-
-;; Generating some sets of points
+;
+; Generating some sets of points
 ; Hexagon + center + outer vertex
-hexa=make_array(2,8)
+;
+hexa=MAKE_ARRAY(2,8)
 angle=0.0
 for i=1, 6 do begin
-	hexa[0,i] = cos(angle)
-	hexa[1,i] = sin(angle)
-	angle += (!pi)/3
+   hexa[0,i] = COS(angle)
+   hexa[1,i] = SIN(angle)
+   angle += (!pi)/3
 endfor
 hexa[1,7]=2
 
 ; Set of random points...
-in2=gen_test_qhull(random=123, range=[[0.5,1.],[[0.,1.]*!pi]], /rad) ;2D
-in3=gen_test_qhull(random=321, range=rebin([-1.,1.],[2,4])) ;4D
+in2=GEN_TEST_QHULL(random=123, range=[[0.5,1.],[[0.,1.]*!pi]], /rad) ;2D
+in3=GEN_TEST_QHULL(random=321, range=rebin([-1.,1.],[2,4])) ;4D
 
 ;; --- Check vdiagrams validity (in 2-D) ---
-TEST_VDIAGRAMS_QHULL, hexa, cumul_errors, /quiet
-TEST_VDIAGRAMS_QHULL, in2, cumul_errors, /quiet
+TEST_VDIAGRAMS_QHULL, hexa, cumul_errors, quiet=quiet
+TEST_VDIAGRAMS_QHULL, in2, cumul_errors, quiet=quiet
 ;; --- Check vdiagrams validity (in 4-D) ---
-TEST_VDIAGRAMS_QHULL_ND, hexa, cumul_errors, /quiet
+TEST_VDIAGRAMS_QHULL_ND, hexa, cumul_errors, quiet=quiet
 
 ;; --- Check connectivity validity ---
-TEST_CONNECTIVITY_QHULL, hexa, cumul_errors, /quiet
-TEST_CONNECTIVITY_QHULL, in2, cumul_errors, /quiet
-TEST_CONNECTIVITY_QHULL, in3, cumul_errors, /quiet
+TEST_CONNECTIVITY_QHULL, hexa, cumul_errors, quiet=quiet
+TEST_CONNECTIVITY_QHULL, in2, cumul_errors, quiet=quiet
+TEST_CONNECTIVITY_QHULL, in3, cumul_errors, quiet=quiet
 
 ;; --- Convex hull of N-D hypercube containing smaller cube ---
 exp_hull_size=[4,12,59,398,3725]
@@ -217,8 +277,8 @@ endfor
 ;; --- Playing with inputs ---
 
 ; A) Separated and concatenaetd input should produce *exactly* equal results
-qhull, in2, triang_a, vvert=vvert_a, vdiag=vdiag_a, vnorm=vnorm_a, conn=conn_a, /DELAUNAY
-qhull, transpose(in2[0,*]), transpose(in2[1,*]), triang_b, vvert=vvert_b, vdiag=vdiag_b, vnorm=vnorm_b, conn=conn_b, /DELAUNAY
+QHULL, in2, triang_a, vvert=vvert_a, vdiag=vdiag_a, vnorm=vnorm_a, conn=conn_a, /DELAUNAY
+QHULL, transpose(in2[0,*]), transpose(in2[1,*]), triang_b, vvert=vvert_b, vdiag=vdiag_b, vnorm=vnorm_b, conn=conn_b, /DELAUNAY
 
 if total(abs(triang_a-triang_b)) NE 0. then ERRORS_ADD, errors, 'Results are diff. if input point set is separated, for DELAUNAY keyword'
 if total(abs(vvert_a-vvert_b)) NE 0. then ERRORS_ADD, errors, 'Results are diff. if input point set is separated, for VVERTICES keyword'
@@ -227,38 +287,21 @@ if total(abs(conn_a-conn_b)) NE 0. then ERRORS_ADD, errors, 'Results are diff. i
 if total(abs(vdiag_a-vdiag_b)) NE 0. then ERRORS_ADD, errors, 'Results are diff. if input point set is separated, for VDIAGRAMS keyword'
 
 ; B) Feeding with spicy NaN and Inf. values
-in4 = 100*randomu(12345,3,100)-50
+in4 = 100*RANDOMU(12345,3,100)-50
 in4_bad = in4 & in4_bad[150] = !values.f_nan
 if execute('qhull, in4_bad, res') NE 0 then ERRORS_ADD, errors, 'Qhull should not run with a NaN in input!!!'
 in4_bad = in4 & in4_bad[150] = !values.f_infinity
 if execute('qhull, in4_bad, res') NE 0 then ERRORS_ADD, errors, 'Qhull should not run with an Inf in input!!!'
 
 ; C) Feeding with coordinates arrays of different size
-in5_x=findgen(50)
-in5_y=randomu(1,49)
-in5_z=15.24 + make_array(50)
-if execute('qhull, in5_x, in5_y, in5_z, res') NE 0 then ERRORS_ADD, errors, 'Qhull should not run with input arrays of different size!!!'
-
-;; --- QGRID3, only 3D point sets ---
-; Box filled with random points
-in1=APPEND_POINTS_TEST_QHULL(100*MAKE_CUBE_QHULL(3), 100*randomu(12,3,100)-5)
-x=transpose(in1[0,*]) & y=transpose(in1[1,*]) & z=transpose(in1[2,*])
-qhull, x,y,z, triang, /DELAUNAY
-f=2.1*x-3*y+!PI*z
-res=QGRID3(x, y, z, f, triang, START=-4, DIMENSION=9, DELTA=1) ;box of 9*9 points contained in [-4,4]
-; Since f is a purely linear function, qgrid3 interpolation should be -near- perfect
-res_exp=make_array(9,9,9)
-for i=0, 8 do begin
-  for j=0, 8 do begin
-    for k=0,8 do begin
-    res_exp(i,j,k) = 2.1d*(i-4)-3d*(j-4)+!PI*(k-4)
-    endfor
-  endfor
-endfor
-
-if total((res-res_exp)*(res-res_exp)) GT 1E-8 then  ERRORS_ADD, errors, 'Qgrid3 numerical error 1'
-
-
+in5_x=FINDGEN(50)
+in5_y=RANDOMU(1,49)
+in5_z=15.24 + MAKE_ARRAY(50)
+if EXECUTE('qhull, in5_x, in5_y, in5_z, res') NE 0 then ERRORS_ADD, errors, 'Qhull should not run with input arrays of different size!!!'
+;
+; 
+TEST_QHULL_QGRID3, errors, test=test, quiet=quiet
+;
 ; ------------------- final message ------------------
 ERRORS_CUMUL, cumul_errors, errors
 BANNER_FOR_TESTSUITE, 'TEST_QHULL', cumul_errors
