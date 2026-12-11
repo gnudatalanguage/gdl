@@ -18,6 +18,10 @@
 #ifndef ALLIX_HPP_
 #define ALLIX_HPP_
 
+#include <algorithm>
+#include <new>
+#include <type_traits>
+
 #include "typedefs.hpp"
 
 class AllIxBaseT
@@ -335,56 +339,56 @@ public:
 class AllIxAllIndexedT: public AllIxBaseT
 {
 private:
-  ArrayIndexVectorT* ixList;
+  const AllIxIndicesT* ix[MAXRANK]{};
   const SizeT* varStride;
   SizeT acRank;
   SizeT nIx;
-  SizeT         seqIx;
-	
-public:
-  AllIxAllIndexedT( ArrayIndexVectorT* ixList_, SizeT acRank_, SizeT nIx_, const SizeT* varStride_)
-    : ixList( ixList_)
-    , varStride( varStride_)
-    , acRank( acRank_)
-    , nIx( nIx_)
-  {}
-  ~AllIxAllIndexedT() {}
+  SizeT seqIx = 0;
 
-  AllIxAllIndexedT* Clone()
+  SizeT offsetAt(SizeT i) const;
+
+public:
+  AllIxAllIndexedT(ArrayIndexVectorT* ixList, SizeT acRank_, SizeT nIx_, const SizeT* varStride_)
+    : varStride(varStride_)
+    // Even a scalar uses the first subscript to produce each result element.
+    , acRank(std::max<SizeT>(1, acRank_))
+    , nIx(nIx_)
   {
-    AllIxAllIndexedT* clone = new AllIxAllIndexedT( ixList, acRank, nIx, varStride);
-    return clone;
+    for (SizeT l = 0; l < acRank; ++l)
+    {
+      ix[l] = (*ixList)[l]->GetAllIx();
+      assert(ix[l] != nullptr);
+    }
   }
 
-  SizeT operator[]( SizeT i) const;
-  SizeT InitSeqAccess();
-  SizeT SeqAccess();
-	
-  SizeT size() const { return nIx;}	
-};
+  AllIxAllIndexedT* Clone() override { return new AllIxAllIndexedT(*this); }
 
+  SizeT operator[](SizeT i) const override;
+  SizeT InitSeqAccess() override;
+  SizeT SeqAccess() override;
+  SizeT size() const override { return nIx; }
+};
 
 
 class AllIxNewMultiT: public AllIxBaseT
 {
 private:
-  ArrayIndexVectorT* ixList;
-  SizeT ixListStride[MAXRANK];
+  const AllIxIndicesT* ix[MAXRANK]{}; // index of array subscripts, nullptr for others
+  SizeT ixListStride[MAXRANK]{};
   const SizeT* varStride;
   SizeT* nIterLimit;
   SizeT* stride;
   SizeT acRank;
   SizeT nIx;
-  SizeT seqIx;
+  SizeT seqIx = 0;
   SizeT add;
-  SizeT ix2;
-  SizeT seqIter;
-  SizeT seqIter0;
+  SizeT ix2 = 0;
+  SizeT seqIter = 0;
+  SizeT seqIter0 = 0;
 
 public:
-  AllIxNewMultiT( ArrayIndexVectorT* ixList_, SizeT acRank_, SizeT nIx_, const SizeT* varStride_, SizeT* nIterLimit_, SizeT* stride_)
-    : ixList( ixList_)
-    , varStride( varStride_)
+  AllIxNewMultiT( ArrayIndexVectorT* ixList, SizeT acRank_, SizeT nIx_, const SizeT* varStride_, SizeT* nIterLimit_, SizeT* stride_)
+    : varStride( varStride_)
     , nIterLimit( nIterLimit_)
     , stride( stride_)
     , acRank( acRank_)
@@ -394,7 +398,8 @@ public:
 	assert( varStride[0] == 1);
 	for( SizeT i=0; i<acRank;++i)
 		{
-		if( !(*ixList)[i]->Indexed())
+		ix[i] = (*ixList)[i]->GetAllIx();
+		if( ix[i] == nullptr)
 			{
 				ixListStride[i] = (*ixList)[i]->GetStride() * varStride[i];
 				assert( ixListStride[i] >= 1);
@@ -423,37 +428,38 @@ public:
 class AllIxNewMulti2DT: public AllIxBaseT
 {
 private:
-  ArrayIndexVectorT* ixList;
-  SizeT ixListStride[2];
+  const AllIxIndicesT* ix[2]; // index of array subscripts, nullptr for others
+  SizeT ixListStride[2]{};
   const SizeT* varStride;
   SizeT* nIterLimit;
   SizeT* stride;
   SizeT nIx;
-  SizeT seqIx;
+  SizeT seqIx = 0;
 //   SizeT s[MAXRANK];
   SizeT add;
-  SizeT ix2;
-  SizeT seqIter;
-  SizeT seqIter0;
+  SizeT ix2 = 0;
+  SizeT seqIter = 0;
+  SizeT seqIter0 = 0;
 
 
 public:
-  AllIxNewMulti2DT( ArrayIndexVectorT* ixList_, SizeT nIx_, const SizeT* varStride_, SizeT* nIterLimit_, SizeT* stride_)
-    : ixList( ixList_)
-    , varStride( varStride_)
+  AllIxNewMulti2DT( ArrayIndexVectorT* ixList, SizeT nIx_, const SizeT* varStride_, SizeT* nIterLimit_, SizeT* stride_)
+    : varStride( varStride_)
     , nIterLimit( nIterLimit_)
     , stride( stride_)
     , nIx( nIx_)
     , add(0)
   {
-	if( !(*ixList)[0]->Indexed())
+	ix[0] = (*ixList)[0]->GetAllIx();
+	ix[1] = (*ixList)[1]->GetAllIx();
+	if( ix[0] == nullptr)
 	{
 		assert( varStride[0] == 1);
 		ixListStride[0] = (*ixList)[0]->GetStride();
 		assert( ixListStride[0] >= 1);
 		add += (*ixList)[0]->GetS();
 	}
-	if( !(*ixList)[1]->Indexed())
+	if( ix[1] == nullptr)
 		{
 			ixListStride[1] = (*ixList)[1]->GetStride() * varStride[1];
 			assert( ixListStride[1] >= 1);
@@ -628,24 +634,22 @@ public:
 class AllIxNewMultiOneVariableIndexIndexedT: public AllIxBaseT
 {
 private:
-  ArrayIndexVectorT* ixList;
   SizeT ixListStride;
   const SizeT* varStride;
   SizeT* nIterLimit;
   SizeT* stride;
   SizeT acRank;
   SizeT nIx;
-  SizeT seqIx;
+  SizeT seqIx = 0;
   SizeT add;
   RankT variableIndex;
-  ArrayIndexT* arrayIndexIndexed;
+  const AllIxIndicesT* ix; // index of the (array) subscript at variableIndex
 		  
 public:
-  AllIxNewMultiOneVariableIndexIndexedT( RankT gt1Rank, SizeT add_, ArrayIndexVectorT* ixList_, 
+  AllIxNewMultiOneVariableIndexIndexedT( RankT gt1Rank, SizeT add_, ArrayIndexVectorT* ixList,
 					 SizeT acRank_, SizeT nIx_, const SizeT* varStride_, 
 					 SizeT* nIterLimit_, SizeT* stride_)
-    : ixList( ixList_)
-    , varStride( varStride_)
+    : varStride( varStride_)
     , nIterLimit( nIterLimit_)
     , stride( stride_)
     , acRank( acRank_)
@@ -653,7 +657,8 @@ public:
     , add( add_)
     , variableIndex( gt1Rank)
     {
-	    arrayIndexIndexed = (*ixList)[variableIndex];
+	    ix = (*ixList)[variableIndex]->GetAllIx();
+	    assert( ix != nullptr);
 	    ixListStride = varStride[variableIndex];
 	    if( ixListStride < 1) // debug
 	      assert( ixListStride >= 1);
@@ -675,32 +680,12 @@ public:
 
 
 
-namespace AllIxMaxSizeCalculation
-{
-  static const int a = sizeof( AllIxRangeT);
-  static const int b = sizeof( AllIxRange0T);
-  static const int c = sizeof( AllIxRangeStrideT);
-  static const int d = sizeof( AllIxRange0StrideT);
-  static const int e = sizeof( AllIxT);
-  static const int f = sizeof( AllIxNewMultiOneVariableIndexIndexedT);
-  static const int g = sizeof( AllIxNewMultiOneVariableIndexNoIndexT);
-  static const int h = sizeof( AllIxNewMulti2DT);
-  static const int i = sizeof( AllIxNewMultiT);
-  static const int j = sizeof( AllIxNewMultiNoneIndexedT);
-  static const int k = sizeof( AllIxNewMultiNoneIndexed2DT);
-  static const int ab = a > b ? a : b;
-  static const int abc = ab > c ? ab : c;
-  static const int abcd = abc > d ? abc : d;
-  static const int abcde = abcd > e ? abcd : e;
-  static const int abcdef = abcde > f ? abcde : f;
-  static const int abcdefg = abcdef > g ? abcdef : g;
-  static const int abcdefgh = abcdefg > h ? abcdefg : h;
-  static const int abcdefghi = abcdefgh > i ? abcdefgh : i;
-  static const int abcdefghij = abcdefghi > j ? abcdefghi : j;
-  static const int abcdefghijk = abcdefghij > k ? abcdefghij : k;
-  static const int Max = abcdefghijk;
-}
+using AllIxIndicesStorage = std::aligned_union_t<0, AllIxIndicesT, AllIxIndicesStrictT>;
 
-static const int AllIxMaxSize = AllIxMaxSizeCalculation::Max;
+using AllIxStorage = std::aligned_union_t<0,
+  AllIxT, AllIxRangeT, AllIxRange0T, AllIxRangeStrideT, AllIxRange0StrideT,
+  AllIxAllIndexedT, AllIxNewMultiT, AllIxNewMulti2DT,
+  AllIxNewMultiNoneIndexedT, AllIxNewMultiNoneIndexed2DT,
+  AllIxNewMultiOneVariableIndexIndexedT, AllIxNewMultiOneVariableIndexNoIndexT>;
 
 #endif
