@@ -300,8 +300,10 @@ endif(PYTHON_MODULE)
 if (NOT APPLE AND NOT OSX AND NOT MINGW)
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--export-dynamic") # -fvisibility=hidden 
 endif()
-if (APPLE OR OSX )
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fvisibility=protected") #-exported_symbols_list ${EXPORTED_SYMBOLS_LIST}")
+if((APPLE OR OSX) AND NOT PYTHON_MODULE)
+    # DLMs and native LINKIMAGE modules resolve symbols from the executable.
+    # Keep those globals available even with LTO or dead stripping enabled.
+    target_link_options(gdl PRIVATE "LINKER:-export_dynamic")
 endif()
 if (MINGW )
   #set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--export-all-symbols")
