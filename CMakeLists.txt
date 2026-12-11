@@ -366,6 +366,32 @@ endif(PNGLIB)
 # openmp
 # -DOPENMP=ON|OFF
 if(OPENMP)
+  # macOS: Apple clang has no OpenMP runtime, and Homebrew's LLVM clang links its own copy.
+  # Homebrew's OpenBLAS (also loaded by FlexiBLAS) links the libomp formula, and a second
+  # OpenMP runtime in the process makes GDL abort ("OMP: Error #15"). Use the libomp formula
+  # by default; OpenMP_* values given with -D or already in the cache take precedence.
+  set(GDL_LIBOMP_PREFIX "")
+  if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    foreach(prefix "$ENV{HOMEBREW_PREFIX}" /opt/homebrew /usr/local)
+      if(prefix AND EXISTS "${prefix}/opt/libomp/lib/libomp.dylib"
+         AND EXISTS "${prefix}/opt/libomp/include/omp.h")
+        set(GDL_LIBOMP_PREFIX "${prefix}/opt/libomp")
+        break()
+      endif()
+    endforeach()
+  endif()
+  if(GDL_LIBOMP_PREFIX)
+    foreach(lang C CXX)
+      set(OpenMP_${lang}_FLAGS "-Xpreprocessor -fopenmp" CACHE STRING
+          "${lang} compiler flags for OpenMP parallelization")
+      set(OpenMP_${lang}_LIB_NAMES omp CACHE STRING
+          "${lang} compiler libraries for OpenMP parallelization")
+      set(OpenMP_${lang}_INCLUDE_DIR "${GDL_LIBOMP_PREFIX}/include" CACHE PATH
+          "Directory of omp.h for ${lang}")
+    endforeach()
+    set(OpenMP_omp_LIBRARY "${GDL_LIBOMP_PREFIX}/lib/libomp.dylib" CACHE FILEPATH
+        "Path to the omp library for OpenMP")
+  endif()
   find_package(OpenMP QUIET)
   set(USE_OPENMP ${OPENMP_FOUND})
   if(OPENMP_FOUND)
@@ -374,11 +400,26 @@ if(OPENMP)
       set(LIBRARIES ${LIBRARIES} vcomp)
     elseif(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
       set(LIBRARIES ${LIBRARIES} gomp pthread)
-    else()
+    elseif(NOT OpenMP_CXX_LIBRARIES)
+      # No runtime library found: let the compiler driver add it at link time. When there is
+      # one, OpenMP::OpenMP_CXX links it, and the flags would make clang link its own copy too.
       set(LIBRARIES ${LIBRARIES} ${OpenMP_CXX_FLAGS})
     endif()
-    if(APPLE)
-      link_directories(/usr/local/lib)
+    if(GDL_LIBOMP_PREFIX)
+      get_filename_component(GDL_LIBOMP_REAL "${GDL_LIBOMP_PREFIX}/lib/libomp.dylib" REALPATH)
+      set(GDL_LIBOMP_USED OFF)
+      foreach(lib IN LISTS OpenMP_CXX_LIBRARIES)
+        get_filename_component(lib "${lib}" REALPATH)
+        if(lib STREQUAL GDL_LIBOMP_REAL)
+          set(GDL_LIBOMP_USED ON)
+        endif()
+      endforeach()
+      if(NOT GDL_LIBOMP_USED)
+        message(WARNING "GDL links the OpenMP runtime '${OpenMP_CXX_LIBRARIES}', but Homebrew's "
+                "OpenBLAS and FlexiBLAS use '${GDL_LIBOMP_PREFIX}/lib/libomp.dylib'. Two OpenMP "
+                "runtimes in one process make GDL abort (OMP: Error #15). To use the libomp "
+                "formula, reconfigure with: cmake -U 'OpenMP_*' <build directory>")
+      endif()
     endif()
   else(OPENMP_FOUND)
     message(FATAL_ERROR "Your compiler does not support OpenMP or OpenMP was not found"
