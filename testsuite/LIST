@@ -178,6 +178,7 @@ test_qhull.pro
 test_qromb.pro
 test_qromo.pro
 test_r_correlate.pro
+test_random_state.pro
 test_readf_with_crlf.pro
 test_readf.pro
 test_reads.pro
