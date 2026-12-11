@@ -82,7 +82,7 @@ set(UDUNITS2 ON CACHE BOOL "GDL: Enable UDUNITS-2 ?")
 set(UDUNITS2DIR "" CACHE PATH "GDL: Specify the UDUNITS-2 directory tree")
 
 set(EIGEN3 ON CACHE BOOL "GDL: Enable Eigen3 ?")
-set(EIGEN3DIR "" CACHE PATH "GDL: Specify the Eigen3 directory tree")
+set(EIGEN3DIR "" CACHE PATH "GDL: Specify the Eigen source tree, include directory, or installation prefix")
 
 set(PNGLIB ON CACHE BOOL "GDL: Enable libpng ?")
 set(PNGLIBDIR "" CACHE PATH "GDL: Specify the libpng directory tree")
@@ -808,23 +808,38 @@ endif(UDUNITS2)
 # -DEIGEN3=ON|OFF
 # -DEIGEN3DIR=DIR
 if(EIGEN3)
-    find_package(Eigen3 QUIET REQUIRED NO_MODULE)
-    # Note: Eigen3 moved to semantic versioning in 5.0.0; so WORLD.MAJOR.MINOR
-    # becomes MAJOR.MINOR.PATCH, WORLD will forever be 3
-    # see: https://gitlab.com/libeigen/eigen/-/releases/5.0.0
-
-    # we need a version between 3.2.4 (=> world 3, major 2, minor 4) and less then 5.0.0 (=> world 3, major 5, minor 0)
-    if(${Eigen3_VERSION_MAJOR} VERSION_LESS 2
-        OR (
-            ${Eigen3_VERSION_MAJOR} VERSION_EQUAL 2 AND ${Eigen3_VERSION_MINOR} VERSION_LESS 4
-        )
-    )
-        message(FATAL_ERROR
-                "Found Eigen3 version '${Eigen3_VERSION}' when needing at least version 3.2.4.\n"
-                "Consider installing a newer version or switch off Eigen3 by setting '-DEIGEN3=OFF'"
-        )
+    if(EIGEN3DIR)
+        # An unpacked Eigen release contains headers but no Eigen3Config.cmake.
+        find_path(GDL_EIGEN_HEADERS Eigen/Core PATHS "${EIGEN3DIR}"
+                  PATH_SUFFIXES "" include/eigen3 eigen3 include NO_DEFAULT_PATH)
+        if(NOT GDL_EIGEN_HEADERS)
+            message(FATAL_ERROR "Cannot find Eigen/Core under EIGEN3DIR='${EIGEN3DIR}'. "
+                    "Specify the Eigen source tree, include directory, or installation prefix.")
+        endif()
+        add_library(Eigen3::Eigen INTERFACE IMPORTED)
+        target_include_directories(Eigen3::Eigen INTERFACE "${GDL_EIGEN_HEADERS}")
+        unset(GDL_EIGEN_HEADERS CACHE) # EIGEN3DIR may change on the next configure.
+    else()
+        find_package(Eigen3 QUIET REQUIRED NO_MODULE)
     endif()
-    set(USE_EIGEN ${Eigen3_FOUND})
+    get_target_property(EIGEN3_INCLUDE_DIR Eigen3::Eigen INTERFACE_INCLUDE_DIRECTORIES)
+
+    # Eigen's own version check works with both 3.x and the 5.x version scheme.
+    include(CMakePushCheckState)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_LIBRARIES Eigen3::Eigen)
+    unset(GDL_EIGEN_VERSION_OK CACHE)
+    check_cxx_source_compiles([[
+        #include <Eigen/Core>
+        static_assert(EIGEN_VERSION_AT_LEAST(3, 2, 4), "Eigen 3.2.4 or newer is required");
+        int main() {}
+    ]] GDL_EIGEN_VERSION_OK)
+    cmake_pop_check_state()
+    if(NOT GDL_EIGEN_VERSION_OK)
+        message(FATAL_ERROR "Cannot compile with Eigen in '${EIGEN3_INCLUDE_DIR}'. "
+                "GDL requires Eigen 3.2.4 or newer. Use -DEIGEN3=OFF to disable it.")
+    endif()
+    set(USE_EIGEN ON)
     if(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fno-ipa-cp-clone")
     endif(MINGW AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
