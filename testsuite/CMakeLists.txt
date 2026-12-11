@@ -127,6 +127,13 @@ if(UNIX)
   set_tests_properties(test_dlm_memory PROPERTIES FIXTURES_REQUIRED dlm_memory_library
     ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])DLM memory passed[\r\n]"
     FAIL_REGULAR_EXPRESSION "AddressSanitizer|LeakSanitizer|runtime error:")
+  string(CONCAT check_dlm_realloc
+    "linkimage, 'CHECK_MEM_REALLOC', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_mem_realloc', dlm_info=['memory_api']"
+    " & if call_function('CHECK_MEM_REALLOC') eq 1 then print, 'DLM realloc passed'")
+  add_test(NAME test_dlm_realloc COMMAND ${GDL_BINARY} -quiet -e "${check_dlm_realloc}")
+  set_tests_properties(test_dlm_realloc PROPERTIES FIXTURES_REQUIRED dlm_memory_library
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])DLM realloc passed[\r\n]"
+    FAIL_REGULAR_EXPRESSION "AddressSanitizer|LeakSanitizer|runtime error:")
 endif()
 
 ## set(ARM_XFAIL_TESTS
