@@ -58,13 +58,16 @@ truncated=dir+PATH_SEP()+'truncated.gz'
 TEST_FL_WRITE, truncated, gz_bytes[0:trailer-1]
 if TEST_FL_LINES(truncated, /COMPRESS, msg=msg) NE -1 || STRPOS(msg, truncated) LT 0 then $
    ERRORS_ADD, total_errors, 'missing read error for a truncated gzip file'
-bad_crc=dir+PATH_SEP()+'bad-crc.gz'
-gz_bytes[trailer]=gz_bytes[trailer] XOR 1b
-TEST_FL_WRITE, bad_crc, gz_bytes
-result=TEST_FL_LINES(bad_crc, /COMPRESS, msg=msg)
-first=STRPOS(msg, bad_crc)
-if result NE -1 || first LT 0 || STRPOS(msg, bad_crc, first+STRLEN(bad_crc)) GE 0 then $
-   ERRORS_ADD, total_errors, 'expected a checksum error naming the gzip file exactly once'
+; IDL can return zero for a bad gzip CRC. GDL must report a read error.
+if (GDL_IDL_FL() EQ 'GDL') then begin
+   bad_crc=dir+PATH_SEP()+'bad-crc.gz'
+   gz_bytes[trailer]=gz_bytes[trailer] XOR 1b
+   TEST_FL_WRITE, bad_crc, gz_bytes
+   result=TEST_FL_LINES(bad_crc, /COMPRESS, msg=msg)
+   first=STRPOS(msg, bad_crc)
+   if result NE -1 || first LT 0 || STRPOS(msg, bad_crc, first+STRLEN(bad_crc)) GE 0 then $
+      ERRORS_ADD, total_errors, 'expected a checksum error naming the gzip file exactly once'
+endif
 if TEST_FL_LINES(dir+PATH_SEP()+'missing', msg=msg) NE -1 || STRPOS(msg, 'missing') LT 0 then $
    ERRORS_ADD, total_errors, 'error message without the file name'
 FILE_DELETE, dir, /RECURSIVE
