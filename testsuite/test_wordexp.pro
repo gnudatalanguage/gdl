@@ -140,6 +140,8 @@ SETENV, 'HOME='+home
 ; 'a.5' is the only file matching 'a.?' and 'a.*'
 expected=home+'/a.5'
 names=['~/a.5', '$HOME/a.5', home+'/a.?', '~/a.*']
+; no wildcard expansion in WordExp() on Windows
+if !version.os_family eq 'Windows' then names=names[0:1]
 for ii=0, N_ELEMENTS(names)-1 do begin
    info=FILE_INFO(names[ii])
    if KEYWORD_SET(verbose) then print, names[ii], ' -> ', info.name
@@ -293,6 +295,7 @@ endif
 CD, working_dir, cur=initial_dir
 ;
 subdirs=['normal','spa ce','q!mark','mix,ing :s']
+if(!version.os_family eq 'Windows') then subdirs = subdirs[0:2]
 files=['a1','a 2','a  3','a;4','a.5','a&6']
 ;
 ; testing the created files

@@ -365,13 +365,14 @@ void WordExp(std::string& s, bool squash)
     sEsc.push_back('+');
     ipos++;
   }
-  if (s[ipos] == '~') {
+  // "~" or "~/...", but not "~name"
+  if (s[ipos] == '~' && (ipos + 1 == s.length() || s[ipos + 1] == '/' || s[ipos + 1] == '\\')) {
     char* homeDir = getenv("HOME");
     ipos++;
     if (homeDir == NULL) homeDir = getenv("HOMEPATH");
 
     if (homeDir != NULL)
-      sEsc = std::string(homeDir) + "/";
+      sEsc += std::string(homeDir);
   }
   for (int i = ipos; i < s.length(); ++i) {
     char achar = s[i];
