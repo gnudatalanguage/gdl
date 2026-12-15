@@ -55,3 +55,11 @@ int GDLEventHandler()
   return 0;
 }
 
+// only lets wxWidgets process its pending events (e.g. screen updates), used by WAIT
+int GDLWxEventHandler()
+{
+#ifdef HAVE_LIBWXWIDGETS
+  if (useWxWidgets) GDLWidget::CallWXEventLoop();
+#endif
+  return 0;
+}

@@ -1064,22 +1064,16 @@ early_return:
       throw GDLException(e->CallingNode(),
         "WAIT: Argument must be non-negative"
         + e->GetParString(0));
-    // if large wait, use seconds, else use microseconds
-    if (waittime > 10) {
-      SizeT dur = 1000 * waittime;
-      auto const wait_time = std::chrono::milliseconds(dur);
-      auto const start_time = std::chrono::steady_clock::now();
-      auto next_time = start_time + wait_time; // regularly updated time point
-      GDLEventHandler(); //finish event business
-      std::this_thread::sleep_until(next_time);
-    } else {
-      SizeT dur = 1000000 * waittime;
-      auto const wait_time = std::chrono::microseconds(dur);
-      auto const start_time = std::chrono::steady_clock::now();
-      auto next_time = start_time + wait_time; // regularly updated time point
-      GDLEventHandler(); //finish event business
-      std::this_thread::sleep_until(next_time);
-    }
+    // sleep in slices of at most 10 ms until a fixed end time: between slices, let wxWidgets
+    // update the screen (#1643) and stop on Control-C. The fixed end time keeps WAIT accurate.
+    auto const end_time = std::chrono::steady_clock::now()
+                        + std::chrono::microseconds((SizeT)(1000000 * waittime));
+    do {
+      GDLWxEventHandler(); //finish event business
+      if (sigControlC) return;
+      std::this_thread::sleep_until(std::min(std::chrono::steady_clock::now()
+                                    + std::chrono::milliseconds(10), end_time));
+    } while (std::chrono::steady_clock::now() < end_time);
   }
 
   typedef struct {
