@@ -435,7 +435,11 @@ function prep_packages {
         patch lib/xdr_rec.c ${GDL_SRC_DIR}/scripts/deps/windows/mingw-patches/bsdxdr_rec.patch
         sed -e 's/-Wall/-Wall -Wno-pointer-to-int-cast #/' -e 's/$(XDR_LIBRARIES) $(TEST_PROGS)/$(XDR_LIBRARIES)/' -e 's/libxdr/libbsdxdr/' -i Makefile
         mv lib/libxdr.def.in lib/libbsdxdr.def.in
-        make || exit 1
+        if [[ ${Platform} == "clang-aarch64" ]]; then # no gcc in clangarm64
+            make CC=clang || exit 1
+        else
+            make || exit 1
+        fi
         if [ ${DRY_RUN} == "true" ]; then
             log "Please run below command to install bsd-xdr prior to build GDL."
             echo cp -f mingw/*.dll /${mname}/bin/
