@@ -162,6 +162,19 @@ if ~TEST_WE_OPEN('~/new_file', /write) || ~FILE_TEST(home+'/new_file') then $
    ERRORS_ADD, errors_exp, 'OPENW with : ~/new_file'
 FILE_DELETE, home+'/new_file', /ALLOW_NONEXISTENT
 ;
+; a variable at the very end of the name
+if TEST_WE_CD('$HOME') NE TEST_WE_CD(home) then $
+   ERRORS_ADD, errors_exp, 'CD with : $HOME'
+;
+; Windows without HOME: '~' is USERPROFILE
+if !version.os_family eq 'Windows' && GETENV('USERPROFILE') ne '' then begin
+   SETENV, 'HOME='
+   info=FILE_INFO('~')
+   if KEYWORD_SET(verbose) then print, '~ (no HOME) -> ', info.name
+   if info.name NE GETENV('USERPROFILE') then $
+      ERRORS_ADD, errors_exp, 'FILE_INFO with : ~ (no HOME)'
+endif
+;
 SETENV, 'HOME='+old_home
 ;
 if KEYWORD_SET(verbose) then begin
