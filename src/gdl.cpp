@@ -102,6 +102,17 @@ void InitOpenMP() {
     omp_set_num_threads(CpuTPOOL_NTHREADS);
 //  }
   //  cout << CpuTPOOL_NTHREADS <<endl;
+#if defined(__APPLE__) && defined(KMP_VERSION_MAJOR)
+  // LLVM libomp on arm64 macOS (https://reviews.llvm.org/D126510) puts idle threads to sleep as soon as a
+  // parallel region ends (KMP_BLOCKTIME=0), and waking them costs more than most kernels save: TOTAL of 1e6
+  // floats (M5 Max, default !CPU) takes 178 us, 71 us if idle threads spin for 1 ms. Spinning threads must also be
+  // allowed to yield (libomp sets KMP_USE_YIELD=0 there): otherwise, once they have spun and gone to sleep, the
+  // next region takes 4-8 ms to start. Any user setting wins. libomp is already initialised here (!CPU setup),
+  // so setenv() would be too late; kmp_set_defaults() applies both, the blocktime (in ms) to this thread.
+  if (kmp_get_blocktime() == 0 && getenv("KMP_BLOCKTIME") == NULL && getenv("KMP_USE_YIELD") == NULL &&
+      getenv("OMP_WAIT_POLICY") == NULL && getenv("KMP_LIBRARY") == NULL)
+    kmp_set_defaults("KMP_USE_YIELD=1|KMP_BLOCKTIME=1");
+#endif
 #endif
 }
 
