@@ -677,11 +677,14 @@ BaseGDL** DEREFNode::LEval()
 BaseGDL** QUESTIONNode::EvalRefCheck( BaseGDL*& rEval)
 {
   ProgNodeP branch = this->GetThisBranch();
-  try {
-  BaseGDL* data=branch->EvalNCNull(); //see #2233 -- ternary expression a?b:c checks a to be defined, but can return an undefined. (not a NULL of course) 
-  if (data) rEval=data->Dup();
-  else rEval=NullGDL::GetSingleInstance();
-  } catch (...) {rEval=branch->Eval();} //Do not ask why this is so convoluted.
+  // Evaluate the branch once. Only non-copy nodes implement EvalNCNull().
+  if (NonCopyNode(branch->getType())) {
+    //see #2233 -- ternary expression a?b:c checks a to be defined, but can return an undefined. (not a NULL of course)
+    BaseGDL* data = branch->EvalNCNull();
+    rEval = data ? data->Dup() : NullGDL::GetSingleInstance();
+  } else {
+    rEval = branch->Eval();
+  }
    // we need to have the following expressions ok:
    // for "a=0 & b=0 & c=0 & z=cos( a ? b:c)" ; #1576
    // for "a=0 & b=0 & c=0 & z=cos( a ? b:!radeg)" ; #1576

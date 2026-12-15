@@ -89,8 +89,8 @@ void DCompiler::AddPar(const string& P)          // add parameter
 
 void DCompiler::AddKey(const string& K,const string& V)   // add keyword,valName
 {
-  if( pro->FindKey(K) != -1) 
-    throw(GDLException("Ambiguous keyword: "+K));
+  if( pro->FindExactKey(K) != -1)
+    throw(GDLException("Keyword \"" + K + "\" is already defined"));
   if( pro->Find(V))
     throw(GDLException(V+" is already defined with a conflicting definition."));
   pro->AddKey(K,V);

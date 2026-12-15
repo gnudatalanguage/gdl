@@ -8,6 +8,158 @@
 ; Modifications history :
 ;
 ; 2024-Jan-26 : AC. Return 77 if no Eigen3.
+; 2026-Dec-07 : dasergatskov. Exact SPRSIN/FULSTR round trip
+;               (empty rows and columns, values on the threshold,
+;               4-argument SPRSIN)
+; 2026-Dec-08 : AC. Add a basic test on FULSTR()
+;
+; ----------------------------------------------------
+;
+pro TEST_SPARSE_NOT_READY, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+tol=1e-6
+;
+if (GDL_IDL_FL() EQ 'GDL') then begin
+   MESSAGE,/info, 'This is just not ready for GDL !!'
+   MESSAGE,/info, 'Please contribute or contact the team !!'
+   return
+endif
+;
+; in GDL, we re not ready with SPRSIN( /COLUMN)
+;
+A = [[ 1.0,  2.0,  0.0], $
+     [ 0.0,  3.0,  4.0], $
+     [ 5.0,  0.0,  6.0]]
+At=TRANSPOSE(A)
+; Conversion sparse : not working now in GDL
+S = SPRSIN(At, /COLUMN)
+; reconstruction
+B = FULSTR(S)
+if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: /column'
+;
+; in GDL, we do accept no square matrix ...
+;
+A = [[ 1.0,  2.0,  0.0,  4.0], $
+     [ 0.0,  3.0,  5.0,  0.0], $
+     [ 6.0,  0.0,  7.0,  8.0]]
+CATCH, ERR
+S = SPRSIN(A)
+if err eq 0 then begin
+   print, 'FAIL: rectangular matrix accepted'
+endif else begin
+   print, 'PASS: rectangular matrix rejected'
+endelse
+CATCH, /CANCEL
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_SPARSE_NOT_READY', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
+;
+; ----------------------------------------------------
+;
+pro TEST_SPARSE_CONSISTANCY, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+tol=1e-6
+;
+; please note : because we are working without
+; numerical operation, 0 is 0 !
+;
+; Empty matrix (all zeros)
+A = FLTARR(4,4)
+S = SPRSIN(A)
+B = FULSTR(S)
+if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: zero matrix'
+;
+; Identity matrix
+A = IDENTITY(12)
+S = SPRSIN(A)
+B = FULSTR(S)
+if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: identity matrix'
+;
+; generate a 2 elements matrix, problematic following Issue 2331 and
+; PR 2332
+x = FULSTR(SPRSIN([0],[0],[1.],2))
+expected=[[1.d,0],[0,0]]
+if ~ARRAY_EQUAL(x,expected) then ERRORS_ADD, nb_errors, 'FAIL: 2331/2332'
+;
+; Negative values
+A = [[1.0, -2.0, 0.0], $
+     [-3.0, 4.0, -5.0], $
+     [0.0, -6.0, 7.0]]
+S = SPRSIN(A)
+B = FULSTR(S)
+if TOTAL(ABS(A-B)) NE 0 then ERRORS_ADD, nb_errors, 'FAIL: negative values'
+;
+; Double precision
+A = DBLARR(3,3)
+A[0,0] = 1D0
+A[0,1] = 1D-12
+A[1,0] = -1D-13
+A[1,1] = 2D0
+A[2,2] = 3D0
+;
+S = SPRSIN(A)
+B = FULSTR(S)
+;
+IF TOTAL(ABS(A-B)) GT 1D-15 then ERRORS_ADD, nb_errors, 'FAIL: double precision'
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_SPARSE_CONSISTANCY', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
+;
+; ----------------------------------------------------
+;
+pro TEST_SPARSE_FULSTR, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+tol=1e-6
+;
+; In fact we generate a Indetity Matrix ...
+cols = [0, 1, 2, 3, 4]
+rows = [0, 1, 2, 3, 4]
+values = [1.0, 1.0, 1.0, 1.0, 1.0]
+;
+sparse = SPRSIN(cols, rows, values, 5)
+; Restore full matrix
+res = FULSTR(sparse)
+;
+expected=IDENTITY(5, /double)
+expsize=SIZE(expected)
+;
+if ~ARRAY_EQUAL(SIZE(res,/dim),SIZE(expected,/dim)) then begin
+   txt='Dimensions of expanded matrix with FULSTR() is not OK'
+   ERRORS_ADD, nb_errors, txt
+endif
+if ~ARRAY_EQUAL(SIZE(res),SIZE(expected)) then begin
+   txt='One field in SIZE() of expanded matrix with FULSTR() is not OK'
+   ERRORS_ADD, nb_errors, txt
+endif
+if (ABS(TOTAL(res-expected)) GT tol) then begin
+   txt='Expanded matrix with FULSTR() is not equal (tol) to expected Identity !'
+   ERRORS_ADD, nb_errors, txt
+endif
+if ~ARRAY_EQUAL(res,expected) then begin
+   txt='Expanded matrix with FULSTR() is not equal (num) to expected Identity !'
+   ERRORS_ADD, nb_errors, txt
+endif
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_SPARSE_FULSTR', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
 ;
 ; ----------------------------------------------------
 ;
@@ -43,7 +195,63 @@ if KEYWORD_set(test) then STOP
 end
 ;
 ; ----------------------------------------------------
-; 
+;
+; Exact round trip: empty first/last rows, an empty column,
+; and values equal to and below the threshold.
+;
+pro TEST_SPARSE_MATRIX_SPRSIN, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+;
+a = [[ 0.0, 0.0, 0.0,  0.0,  0.0], $
+     [ 0.0, 1.5, 0.0,  0.25, 3.0], $
+     [ 0.5, 0.0, 0.0,  0.0, -7.0], $
+     [ 0.0, 0.0, 0.0, -0.5,  0.0], $
+     [ 0.0, 0.0, 0.0,  0.0,  0.0]]
+expected = a * (ABS(a) GE 0.5)
+z = SPRSIN(a, thresh=0.5)
+if ~ARRAY_EQUAL(FULSTR(z), expected) then $
+   ERRORS_ADD, nb_errors, 'SPRSIN/FULSTR with thresh=0.5'
+x = [1., 2, 3, 4, 5]
+if ~ARRAY_EQUAL(SPRSAX(z, x), REFORM(expected ## TRANSPOSE(x))) then $
+   ERRORS_ADD, nb_errors, 'SPRSAX after SPRSIN with thresh=0.5'
+;
+if ~ARRAY_EQUAL(FULSTR(SPRSIN(FLTARR(4, 4))), FLTARR(4, 4)) then $
+   ERRORS_ADD, nb_errors, 'SPRSIN of a zero matrix'
+;
+; larger matrix, last rows empty
+n = 300
+b = FLTARR(n, n)
+i = LINDGEN(n)
+b[(7 * i) MOD n, i] = -(i + 1) / 2.
+b[i, i] = i + 1
+b[*, n - 10:*] = 0
+if ~ARRAY_EQUAL(FULSTR(SPRSIN(b)), b) then $
+   ERRORS_ADD, nb_errors, 'SPRSIN/FULSTR of a 300x300 matrix'
+;
+; 4-argument form, rows with different numbers of elements
+expected = FLTARR(2, 2)
+expected[0, 0] = 1
+if ~ARRAY_EQUAL(FULSTR(SPRSIN([0], [0], [1.], 2)), expected) then $
+   ERRORS_ADD, nb_errors, 'FULSTR of 4-argument SPRSIN, 2x2'
+cols = [0, 2, 1, 3, 0]
+rows = [0, 0, 1, 1, 3]
+vals = [1., 2, 3, 4, 5]
+expected = FLTARR(4, 4)
+expected[cols, rows] = vals
+if ~ARRAY_EQUAL(FULSTR(SPRSIN(cols, rows, vals, 4)), expected) then $
+   ERRORS_ADD, nb_errors, 'FULSTR of 4-argument SPRSIN, 4x4'
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_SPARSE_MATRIX_SPRSIN', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
+;
+; ----------------------------------------------------
+;
 pro TEST_SPARSE_MATRIX_SOLVE, cumul_errors, test=test, verbose=verbose
 ;
 nb_errors=0
@@ -93,7 +301,11 @@ endif
 ;
 cumul_errors=0
 ;
+TEST_SPARSE_NOT_READY, cumul_errors, test=test, verbose=verbose
+TEST_SPARSE_CONSISTANCY, cumul_errors, test=test, verbose=verbose
+TEST_SPARSE_FULSTR, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_MATRIX_MULTIPLY, cumul_errors, test=test, verbose=verbose
+TEST_SPARSE_MATRIX_SPRSIN, cumul_errors, test=test, verbose=verbose
 TEST_SPARSE_MATRIX_SOLVE, cumul_errors, test=test, verbose=verbose
 ;
 ; ----------------- final message ----------

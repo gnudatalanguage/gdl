@@ -305,40 +305,77 @@ void GDL_FreeResources() {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
 #include <dlfcn.h>     // for dladdr
 #include <cxxabi.h>    // for __cxa_demangle
 
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <sstream>
-// backtrace from https://gist.github.com/fmela/stacktrace.cxx
+// Backtrace() is derived from stacktrace.cxx by Farooq Mela,
+// https://gist.github.com/fmela/591333 (modified for GDL), under this license
+// (shipped with binaries as resource/licenses/stacktrace.txt; keep both in sync):
+/*
+ * Copyright (c) 2009-2017, Farooq Mela
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 // This function produces a stack backtrace with demangled function & method names.
 std::string Backtrace(int skip = 1)
 {
-	void *callstack[128];
-	const int nMaxFrames = sizeof(callstack) / sizeof(callstack[0]);
-	char buf[1024];
-	int nFrames = backtrace(callstack, nMaxFrames);
-	char **symbols = backtrace_symbols(callstack, nFrames);
+	// backtrace_symbols() and abi::__cxa_demangle() return malloc()ed memory.
+	struct MallocFree {
+		void operator()(void *p) const noexcept { std::free(p); }
+	};
+	constexpr int nMaxFrames = 128;
+	void *callstack[nMaxFrames];
+	const int nFrames = backtrace(callstack, nMaxFrames);
+	const std::unique_ptr<char *[], MallocFree> symbols{backtrace_symbols(callstack, nFrames)};
 
 	std::ostringstream trace_buf;
 	for (int i = skip; i < nFrames; i++) {
-		Dl_info info;
-		if (dladdr(callstack[i], &info)) {
-			char *demangled = NULL;
-			int status;
-			demangled = abi::__cxa_demangle(info.dli_sname, NULL, 0, &status);
-			snprintf(buf, sizeof(buf), "%-3d %0*llx %s + %zd\n",
-					 i, 2 + sizeof(void*) * 2, callstack[i],
-					 status == 0 ? demangled : info.dli_sname,
-					 (char *)callstack[i] - (char *)info.dli_saddr);
-			free(demangled);
-		} else {
-			snprintf(buf, sizeof(buf), "%-3d %0*llx\n",
-					 i, 2 + sizeof(void*) * 2, callstack[i]);
+		char head[48]; // fixed-width part only, names are streamed
+		std::snprintf(head, sizeof(head), "%-3d %p", i, callstack[i]);
+		trace_buf << head;
+		Dl_info info{};
+		// dladdr() succeeds without a symbol for addresses in stripped
+		// code (e.g. inside libc): dli_sname and dli_saddr are then NULL.
+		if (dladdr(callstack[i], &info) && info.dli_sname != nullptr) {
+			// Demangle only C++ symbols ("_Z" prefix): __cxa_demangle() also
+			// decodes types, so a C function named "f" would print as "float".
+			int status = 0;
+			const std::unique_ptr<char, MallocFree> demangled{
+				std::strncmp(info.dli_sname, "_Z", 2) == 0
+					? abi::__cxa_demangle(info.dli_sname, nullptr, nullptr, &status)
+					: nullptr};
+			// return address offset into the symbol; dladdr() gives the
+			// nearest symbol at or below the address, so it is >= 0
+			const std::uintptr_t offset = reinterpret_cast<std::uintptr_t>(callstack[i])
+				- reinterpret_cast<std::uintptr_t>(info.dli_saddr);
+			trace_buf << ' ' << (demangled ? demangled.get() : info.dli_sname)
+				<< " + " << offset;
 		}
-		trace_buf << buf;
-
-		snprintf(buf, sizeof(buf), "%s\n", symbols[i]);
-		trace_buf << buf;
+		trace_buf << '\n';
+		if (symbols) trace_buf << symbols[i] << '\n';
 	}
-	free(symbols);
 	if (nFrames == nMaxFrames)
 		trace_buf << "[truncated]\n";
 	return trace_buf.str();
@@ -350,9 +387,6 @@ void ExitDlmFunctionAndThrow(const char *f, const std::string &s) {
 #if !defined(_WIN32) || defined(__CYGWIN__)
 	//backtrace is not present under windows. If you need a backtrace, please provide patch for windows.
     std::cerr<<"backtrace:\n"<<Backtrace()<<std::endl;
-//int nptrs = backtrace(backtrace_buf, BT_BUF_SIZE);
-//	fprintf(stderr, "backtrace:\n");
-//	backtrace_symbols_fd(backtrace_buf, nptrs, STDERR_FILENO);
 #endif
 	longjmp(callerEnv, JUMP_THROW);
 }

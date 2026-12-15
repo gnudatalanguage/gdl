@@ -82,10 +82,17 @@ if(UNIX AND USE_EIGEN)
     ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])Eigen maps passed[\r\n]")
 endif()
 
+find_package(Python3 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+  add_test(NAME test_save_restore_offsets
+    COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_save_restore_offsets.py" ${GDL_BINARY})
+  set_tests_properties(test_save_restore_offsets PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=")
+endif()
+
 # These isolated build-system tests need no optional GDL libraries. Their C
 # executable fixture uses POSIX APIs, so register them on POSIX hosts only.
 if(UNIX)
-  find_package(Python3 QUIET COMPONENTS Interpreter)
   find_program(GDL_TEST_NINJA NAMES ninja ninja-build)
   if(Python3_Interpreter_FOUND AND GDL_TEST_NINJA)
     add_test(NAME test_build_helpers
