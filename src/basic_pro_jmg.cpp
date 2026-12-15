@@ -1064,15 +1064,15 @@ early_return:
       throw GDLException(e->CallingNode(),
         "WAIT: Argument must be non-negative"
         + e->GetParString(0));
-    // sleep in slices of at most 10 ms until a fixed end time: between slices, let wxWidgets
-    // update the screen (#1643) and stop on Control-C. The fixed end time keeps WAIT accurate.
-    auto const end_time = std::chrono::steady_clock::now()
-                        + std::chrono::microseconds((SizeT)(1000000 * waittime));
+    // use microseconds precision, cut in 10 ms small sleeps to enable control-c interrupt and eventually wake up the wxWidget eventloop
+    SizeT dur = 1000000 * waittime;
+    auto const wait_time = std::chrono::microseconds(10000); // aka 10 millisecs
+    auto const end_time = std::chrono::steady_clock::now() + std::chrono::microseconds(dur); // fixed end time: no drift, no lost remainder
     do {
       GDLWxEventHandler(); //finish event business
       if (sigControlC) return;
-      std::this_thread::sleep_until(std::min(std::chrono::steady_clock::now()
-                                    + std::chrono::milliseconds(10), end_time));
+      auto next_time = std::min(std::chrono::steady_clock::now() + wait_time, end_time); // regularly updated time point
+      std::this_thread::sleep_until(next_time);
     } while (std::chrono::steady_clock::now() < end_time);
   }
 
