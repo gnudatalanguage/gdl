@@ -692,8 +692,6 @@ bool GDLXStream::PaintImage(unsigned char *idata, PLINT nx, PLINT ny, DLong *pos
 
   // destX/destY propagated below ...
   // end rewrite by AC with help from ChatGPT 261215
-
-  
   
   PLINT rint[ctSize], gint[ctSize], bint[ctSize];
   //load original table
@@ -759,11 +757,14 @@ bool GDLXStream::PaintImage(unsigned char *idata, PLINT nx, PLINT ny, DLong *pos
   PLINT iclr1, ired, igrn, iblu;
   for (ix = 0; ix < xmax; ++ix) {
     for (iy = 0; iy < ymax; ++iy) {
+      PLINT srcX = (PLINT)(xstart + ix);
+      PLINT srcY = (PLINT)(ystart + iy);
 
       if (xwd->color) {
         if (trueColorOrder == 0 && chan == 0) {
            
-          iclr1 = idata[iy * nx + ix];
+          iclr1 = idata[srcY * nx + srcX];
+
           if (decomposed == 1){
             curcolor.pixel = iclr1 * 256 * 256 + iclr1 * 256 + iclr1;
           } else {
@@ -781,32 +782,36 @@ bool GDLXStream::PaintImage(unsigned char *idata, PLINT nx, PLINT ny, DLong *pos
         } else {
           if (chan == 0) {
             if (trueColorOrder == 1) {
-              ired = idata[3 * (iy * nx + ix) + 0];
-              igrn = idata[3 * (iy * nx + ix) + 1];
-              iblu = idata[3 * (iy * nx + ix) + 2];
+	      PLINT idx = 3 * (srcY * nx + srcX);
+	      ired = idata[idx + 0];
+	      igrn = idata[idx + 1];
+	      iblu = idata[idx + 2];
             } else if (trueColorOrder == 2) {
-              ired = idata[nx * (iy * 3 + 0) + ix];
-              igrn = idata[nx * (iy * 3 + 1) + ix];
-              iblu = idata[nx * (iy * 3 + 2) + ix];
+	      ired = idata[nx * (srcY * 3 + 0) + srcX];
+	      igrn = idata[nx * (srcY * 3 + 1) + srcX];
+	      iblu = idata[nx * (srcY * 3 + 2) + srcX];
             } else if (trueColorOrder == 3) {
-              ired = idata[nx * (0 * ny + iy) + ix];
-              igrn = idata[nx * (1 * ny + iy) + ix];
-              iblu = idata[nx * (2 * ny + iy) + ix];
+	      ired = idata[nx * (0 * ny + srcY) + srcX];
+	      igrn = idata[nx * (1 * ny + srcY) + srcX];
+	      iblu = idata[nx * (2 * ny + srcY) + srcX];
             }
             curcolor.pixel = ired * 256 * 256 + igrn * 256 + iblu;
           } else { //channel mode -> ximg was got from display -> is reversed
             unsigned long pixel = XGetPixel(ximg, ix, ymax-1-iy);
             if (chan == 1) { //1 byte bitmap passed
               pixel &= 0x00ffff;
-              ired = idata[1 * (iy * nx + ix) + 0];
+	      ired = idata[srcY * nx + srcX];
+	      //ired = idata[1 * (iy * nx + ix) + 0];
               curcolor.pixel = ired * 256 * 256 + pixel;
             } else if (chan == 2) {
               pixel &= 0xff00ff;
-              igrn = idata[1 * (iy * nx + ix) + 0];
+	      igrn = idata[srcY * nx + srcX];
+	      //igrn = idata[1 * (iy * nx + ix) + 0];
               curcolor.pixel = igrn * 256 + pixel;
             } else if (chan == 3) {
               pixel &= 0xffff00;
-              iblu = idata[1 * (iy * nx + ix) + 0];
+	      iblu = idata[srcY * nx + srcX];
+	      //iblu = idata[1 * (iy * nx + ix) + 0];
               curcolor.pixel = iblu + pixel;
             }
           }
@@ -817,11 +822,11 @@ bool GDLXStream::PaintImage(unsigned char *idata, PLINT nx, PLINT ny, DLong *pos
   }
   if (dev->write_to_pixmap == 1)
     XPutImage(xwd->display, dev->pixmap, dev->gc, ximg, 0, 0,
-    xoff, dev->height-yoff-ymax, xmax, ymax);
+	      destX, destY, xmax, ymax);
 
   if (dev->write_to_window==1) //always write
     XPutImage(xwd->display, dev->window, dev->gc, ximg, 0, 0,
-    xoff, dev->height-yoff-ymax, xmax, ymax);
+	      destX, destY, xmax, ymax);
 
   if (ximg != NULL) XDestroyImage(ximg);
   return true;
