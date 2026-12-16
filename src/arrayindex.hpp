@@ -18,6 +18,7 @@
 #ifndef ARRAYINDEX_HPP_
 #define ARRAYINDEX_HPP_
 
+#include <memory>
 #include <valarray>
 #include <vector>
 
@@ -64,6 +65,8 @@ CArrayIndexORangeSID, // with const
 CArrayIndexRangeSID     // with const
 };
 
+class AllIxIndicesT;
+
 class ArrayIndexT
 {
 public:
@@ -95,6 +98,14 @@ public:
   virtual bool Scalar( RangeT& s_) const {  return false;}
   
   virtual bool Indexed()          { return false;}  
+
+  // Non-array subscripts have no indexer. GetDim() requires Indexed().
+  virtual AllIxIndicesT* GetAllIx() const { return nullptr;}
+  virtual const dimension& GetDim() const
+  {
+    assert( false);
+    throw GDLException( "Internal error: GetDim() called for a non-array subscript.");
+  }
 
 //  virtual BaseGDL* Index( BaseGDL* var, IxExprListT& ix)=0;
 
@@ -428,33 +439,33 @@ class ArrayIndexIndexed: public ArrayIndexT
 protected:
   bool      strictArrSubs;          // for compile_opt STRICTARRSUBS
   
-  RangeT sInit; // can be < 0 as well
-  RangeT s;
+  RangeT sInit = 0; // can be < 0 as well
+  RangeT s = 0;
 //  SizeT maxVal;
 
   AllIxIndicesT*    ix;
-  char ixBuf[ AllIxMaxSize];
+  AllIxIndicesStorage ixBuf;
   
   const dimension* ixDim; // keep dimension of ix
 
-  // forbid c-i
-  ArrayIndexIndexed( const ArrayIndexT& r) {}
+  ArrayIndexIndexed(const ArrayIndexIndexed&) = delete;
+  ArrayIndexIndexed& operator=(const ArrayIndexIndexed&) = delete;
 
 public:
-  IndexType Type() { return ArrayIndexIndexedID;}
+  IndexType Type() override { return ArrayIndexIndexedID;}
 
-  BaseGDL* OverloadIndexNew( BaseGDL* p1) 
+  BaseGDL* OverloadIndexNew( BaseGDL* p1) override
   { 
     if( p1 == NULL) return NULL;
     return p1->Dup();
   }
 
-  SizeT NParam() { return 1;} // number of parameter to Init(...)
+  SizeT NParam() override { return 1;} // number of parameter to Init(...)
 
-  RangeT GetS() { return s;}
+  RangeT GetS() override { return s;}
 
-  bool Scalar() const { return (ix == NULL);}
-  bool Scalar( RangeT& s_) const // changed from RangeT for proper overloading
+  bool Scalar() const override { return (ix == NULL);}
+  bool Scalar( RangeT& s_) const override // changed from RangeT for proper overloading
   {
     if( ix == NULL)
     {
@@ -465,31 +476,17 @@ public:
     return (ix->size() == 1);
 }
 
-  bool Indexed() { return (ix != NULL);}
+  bool Indexed() override { return (ix != NULL);}
 
-  const dimension& GetDim() { assert(ixDim != NULL); return *ixDim;}
+  const dimension& GetDim() const override { assert(ixDim != NULL); return *ixDim;}
 
-  RangeT GetIx0()
+  RangeT GetIx0() override
   {
 	  if( ix != NULL) return (*ix)[0]; // from array
 	  return s;
   }
 
-  SizeT GetIx( SizeT i)
-  {
-	  assert( ix != NULL);
-	  return (*ix)[ i];
-  }
-
-  //  SizeT* StealIx() { SizeT* ret = ix; ix = NULL; return ret;}
-  //AllIxIndicesT* StealIx() { AllIxIndicesT* ret = ix; ix = NULL; return ret;}
-  AllIxIndicesT* GetAllIx() const { return ix;}
-
-  ~ArrayIndexIndexed()
-  {
-	  //     delete ix;
-	  //     delete ixDim;
-  }
+  AllIxIndicesT* GetAllIx() const override { return ix;}
 
   ArrayIndexIndexed( bool strictArrSubs_ = false):
   strictArrSubs( strictArrSubs_),
@@ -497,7 +494,7 @@ public:
   ix( NULL), ixDim( NULL)
   {}
 
-  ArrayIndexT* Dup() const
+  ArrayIndexT* Dup() const override
   {
     ArrayIndexIndexed* d =  new ArrayIndexIndexed( strictArrSubs);
 
@@ -511,7 +508,7 @@ public:
     return d;
   }
 
-  void Clear()
+  void Clear() override
   {
     //     maxVal = 0;
     //     delete ixDim;
@@ -520,7 +517,7 @@ public:
     ix = NULL; // marker ONE or INDEXED
   }
 
-  void Init( BaseGDL* ix_)   
+  void Init( BaseGDL* ix_) override
   {
     if( ix_->Rank() == 0) // type ONE
     {
@@ -556,16 +553,16 @@ public:
 
     //     ix = new AllIxMultiT( nElem);
     if( strictArrSubs)
-      ix = new (ixBuf) AllIxIndicesStrictT( ix_);
+      ix = new (&ixBuf) AllIxIndicesStrictT( ix_);
     else
-      ix = new (ixBuf) AllIxIndicesT( ix_);
+      ix = new (&ixBuf) AllIxIndicesT( ix_);
 
     ixDim = &ix_->Dim();
   }
 
   // number of iterations
   // also checks/adjusts range
-  SizeT NIter( SizeT varDim)
+  SizeT NIter( SizeT varDim) override
   {
     if( ix == NULL) // ONE
     {
@@ -587,6 +584,8 @@ public:
 }; // class ArrayIndexIndexed: public ArrayIndexT
 
 // INDEXED or ONE [v] (must handle both)
+// not derived from ArrayIndexIndexed (OverloadIndexNew() and Init() differ):
+// access both through the ArrayIndexT virtuals, never cast one to the other
 class CArrayIndexIndexed: public ArrayIndexT
 {
 private:
@@ -596,34 +595,34 @@ private:
   RangeT s;
 
   AllIxIndicesT*    ix;
-  char ixBuf[ AllIxMaxSize];
+  AllIxIndicesStorage ixBuf;
   
   const dimension* ixDim; // keep dimension of ix
 
-  // forbid c-i
-  CArrayIndexIndexed( const ArrayIndexT& r) { assert(false);}
+  CArrayIndexIndexed(const CArrayIndexIndexed&) = delete;
+  CArrayIndexIndexed& operator=(const CArrayIndexIndexed&) = delete;
 
-  BaseGDL* rawData;
+  std::unique_ptr<BaseGDL> rawData;
   bool     isScalar;
   
 public:
-  IndexType Type() { return CArrayIndexIndexedID;}
+  IndexType Type() override { return CArrayIndexIndexedID;}
 
-  BaseGDL* OverloadIndexNew() 
+  BaseGDL* OverloadIndexNew() override
   { 
     assert( rawData != NULL);
     return rawData->Dup();
   }
 
-  SizeT NParam() { return 0;} // number of parameter to Init(...)
+  SizeT NParam() override { return 0;} // number of parameter to Init(...)
 
-  RangeT GetS() 
+  RangeT GetS() override
   {     
     return s;
   }
 
-  bool Scalar() const { return isScalar;}
-  bool Scalar( RangeT& s_) const // changed from RangeT for proper overloading
+  bool Scalar() const override { return isScalar;}
+  bool Scalar( RangeT& s_) const override // changed from RangeT for proper overloading
   {
     if( isScalar)
     {
@@ -634,81 +633,61 @@ public:
     return (ix->size() == 1);
 }
 
-  bool Indexed() { return !isScalar;}
+  bool Indexed() override { return !isScalar;}
 
-  const dimension& GetDim() { assert(ixDim != NULL); return *ixDim;}
+  const dimension& GetDim() const override { assert(ixDim != NULL); return *ixDim;}
 
-  RangeT GetIx0()
+  RangeT GetIx0() override
   {
     if( !isScalar) return (*ix)[0]; // from array
     return s;
   }
 
-  SizeT GetIx( SizeT i)
-  {
-    assert( ix != NULL);
-    return (*ix)[ i];
-  }
-
-  //  SizeT* StealIx() { SizeT* ret = ix; ix = NULL; return ret;}
-  //AllIxIndicesT* StealIx() { AllIxIndicesT* ret = ix; ix = NULL; return ret;}
-  AllIxIndicesT* GetAllIx() const 
+  AllIxIndicesT* GetAllIx() const override
   { 
     return ix;
   }
 
-  ~CArrayIndexIndexed()
+  // The caller transfers c only after successful construction.
+  CArrayIndexIndexed(BaseGDL* c, bool strictArrSubs_ = false)
+    : strictArrSubs(strictArrSubs_), ix(nullptr), ixDim(nullptr)
   {
-    delete rawData;
-  }
-
-  // grabs c
-  CArrayIndexIndexed( BaseGDL* c, bool strictArrSubs_ = false)
-  : strictArrSubs( strictArrSubs_)
-  , ix( NULL), ixDim( NULL)
-  , rawData( c)
-  {
-    assert( rawData != NULL);
-    
-    if( rawData->Rank() == 0) // type ONE
+    assert(c != nullptr);
+    isScalar = c->Rank() == 0;
+    if (isScalar)
     {
-      rawData->Scalar2RangeT(sInit);
-      s = sInit; // in case of assoc NIter is not called
-      isScalar = true;
-      return;
+      c->Scalar2RangeT(sInit);
+      s = sInit; // ASSOC can read s before NIter()
     }
-
-    // type INDEXED
-    isScalar = false;;
-    
-    ixDim = &rawData->Dim();
-
-    assert( rawData->Type() != GDL_UNDEF);
-    DType dType = rawData->Type();
-    int typeCheck = DTypeOrder[ dType];
-    if( typeCheck >= 100)
-      throw GDLException(-1, NULL,"Type not allowed as subscript.",true,false);
-
-    if( strictArrSubs)
-      ix = new (ixBuf) AllIxIndicesStrictT( rawData);
     else
-      ix = new (ixBuf) AllIxIndicesT( rawData);
+    {
+      assert(c->Type() != GDL_UNDEF);
+      if (DTypeOrder[c->Type()] >= 100)
+        throw GDLException(-1, NULL,"Type not allowed as subscript.",true,false);
+
+      ixDim = &c->Dim();
+      if (strictArrSubs)
+        ix = new (&ixBuf) AllIxIndicesStrictT(c);
+      else
+        ix = new (&ixBuf) AllIxIndicesT(c);
+    }
+    rawData.reset(c);
   }
 
-  ArrayIndexT* Dup() const
+  ArrayIndexT* Dup() const override
   {
     return new CArrayIndexIndexed( rawData->Dup(), strictArrSubs);
   }
 
-  void Clear()
+  void Clear() override
   {} // nothing to clear
 
-  void Init()   
+  void Init() override
   {} // already initialized in constructor
 
   // number of iterations
   // also checks/adjusts range
-  SizeT NIter( SizeT varDim)
+  SizeT NIter( SizeT varDim) override
   {
     if( isScalar) // ONE
     {
@@ -727,7 +706,7 @@ public:
     ix->SetUpper( varDim-1);
     return ix->size();
   }
-}; //class CArrayIndexIndexed: public ArrayIndexIndexed
+}; //class CArrayIndexIndexed: public ArrayIndexT
 
 
 

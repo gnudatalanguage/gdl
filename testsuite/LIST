@@ -137,6 +137,7 @@ test_label_date.pro
 test_lambdas.pro
 test_linfit.pro
 test_list.pro
+test_literal_index_arrays.pro
 test_ludc_lusol.pro
 test_make_array.pro
 test_math_function_dim.pro

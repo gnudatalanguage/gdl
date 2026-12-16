@@ -40,7 +40,7 @@ private:
 
   AllIxBaseT* allIx;
 
-  char allIxInstance[ AllIxMaxSize];
+  AllIxStorage allIxInstance;
   
 public:    
   
@@ -193,7 +193,7 @@ public:
       }
     else if( ix->Indexed())
       {
-	return static_cast<ArrayIndexIndexed*>(ix)->GetDim();
+	return ix->GetDim();
 	// gets structure of indexing array
       }
     else
@@ -219,14 +219,13 @@ public:
 
     if( ix->Indexed())
       {
-//	allIx = static_cast< ArrayIndexIndexed*>(ix)->StealIx();
-	allIx = static_cast< ArrayIndexIndexed*>(ix)->GetAllIx();
+	allIx = ix->GetAllIx();
 	return allIx;
       }
 		
     if( nIx == 1)
     {
-	    allIx = new (allIxInstance) AllIxT( ix->GetS());
+	    allIx = new (&allIxInstance) AllIxT( ix->GetS());
 	    return allIx;
     }
 
@@ -236,14 +235,14 @@ public:
     if( ixStride <= 1) 
       if( s != 0)
 	    {
-	    allIx = new (allIxInstance) AllIxRangeT( nIx, s);
+	    allIx = new (&allIxInstance) AllIxRangeT( nIx, s);
 // 	    for( SizeT i=0; i<nIx; ++i)
 // 			static_cast<AllIxMultiT*>(allIx)->SetIx( i, i + s);
 // 	      (*allIx)[i] = i + s;
 	    }
       else
 	    {
-	    allIx = new (allIxInstance) AllIxRange0T( nIx);
+	    allIx = new (&allIxInstance) AllIxRange0T( nIx);
 // 	    for( SizeT i=0; i<nIx; ++i)
 // 			static_cast<AllIxMultiT*>(allIx)->SetIx( i, i );
 // 	      (*allIx)[i] = i;
@@ -251,14 +250,14 @@ public:
     else
       if( s != 0) 
 	{
-	    allIx = new (allIxInstance) AllIxRangeStrideT( nIx, s, ixStride);
+	    allIx = new (&allIxInstance) AllIxRangeStrideT( nIx, s, ixStride);
 // 	    for( SizeT i=0; i<nIx; ++i)
 // 			static_cast<AllIxMultiT*>(allIx)->SetIx( i, i * ixStride + s);
 // 	      (*allIx)[i] = i * ixStride + s;
 	    }
       else
 	    {
-	    allIx = new (allIxInstance) AllIxRange0StrideT( nIx, ixStride);
+	    allIx = new (&allIxInstance) AllIxRange0StrideT( nIx, ixStride);
 // 	    for( SizeT i=0; i<nIx; ++i)
 // 			static_cast<AllIxMultiT*>(allIx)->SetIx( i, i * ixStride);
 // 	      (*allIx)[i] = i * ixStride;
@@ -1255,7 +1254,7 @@ protected:
   SizeT    nIx;                  // number of indexed elements
 
   AllIxBaseT*      allIx;
-  char allIxInstance[ AllIxMaxSize];
+  AllIxStorage allIxInstance;
 
 //   ArrayIndexT* ixListEnd; // for assoc index
 
@@ -1636,7 +1635,7 @@ public:
 	    nIterLimitGt1 = 0; // important for BuildIx
 	    if( ixList[0]->Indexed())
 	    {
-		    baseIx = static_cast< ArrayIndexIndexed*>( ixList[0])->GetIx0();// * varStride[0];
+		    baseIx = ixList[0]->GetIx0();// * varStride[0];
 	    }
 	    else
 	    {
@@ -1667,7 +1666,7 @@ public:
 	    {
 		    if( ixList[i]->Indexed())
 		    {
-			    baseIx += static_cast< ArrayIndexIndexed*>( ixList[i])->GetIx0() * varStride[i];
+			    baseIx += ixList[i]->GetIx0() * varStride[i];
 		    }
 		    else
 		    {
@@ -1688,7 +1687,7 @@ public:
     if( accessType == ALLONE) return dimension(); // -> results in scalar
     if( accessType == ALLINDEXED)
       { // always indexed
-		return static_cast<ArrayIndexIndexed*>(ixList[0])->GetDim();
+		return ixList[0]->GetDim();
       }
     // accessType == NORMAL -> structure from indices
     return dimension( nIterLimit, acRank);
@@ -1710,7 +1709,7 @@ public:
     if( accessType == ALLINDEXED) //  nIterLimitGt1 is not properly set
     {
 	    // note that this indexer cannot live without this ArrayIndexListMultiT
-	    allIx = new (allIxInstance) AllIxAllIndexedT( &ixList, acRank, nIx, varStride);
+	    allIx = new (&allIxInstance) AllIxAllIndexedT( &ixList, acRank, nIx, varStride);
 	    return allIx;
     }
     
@@ -1718,7 +1717,7 @@ public:
     // this must be done only here as oterwise nIterLimitGt1 is not properly set
     if( nIterLimitGt1 == 0) // only one single index
     {
-	    allIx = new (allIxInstance) AllIxT( baseIx);
+	    allIx = new (&allIxInstance) AllIxT( baseIx);
 	    return allIx;
     }
     assert( acRank > 1);
@@ -1731,17 +1730,17 @@ public:
     if( nIterLimitGt1 == 1) // only one variable dimension
     {
       if( indexed)
-	      allIx = new (allIxInstance) AllIxNewMultiOneVariableIndexIndexedT( gt1Rank, baseIx, &ixList, acRank, nIx, varStride, nIterLimit, stride);
+	      allIx = new (&allIxInstance) AllIxNewMultiOneVariableIndexIndexedT( gt1Rank, baseIx, &ixList, acRank, nIx, varStride, nIterLimit, stride);
       else
-	      allIx = new (allIxInstance) AllIxNewMultiOneVariableIndexNoIndexT( gt1Rank, baseIx, &ixList, acRank, nIx, varStride, nIterLimit, stride);
+	      allIx = new (&allIxInstance) AllIxNewMultiOneVariableIndexNoIndexT( gt1Rank, baseIx, &ixList, acRank, nIx, varStride, nIterLimit, stride);
 	    return allIx;
     }
     if( acRank == 2)
     {
-      allIx = new (allIxInstance) AllIxNewMulti2DT( &ixList, nIx, varStride, nIterLimit, stride);
+      allIx = new (&allIxInstance) AllIxNewMulti2DT( &ixList, nIx, varStride, nIterLimit, stride);
       return allIx;
     }
-    allIx = new (allIxInstance) AllIxNewMultiT( &ixList, acRank, nIx, varStride, nIterLimit, stride);
+    allIx = new (&allIxInstance) AllIxNewMultiT( &ixList, acRank, nIx, varStride, nIterLimit, stride);
     return allIx;
   }
 
@@ -1992,7 +1991,7 @@ class ArrayIndexListMultiNoneIndexedNoAssocT: public ArrayIndexListMultiNoAssocT
 	// ALLONE or all nIterLimit == 1
 	if( nIterLimitGt1 == 0) // only one single index
 	{
-		allIx = new (allIxInstance) AllIxT( baseIx);
+		allIx = new (&allIxInstance) AllIxT( baseIx);
 		return allIx;
 	}
 	  
@@ -2005,17 +2004,17 @@ class ArrayIndexListMultiNoneIndexedNoAssocT: public ArrayIndexListMultiNoAssocT
 	// therefore they are not checked in 'SetRoot'
 	if( nIterLimitGt1 == 1) // only one variable dimension
 	{
-		allIx = new (allIxInstance) AllIxNewMultiOneVariableIndexNoIndexT( gt1Rank, baseIx, &ixList, acRank, nIx, varStride, nIterLimit, stride);
+		allIx = new (&allIxInstance) AllIxNewMultiOneVariableIndexNoIndexT( gt1Rank, baseIx, &ixList, acRank, nIx, varStride, nIterLimit, stride);
 		return allIx;
 	}
 	
 	if( acRank == 2) // assoc already recognized
 	{
-		allIx = new (allIxInstance) AllIxNewMultiNoneIndexed2DT( &ixList, nIx, varStride, nIterLimit, stride);
+		allIx = new (&allIxInstance) AllIxNewMultiNoneIndexed2DT( &ixList, nIx, varStride, nIterLimit, stride);
 		return allIx;
 	}
 	
-	allIx = new (allIxInstance) AllIxNewMultiNoneIndexedT( &ixList, acRank, nIx, varStride, nIterLimit, stride);
+	allIx = new (&allIxInstance) AllIxNewMultiNoneIndexedT( &ixList, acRank, nIx, varStride, nIterLimit, stride);
 	return allIx;
   }
 }; // ArrayIndexListMultiNoneIndexedT
@@ -2102,7 +2101,7 @@ public:
     // all nIterLimit == 1
     if( nIterLimitGt1 == 0) // only one single index
     {
-      allIx = new (allIxInstance) AllIxT( baseIx);
+      allIx = new (&allIxInstance) AllIxT( baseIx);
       return allIx;
     }	  
     // NORMAL
@@ -2111,11 +2110,11 @@ public:
     // therefore they are not checked in 'SetRoot'
     if( nIterLimitGt1 == 1) // only one variable dimension
     {
-	    allIx = new (allIxInstance) AllIxNewMultiOneVariableIndexNoIndexT( gt1Rank, baseIx, &ixList, acRank2D, nIx, varStride, nIterLimit, stride);
+	    allIx = new (&allIxInstance) AllIxNewMultiOneVariableIndexNoIndexT( gt1Rank, baseIx, &ixList, acRank2D, nIx, varStride, nIterLimit, stride);
 	    return allIx;
     }
     
-    allIx = new (allIxInstance) AllIxNewMultiNoneIndexed2DT( &ixList, nIx, varStride, nIterLimit, stride);
+    allIx = new (&allIxInstance) AllIxNewMultiNoneIndexed2DT( &ixList, nIx, varStride, nIterLimit, stride);
     return allIx;
   }
 }; // ArrayIndexListMultiNoneIndexed2DT
@@ -2271,7 +2270,7 @@ public:
 		nIterLimitGt1 = 0; // important for BuildIx
 		if( ixList[0]->Indexed())
 		{
-			baseIx = static_cast< ArrayIndexIndexed*>( ixList[0])->GetIx0();// * varStride[0];
+			baseIx = ixList[0]->GetIx0();// * varStride[0];
 		}
 		else
 		{
@@ -2302,7 +2301,7 @@ public:
 		{
 			if( ixList[i]->Indexed())
 			{
-				baseIx += static_cast< ArrayIndexIndexed*>( ixList[i])->GetIx0() * varStride[i];
+				baseIx += ixList[i]->GetIx0() * varStride[i];
 			}
 			else
 			{
