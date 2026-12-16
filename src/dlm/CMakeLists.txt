@@ -1,4 +1,3 @@
-cmake_minimum_required(VERSION 3.5)
 ## if (NOT MINGW )
 ## 	project(MyLittleProject  VERSION 1.0.0 DESCRIPTION "loadable shared library providing command MYCOMMAND")
 ## 	set(CMAKE_SHARED_LIBRARY_PREFIX "") # prevent to prepend 'lib' to all .so names
