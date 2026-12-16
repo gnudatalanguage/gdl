@@ -120,8 +120,16 @@ if KEYWORD_set(test) then STOP
 ;
 end
 
+; Positive LONG64 overflow in SINDGEN produced LONG64_MIN on x86_64 IDL
+; and LONG64_MAX on arm64 IDL. GDL always uses LONG64_MIN.
+function TEST_INDGEN_OVERFLOW_FIELD, field, is_gdl
+return, field eq STRING(-9223372036854775807LL-1LL) || $
+        (~is_gdl && field eq STRING(9223372036854775807LL))
+end
+
 pro TEST_INDGEN_PRECISION, cumul_errors
 nerr = 0
+is_gdl = GDL_IDL_FL() eq 'GDL'
 saved_cpu = !CPU
 saved_except = !EXCEPT
 !EXCEPT = 0
@@ -141,7 +149,7 @@ foreach threads, [1, 4] do begin
       ERRORS_ADD, nerr, 'L64INDGEN must report -2^64 as invalid and then cancel to zero'
    a = SINDGEN(1, start=top)
    flags = CHECK_MATH()
-   if ~ARRAY_EQUAL(a, STRING([min64])) || flags ne 128 then $
+   if ~TEST_INDGEN_OVERFLOW_FIELD(a[0], is_gdl) || flags ne 128 then $
       ERRORS_ADD, nerr, 'SINDGEN field and invalid flag at 2^64'
 
    ; With infinite INCREMENT, IDL returned NaN and set the invalid flag even for one element.
@@ -164,7 +172,9 @@ foreach threads, [1, 4] do begin
    if ~ARRAY_EQUAL(a, [0B,1B]) || flags ne 0 then ERRORS_ADD, nerr, 'BINDGEN whole stride at 2^32'
    a = BINDGEN(3, start=x, increment=0.5d)
    flags = CHECK_MATH()
-   if ~ARRAY_EQUAL(a, [0B,0B,0B]) || flags ne 128 then ERRORS_ADD, nerr, 'BINDGEN fractional stride at 2^32'
+   ; IDL on arm64 returned 255 for each overflowing BYTE.
+   if flags ne 128 || (~ARRAY_EQUAL(a, [0B,0B,0B]) && (is_gdl || ~ARRAY_EQUAL(a, [255B,255B,255B]))) then $
+      ERRORS_ADD, nerr, 'BINDGEN fractional stride at 2^32'
    a = BINDGEN(2, start=x+0.5d)
    flags = CHECK_MATH()
    if ~ARRAY_EQUAL(a, [0B,1B]) || flags ne 0 then ERRORS_ADD, nerr, 'BINDGEN fractional START and whole stride'
@@ -199,7 +209,7 @@ foreach threads, [1, 4] do begin
       ERRORS_ADD, nerr, 'SINDGEN singleton width probe did not raise invalid'
    a = SINDGEN(2, start=0d, increment=1d308)
    flags = CHECK_MATH()
-   if ~ARRAY_EQUAL(a, STRING([0LL,min64])) || flags ne 192 then $
+   if a[0] ne STRING(0LL) || ~TEST_INDGEN_OVERFLOW_FIELD(a[1], is_gdl) || flags ne 192 then $
       ERRORS_ADD, nerr, 'SINDGEN one-past overflow missing from CHECK_MATH'
    ; The widths and flags observed in IDL are consistent with using operand
    ; magnitudes even for opposite signs. Check the 32-bit and 64-bit boundaries.
@@ -226,7 +236,7 @@ foreach threads, [1, 4] do begin
    flags = CHECK_MATH()
    a = SINDGEN(2, start=9223372036854773760d, increment=4096d)
    flags = CHECK_MATH()
-   if ~ARRAY_EQUAL(a, STRING([9223372036854773760LL,min64])) || flags ne 128 then $
+   if a[0] ne STRING(9223372036854773760LL) || ~TEST_INDGEN_OVERFLOW_FIELD(a[1], is_gdl) || flags ne 128 then $
       ERRORS_ADD, nerr, 'SINDGEN must format the LONG64 invalid sentinel'
    a = L64INDGEN(3, start=9223372036854773760d, increment=2048d)
    flags = CHECK_MATH()
@@ -261,21 +271,32 @@ BANNER_FOR_TESTSUITE, 'TEST_INDGEN_PRECISION', nerr, /status
 ERRORS_CUMUL, cumul_errors, nerr
 end
 
+pro TEST_INDGEN_GRID, nerr, first, step, types
+values = DINDGEN(4097, start=first, increment=step)
+foreach type, types do begin
+   flags = CHECK_MATH()
+   expected = FIX(values, type=type)
+   expected_flags = CHECK_MATH() and 128
+   actual = INDGEN(4097, type=type, start=first, increment=step)
+   flags = CHECK_MATH() and 128
+   if ~ARRAY_EQUAL(actual, expected) || flags ne expected_flags then $
+      ERRORS_ADD, nerr, 'INDGEN values or invalid flag differ from FIX for '+TYPENAME(actual)
+endforeach
+end
+
 pro TEST_INDGEN_CONVERSIONS, cumul_errors
 nerr = 0
+is_gdl = GDL_IDL_FL() eq 'GDL'
+types = [1,2,12,3,13,14,15]
 saved_cpu = !CPU
 saved_except = !EXCEPT
 !EXCEPT = 0
-; Floating-point fills follow FIX. Cover the last element crossing a cutoff,
-; out-of-window endpoints with a valid interior, and non-finite inputs.
-starts = [2d^31-2048d, 2d^32-2048d, 1d20, 2d^64, -1.75d, !VALUES.D_NAN, !VALUES.D_INFINITY]
-steps = [0.5d, 0.5d, -1d20, -2048d, 0.5d, 1d, 1d]
 foreach threads, [1, 4] do begin
    CPU, TPOOL_NTHREADS=threads, TPOOL_MIN_ELTS=1, TPOOL_MAX_ELTS=0
    ; An integer stride narrows integer values to the output type and can wrap.
    base = 4294967296LL
    grid = base - 2048LL + 2LL * L64INDGEN(4097)
-   foreach type, [1,2,12,3,13,14,15] do begin
+   foreach type, types do begin
       flags = CHECK_MATH()
       actual = INDGEN(4097, start=base-2048LL, increment=2d, type=type)
       flags = CHECK_MATH()
@@ -293,28 +314,42 @@ foreach threads, [1, 4] do begin
             flags = CHECK_MATH()
             actual = INDGEN(8193, start=origin, increment=step, type=type)
             flags = CHECK_MATH()
-            if ~ARRAY_EQUAL(actual, expected) || flags ne 0 then $
+            ; IDL 8.8 sets INVALID for ULONG64 above the signed limit
+            ; even when all values agree. GDL must report no flags.
+            flags_ok = flags eq 0 || (~is_gdl && type eq 15 && flags eq 128)
+            if ~ARRAY_EQUAL(actual, expected) || ~flags_ok then $
                ERRORS_ADD, nerr, 'Unsigned fractional stride at the signed limit for '+TYPENAME(actual)
          endforeach
       endforeach
    endforeach
-   for j = 0, N_ELEMENTS(starts)-1 do begin
-      values = DINDGEN(4097, start=starts[j], increment=steps[j])
-      foreach type, [1, 2, 12, 3, 13, 14, 15] do begin
-         flags = CHECK_MATH()
-         expected = FIX(values, type=type)
-         expected_flags = CHECK_MATH() and 128
-         actual = INDGEN(4097, type=type, start=starts[j], increment=steps[j])
-         flags = CHECK_MATH() and 128
-         if ~ARRAY_EQUAL(actual, expected) || flags ne expected_flags then $
-            ERRORS_ADD, nerr, 'INDGEN values or invalid flag differ from FIX for '+TYPENAME(actual)
-      endforeach
-   endfor
+   ; IDL on arm64 disagrees with FIX on the ULONG flag at 2^31, on
+   ; narrowing via LONG near 2^32, and on negative ULONG/ULONG64 values.
+   ; Exercise the full set of output types in GDL.
+   TEST_INDGEN_GRID, nerr, 2d^31-2048d, 0.5d, (is_gdl ? types : [1,2,12,3,14,15])
+   TEST_INDGEN_GRID, nerr, 2d^32-2048d, 0.5d, (is_gdl ? types : [13,14,15])
+   if is_gdl then begin
+      ; IDL can generate different integers from FIX(DINDGEN(...))
+      ; when START is outside LONG64 or non-finite.
+      TEST_INDGEN_GRID, nerr, 1d20, -1d20, types
+      TEST_INDGEN_GRID, nerr, 2d^64, -2048d, types
+   endif
+   TEST_INDGEN_GRID, nerr, -1.75d, 0.5d, (is_gdl ? types : [1,2,12,3,14])
+   if is_gdl then begin
+      TEST_INDGEN_GRID, nerr, !VALUES.D_NAN, 1d, types
+      TEST_INDGEN_GRID, nerr, !VALUES.D_INFINITY, 1d, types
+   endif
 endforeach
 !EXCEPT = saved_except
 CPU, RESTORE=saved_cpu
 BANNER_FOR_TESTSUITE, 'TEST_INDGEN_CONVERSIONS', nerr, /status
 ERRORS_CUMUL, cumul_errors, nerr
+end
+
+; IDL on x86_64 and arm64 agrees on the length and INVALID flag but
+; returns different integers after a LONG64 overflow. Check GDL's values.
+function TEST_INDGEN_OVERFLOW_RANGE, actual, expected, flags, is_gdl
+if flags ne 128 || N_ELEMENTS(actual) ne N_ELEMENTS(expected) then return, 0
+return, ~is_gdl || ARRAY_EQUAL(actual, expected)
 end
 
 function TEST_INDGEN_WRONG_STRIDE, first, last, step
@@ -333,6 +368,7 @@ end
 pro TEST_INDGEN_INLINE, cumul_errors, test=test
 ;
 nerr=0
+is_gdl = GDL_IDL_FL() eq 'GDL'
 CATCH, error
 if error ne 0 then begin
    CATCH, /cancel
@@ -383,15 +419,18 @@ a = [0.:last:1.]
 if N_ELEMENTS(a) ne 16777217L || a[-1] ne last then ERRORS_ADD, nerr, 'FLOAT range at 2^24'
 a = [-1.:1.:0.1]
 if a[10] ne 0. then ERRORS_ADD, nerr, 'Inline FLOAT range used a fused multiply-add'
-; Counting a wide range must not overflow when the generated values are finite.
-first = -1d308
-last = 1d308
-step = 1.5d308
-flags = CHECK_MATH()
-a = [first:last:step]
-flags = CHECK_MATH()
-if N_ELEMENTS(a) ne 2 || TOTAL(FINITE(a)) ne 2 || (flags and 64) ne 0 then $
-   ERRORS_ADD, nerr, 'Overflow while counting a finite DOUBLE range'
+if is_gdl then begin
+   ; IDL 8.8 through 9.1 reject this range. GDL must count both finite elements
+   ; without overflowing the DOUBLE span.
+   first = -1d308
+   last = 1d308
+   step = 1.5d308
+   flags = CHECK_MATH()
+   a = [first:last:step]
+   flags = CHECK_MATH()
+   if N_ELEMENTS(a) ne 2 || TOTAL(FINITE(a)) ne 2 || (flags and 64) ne 0 then $
+      ERRORS_ADD, nerr, 'Overflow while counting a finite DOUBLE range'
+endif
 ; Halving the smallest subnormal while sizing either range would raise underflow.
 lo = -DOUBLE(1ULL,0)
 hi = (MACHAR(/DOUBLE)).XMAX
@@ -406,8 +445,11 @@ if ~ARRAY_EQUAL([0:10:-20], [0]) || ~ARRAY_EQUAL([10:0:20], [10]) || ~ARRAY_EQUA
    ERRORS_ADD, nerr, 'Wrong-sign stride longer than the span'
 if ~TEST_INDGEN_WRONG_STRIDE(0,10,-10) || ~TEST_INDGEN_WRONG_STRIDE(0,10,-5) || $
    ~TEST_INDGEN_WRONG_STRIDE(10.,0.,5.) || $
-   ~TEST_INDGEN_WRONG_STRIDE(2,2,0) || ~TEST_INDGEN_WRONG_STRIDE(0.,!VALUES.F_NAN,0.1) then $
-   ERRORS_ADD, nerr, 'Wrong-sign, zero and NaN strides must signal an error'
+   ~TEST_INDGEN_WRONG_STRIDE(2,2,0) then $
+   ERRORS_ADD, nerr, 'Wrong-sign and zero strides must signal an error'
+; A NaN endpoint throws on x86_64 IDL but returns [0.] on arm64 IDL.
+if is_gdl && ~TEST_INDGEN_WRONG_STRIDE(0.,!VALUES.F_NAN,0.1) then $
+   ERRORS_ADD, nerr, 'A NaN endpoint must signal an error'
 ; An invalid literal range raises its error only when execution reaches it.
 if ~EXECUTE('if 0 then unused = [2:2:0]', 1) then $
    ERRORS_ADD, nerr, 'Dead branch evaluated a constant zero stride'
@@ -446,41 +488,39 @@ first = -1
 if ~ARRAY_EQUAL([first:3ULL], [18446744073709551615ULL,0ULL,1ULL,2ULL,3ULL]) || $
    ~ARRAY_EQUAL([first:3UL], [4294967295UL,0UL,1UL,2UL,3UL]) then $
    ERRORS_ADD, nerr, 'Unsigned range misinterpreted a signed bound'
-; For these ULONG64 ranges, IDL returned 2^63 as the first element
-; and set the invalid flag.
+; GDL uses 2^63 as the first element when START overflows LONG64.
 half = 9223372036854775808ULL
 v = half + 2048ULL
 flags = CHECK_MATH()
 a = [top:top-2ULL]
 flags = CHECK_MATH()
-if ~ARRAY_EQUAL(a, [half]) || flags ne 128 then ERRORS_ADD, nerr, 'Rounded ULONG64 singleton at 2^64'
+if ~TEST_INDGEN_OVERFLOW_RANGE(a, [half], flags, is_gdl) then ERRORS_ADD, nerr, 'Rounded ULONG64 singleton at 2^64'
 flags = CHECK_MATH()
 a = [v:v]
 flags = CHECK_MATH()
-if ~ARRAY_EQUAL(a, [half]) || flags ne 128 then ERRORS_ADD, nerr, 'ULONG64 singleton above 2^63'
+if ~TEST_INDGEN_OVERFLOW_RANGE(a, [half], flags, is_gdl) then ERRORS_ADD, nerr, 'ULONG64 singleton above 2^63'
 a = [v:v+2048ULL:2048ULL]
 flags = CHECK_MATH()
-if ~ARRAY_EQUAL(a, [half,v]) || flags ne 128 then ERRORS_ADD, nerr, 'ULONG64 progression from an overflowing start'
+if ~TEST_INDGEN_OVERFLOW_RANGE(a, [half,v], flags, is_gdl) then ERRORS_ADD, nerr, 'ULONG64 progression from an overflowing start'
 ; A folded expression must raise CHECK_MATH flags when the caller evaluates it.
 if 0 then a = [9223372036854775808ULL:9223372036854775808ULL]
 flags = CHECK_MATH()
 if flags ne 0 then ERRORS_ADD, nerr, 'Dead ULONG64 range set a floating-point flag'
 a = [9223372036854775808ULL:9223372036854775808ULL]
 flags = CHECK_MATH()
-if ~ARRAY_EQUAL(a, [half]) || flags ne 128 then ERRORS_ADD, nerr, 'Literal ULONG64 range lost the invalid flag'
-; From -1, IDL returned step-1 for the signed stride of 2^62. For the larger
-; unsigned strides below, the values match DOUBLE rounding and CHECK_MATH reported INVALID.
+if ~TEST_INDGEN_OVERFLOW_RANGE(a, [half], flags, is_gdl) then ERRORS_ADD, nerr, 'Literal ULONG64 range lost the invalid flag'
+; The signed stride of 2^62 is representable. Larger unsigned strides raise INVALID.
 step = 4611686018427387904LL
 a = [-1LL:step:step]
 flags = CHECK_MATH()
 if ~ARRAY_EQUAL(a, [-1LL,step-1LL]) || flags ne 0 then ERRORS_ADD, nerr, 'Representable LONG64 stride'
 a = [-1LL:half:half]
 flags = CHECK_MATH()
-if ~ARRAY_EQUAL(a, [top,half]) || flags ne 128 then ERRORS_ADD, nerr, 'ULONG64 stride of 2^63'
+if ~TEST_INDGEN_OVERFLOW_RANGE(a, [top,half], flags, is_gdl) then ERRORS_ADD, nerr, 'ULONG64 stride of 2^63'
 foreach first, [0LL,-2LL,-1LL] do begin
    a = [first:top:top]
    flags = CHECK_MATH()
-   if ~ARRAY_EQUAL(a, [ULONG64(first),0ULL]) || flags ne 128 then ERRORS_ADD, nerr, 'ULONG64 stride rounded to 2^64'
+   if ~TEST_INDGEN_OVERFLOW_RANGE(a, [ULONG64(first),0ULL], flags, is_gdl) then ERRORS_ADD, nerr, 'ULONG64 stride rounded to 2^64'
 endforeach
 a=[22:22:0.1]
 if not ARRAY_EQUAL(a, [22]) then $
