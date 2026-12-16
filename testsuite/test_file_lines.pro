@@ -33,7 +33,7 @@ end
 ;
 ; -------------------------------------------------
 ;
-pro TEST_FL_SMALL_FILES, cumul_errors, test=test, verbose=verbose
+pro TEST_FL_SMALL_FILES, cumul_errors, force=force, test=test, verbose=verbose
 ;
 nb_errors=0
 ;
@@ -75,8 +75,10 @@ TEST_FL_WRITE, truncated, gz_bytes[0:trailer-1]
 if TEST_FL_LINES(truncated, /COMPRESS, msg=msg) NE -1 || STRPOS(msg, truncated) LT 0 then $
    ERRORS_ADD, nb_errors, 'missing read error for a truncated gzip file'
 ;
-; IDL can return zero for a bad gzip CRC. GDL must report a read error.
-if (GDL_IDL_FL() EQ 'GDL') then begin
+; IDL can return zero for a bad gzip CRC. GDL must report a read
+; error. Have /force to force test if we want it for IDL or FL
+;
+if (GDL_IDL_FL() EQ 'GDL') OR KEYWORD_SET(force) then begin
    bad_crc=dir+PATH_SEP()+'bad-crc.gz'
    gz_bytes[trailer]=gz_bytes[trailer] XOR 1b
    TEST_FL_WRITE, bad_crc, gz_bytes
@@ -92,8 +94,10 @@ if TEST_FL_LINES(dir+PATH_SEP()+'missing', msg=msg) NE -1 || STRPOS(msg, 'missin
 ;
 BANNER_FOR_TESTSUITE, 'TEST_FL_SMALL_FILES', nb_errors, /short
 ERRORS_CUMUL, cumul_errors, nb_errors
-FILE_DELETE, dir, /RECURSIVE
 if KEYWORD_SET(test) then STOP
+;
+; final cleaning after STOP (the idea is to have access to files if /test)
+FILE_DELETE, dir, /RECURSIVE
 ;
 end
 ;
