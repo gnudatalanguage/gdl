@@ -365,20 +365,25 @@ void WordExp(std::string& s, bool squash)
     sEsc.push_back('+');
     ipos++;
   }
-  if (s[ipos] == '~') {
-    char* homeDir = getenv("HOME");
-    ipos++;
-    if (homeDir == NULL) homeDir = getenv("HOMEPATH");
-
-    if (homeDir != NULL)
-      sEsc = std::string(homeDir) + "/";
+  // "~" or "~/...", but not "~name"
+  if (s[ipos] == '~' && (ipos + 1 == s.length() || s[ipos + 1] == '/' || s[ipos + 1] == '\\')) {
+    // HOMEPATH has no drive letter: try USERPROFILE before it
+    const char* homeVars[] = {"HOME", "USERPROFILE", "HOMEPATH"};
+    for (const char* var : homeVars) {
+      char* homeDir = getenv(var);
+      if (homeDir != NULL && homeDir[0] != '\0') {
+        sEsc += std::string(homeDir);
+        ipos++;
+        break;
+      }
+    }
   }
   for (int i = ipos; i < s.length(); ++i) {
     char achar = s[i];
     if (achar != '$') sEsc.push_back(achar);
     else { // $
       std::string name = "";
-      for (int ind = i + 1; i < s.length(); ++ind) {
+      for (int ind = i + 1; ind < s.length(); ++ind) {
         char tchar = s[ind];
         if (tchar == ' ' or tchar == '/' or
           tchar == '\\' or tchar == ':') break;
