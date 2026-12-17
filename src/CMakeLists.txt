@@ -131,6 +131,7 @@ math_fun_ac.cpp
 math_fun_gm.cpp
 math_fun_jmg.cpp
 math_fun_ng.cpp
+math_fun_sqrt.cpp
 math_utl.cpp
 matrix_cholesky.cpp
 matrix_invert.cpp
@@ -219,6 +220,19 @@ ${WX_RC}
 endif(HAVE_LIBWXWIDGETS AND WIN32)
 set_source_files_properties(magick_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 set_source_files_properties(libinit_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
+
+# SQRT uses floating-point exceptions for domain errors. Allow the compiler
+# to vectorize its loops without checking each element for an errno update.
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag("-fno-math-errno" GDL_HAVE_FNO_MATH_ERRNO)
+if(GDL_HAVE_FNO_MATH_ERRNO)
+  set_property(SOURCE math_fun_sqrt.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-math-errno)
+  # GCC LTO can restore errno checks when it merges sqrt declarations from
+  # other files. Keep this file out of LTO to preserve vectorization.
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    set_property(SOURCE math_fun_sqrt.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
+  endif()
+endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
