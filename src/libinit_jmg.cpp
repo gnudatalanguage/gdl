@@ -219,8 +219,9 @@ void LibInit_jmg()
   const string trigridWarnKey[]={"EXTRAPOLATE","QUINTIC",KLISTEND};
   new DLibFunRetNew(lib::trigrid_fun,string("TRIGRID"),6,trigridKey,trigridWarnKey);
 
-  const string poly_2dKey[]={"CUBIC","MISSING","PIXEL_CENTER", KLISTEND};
-  new DLibFunRetNewTP(lib::poly_2d_fun,string("POLY_2D"),6,poly_2dKey);  //UsesThreadPOOL 
+  const string poly_2dKey[]={"CUBIC", "MISSING", "PIXEL_CENTER", "TPOOL_MAX_ELTS",
+                             "TPOOL_MIN_ELTS", "TPOOL_NOTHREAD", KLISTEND};
+  new DLibFunRetNew(lib::poly_2d_fun, "POLY_2D", 6, poly_2dKey);
 
   const string make_arrayKey[]={"START", "INCREMENT", "DIMENSION", "INDEX", "NOZERO", //START must be 0 and INCREMENT 1
                                  "SIZE",  "TYPE", "VALUE", "BOOLEAN",
