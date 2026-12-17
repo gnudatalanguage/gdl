@@ -17,7 +17,7 @@ pro test_math_threadpool
       else: x = fix(values, type=type)
     endcase
     original = x
-    foreach fn, ['sin','cos','tan','sinh','cosh','tanh','asin','acos','atan','exp'] do begin
+    foreach fn, ['sin','cos','tan','sinh','cosh','tanh','asin','acos','atan','exp','sqrt'] do begin
       cpu, tpool_nthreads=1
       if ~execute('expected = '+fn+'(x)') then message, fn
       cpu, tpool_nthreads=threads
@@ -29,8 +29,17 @@ pro test_math_threadpool
     endforeach
   endforeach
 
-  ; A single exceptional value must be visible regardless of its owner.
   n = n_elements(values)
+  ; SQRT must return NaN for a negative input without affecting its neighbors.
+  foreach type, [4, 5] do begin
+    x = make_array(n, type=type, value=4)
+    x[1] = -1
+    a = sqrt(x)
+    if ~finite(a[1], /nan) || a[0] ne 2 || a[2] ne 2 then $
+      errors_add, errors, 'SQRT domain error on '+typename(x)
+  endforeach
+
+  ; A single exceptional value must be visible regardless of its owner.
   foreach pos, [0L, n/2, n-1] do begin
     x = dblarr(n)
     x[pos] = 1000d
