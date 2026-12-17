@@ -55,3 +55,12 @@ int GDLEventHandler()
   return 0;
 }
 
+// lets wxWidgets and the graphic devices (e.g. X11) process their pending events, used by WAIT
+int GDLWxEventHandler()
+{
+#ifdef HAVE_LIBWXWIDGETS
+  if (useWxWidgets) GDLWidget::CallWXEventLoop();
+#endif
+  GraphicsDevice::HandleEvents();
+  return 0;
+}

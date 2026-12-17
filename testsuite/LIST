@@ -140,6 +140,7 @@ test_list.pro
 test_ludc_lusol.pro
 test_make_array.pro
 test_math_function_dim.pro
+test_math_threadpool.pro
 test_matrix_multiply.pro
 test_median.pro
 test_median_filter.pro
@@ -216,6 +217,7 @@ test_strmatch.pro
 test_strsplit.pro
 test_structures.pro
 test_struct_assign.pro
+test_subarray.pro
 test_suite.pro
 test_systime.pro
 test_tag_names.pro
