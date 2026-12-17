@@ -220,15 +220,17 @@ endif(HAVE_LIBWXWIDGETS AND WIN32)
 set_source_files_properties(magick_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 set_source_files_properties(libinit_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 
-# Keep the two statements in each Horner step separately rounded. Cubic
-# sampling can still fuse multiply-adds within its weighted sums.
+# Keep Horner and interpolation consistent across CPUs with and without FMA.
+# Contracting a multiply and add can move a coordinate across the MISSING
+# boundary or change an integer blend after truncation. See horner() and
+# the LONG bilinear rounding check in test_poly2d_polynomial.pro.
 if(MSVC)
   set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
 elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
   # GCC's LTO step may re-enable contraction at link time.
-  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=on -fno-lto)
+  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off -fno-lto)
 elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$")
-  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=on)
+  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
 endif()
 
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
