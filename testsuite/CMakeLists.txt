@@ -62,6 +62,14 @@ if(TEST test_cleanup_interactive.pro)
     "GDL_TEST_EXECUTABLE=$<TARGET_FILE:gdl>")
 endif()
 
+add_test(NAME test_interpreter_compilation
+  COMMAND "${CMAKE_COMMAND}"
+    "-DGDL_BINARY=${GDL_BINARY}"
+    "-DTEST_DIR=${BASE_BINARY}/testsuite/interpreter_compilation"
+    -P "${BASE_SOURCE}/testsuite/test_interpreter_compilation.cmake")
+set_tests_properties(test_interpreter_compilation PROPERTIES TIMEOUT 120
+  ENVIRONMENT "GDL_PATH=${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
+
 if(UNIX AND USE_EIGEN)
   add_library(test_eigen_maps MODULE EXCLUDE_FROM_ALL eigen_maps.cpp)
   target_compile_definitions(test_eigen_maps PRIVATE "$<TARGET_PROPERTY:gdl,COMPILE_DEFINITIONS>")
