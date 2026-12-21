@@ -166,6 +166,8 @@ protected:
         ExCode code;
         struct HeapReferences;
         std::shared_ptr<HeapReferences> suspendedHeap;
+        // Routines replaced while active live until this RETALL has unwound their frames.
+        std::shared_ptr<DCompiler::RoutineList> replacedRoutines;
 
         public:
         explicit RetAllException(ExCode code_=NONE);
@@ -187,7 +189,7 @@ public:
     static bool CompileFile(const std::string& f, 
 			    const std::string& untilPro="",
 			    bool searchForPro=true,
-				bool inlined=false); 
+				bool inlined=false, bool searchForEither=false);
     static bool CompileSaveFile(RefDNode theAST); 
     typedef RefHeap<BaseGDL> RefBaseGDL;
     typedef RefHeap<DStructGDL> RefDStructGDL;
