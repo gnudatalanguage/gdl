@@ -8,7 +8,7 @@ function TEST_READ_ASCII_ERROR, filename, data_start=data_start
     return, !ERROR_STATE.MSG
   endif
   data = READ_ASCII(filename, data_start=data_start, header=header)
-  return, ''
+  return, '<no error>'
 end
 
 pro TEST_READ_ASCII_FILES, errors
@@ -26,8 +26,9 @@ pro TEST_READ_ASCII_FILES, errors
 
   ; FILE_LINES reports the offending path for both failures.
   foreach name, [dir, file] do begin
-    if STRPOS(TEST_READ_ASCII_ERROR(name), name) lt 0 then $
-      ERRORS_ADD, errors, 'Expected an error naming ' + name
+    msg = TEST_READ_ASCII_ERROR(name)
+    if STRPOS(msg, name) lt 0 then $
+      ERRORS_ADD, errors, 'Expected an error naming ' + name + ', got ' + msg
   endforeach
 
   OPENW, unit, file, /get_lun
@@ -37,8 +38,9 @@ pro TEST_READ_ASCII_FILES, errors
   data = READ_ASCII(file, count=count, header=header)
   if ~ARRAY_EQUAL(data, 0L) || count ne 0 || N_ELEMENTS(header) ne 0 then $
     ERRORS_ADD, errors, 'Expected no records or header for an empty file'
-  if STRPOS(TEST_READ_ASCII_ERROR(file, data_start=1), 'DATA_START') lt 0 then $
-    ERRORS_ADD, errors, 'Expected a DATA_START error for an empty file'
+  msg = TEST_READ_ASCII_ERROR(file, data_start=1)
+  if STRPOS(msg, 'DATA_START') lt 0 then $
+    ERRORS_ADD, errors, 'Expected a DATA_START error for an empty file, got ' + msg
 
   ; Read a header and two records, the last without a newline.
   OPENW, unit, file, /get_lun
