@@ -131,12 +131,15 @@ typedef struct {
   UCHAR type;
   bool global; // associated variable
   std::string varname; 
+  bool fromDlm; // keyword passed by a DLM calling one of its own routines
 } GDL_KEYWORDS_LIST;
 
-typedef struct {
-  int npassed;
-  GDL_KEYWORDS_LIST* passed;
-} GDL_PASS_KEYWORDS_LIST;
+#define GDL_KEYWORDS_MAGIC "\001GDLKW"
+struct GDL_PASS_KEYWORDS_LIST {
+  char magic[8] = GDL_KEYWORDS_MAGIC; // must be first, see GdlDlmKeywords
+  int npassed = 0;
+  GDL_KEYWORDS_LIST* passed = nullptr;
+};
 
 extern "C" {  
   DLL_PUBLIC char * GDL_CDECL IDL_VarName(EXPORT_VPTR v);
@@ -2601,7 +2604,8 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 			return NULL;
 		}
 	} else if (isoutput) {
-				toBeReturned = NewNAMEDVPTR(); //create a global EXPORT_VPTR that will return a real variable
+				if (passed.fromDlm) toBeReturned = passed.convertedVPTR; //the caller's own variable
+				else toBeReturned = NewNAMEDVPTR(); //create a global EXPORT_VPTR that will return a real variable
 				memcpy((void*) global_address, (void*) (&toBeReturned), sizeof (EXPORT_VPTR)); //pass address of a EXPORT_VAR that will contain the result.
                 return toBeReturned;
 	}
@@ -2652,6 +2656,41 @@ void dumpkw(GDL_KW_PAR kw){
 	std::cerr<<" type: "<<(int) kw.type<<std::endl;
 	std::cerr<<" value: 0x"<<std::hex<<(size_t)kw.value<<std::endl;
 }
+// A DLM may call one of its own routines directly, with keywords. It then passes the IDL form of argk:
+// one null-terminated string per argument, empty for a plain argument, e.g. "\0\0ZVARIABLE\0" for 2 plain
+// arguments and one keyword. This converts it to our GDL_PASS_KEYWORDS_LIST, plain arguments first.
+class GdlDlmKeywords {
+	std::vector<GDL_KEYWORDS_LIST> keywords;
+	std::vector<EXPORT_VPTR> args;
+	GDL_PASS_KEYWORDS_LIST list;
+public:
+	GDL_PASS_KEYWORDS_LIST* Get(int argc, EXPORT_VPTR*& argv, char* argk) {
+		if (argk == NULL || strncmp(argk, GDL_KEYWORDS_MAGIC, sizeof(GDL_KEYWORDS_MAGIC)) == 0) return (GDL_PASS_KEYWORDS_LIST*) argk;
+		for (int i = 0; i < argc; ++i) {
+			size_t l = strlen(argk);
+			if (l == 0) args.push_back(argv[i]);
+			else {
+				GDL_KEYWORDS_LIST kw = GDL_KEYWORDS_LIST();
+				kw.name = argk;
+				kw.convertedVPTR = argv[i];
+				kw.fromDlm = true;
+				if (argv[i]->type != GDL_TYP_UNDEF) kw.gdlVarPtr = VPTR_ToGDL(argv[i]);
+				keywords.push_back(kw);
+			}
+			argk += l + 1;
+		}
+		for (auto& kw : keywords) args.push_back(kw.convertedVPTR);
+		list.npassed = keywords.size();
+		list.passed = keywords.data();
+		argv = args.data();
+		return &list;
+	}
+	~GdlDlmKeywords() {
+		// VPTR_ToGDL made copies, except for objects
+		for (auto& kw : keywords) if (kw.gdlVarPtr != NULL && kw.gdlVarPtr->Type() != GDL_OBJ) GDLDelete(kw.gdlVarPtr);
+	}
+};
+
 #define KEYWORD_ACCEPT -1
 #define KEYWORD_IGNORE -2
 DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *argk_passed, GDL_KW_PAR *kw_requested, EXPORT_VPTR *plain_args, int mask) {BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
@@ -2659,7 +2698,8 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *arg
         
 //		if (hasplain) std::cerr << "IDL_KWGetParams: HAS PLAIN ARGS" << std::endl;
 
-		GDL_PASS_KEYWORDS_LIST* container = (GDL_PASS_KEYWORDS_LIST*) argk_passed;
+		GdlDlmKeywords dlmKeywords;
+		GDL_PASS_KEYWORDS_LIST* container = dlmKeywords.Get(argc, argv, argk_passed);
 		int npassed = 0;
 		int nplain=argc;
 		GDL_KEYWORDS_LIST* argk;
@@ -2738,7 +2778,7 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *arg
 				if (ret != NULL) {
 					argk[ipassed].out = true;
 					argk[ipassed].convertedVPTR = ret; //pass vptr back
-					PassedVariablesNames[ret] = argk[ipassed].varname; //memorize GDL varname
+					if (!argk[ipassed].fromDlm) PassedVariablesNames[ret] = argk[ipassed].varname; //memorize GDL varname
 				}
 			}
 			irequested++;
@@ -2753,7 +2793,8 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWProcessByOffset(int argc, EXPORT_VPTR *argv, cha
 //		if (hasplain) std::cerr << "IDL_KWGetParams: HAS PLAIN ARGS" << std::endl;
 
 		//argk is a pointer to a  GDL_PASS_KEYWORDS_LIST struct
-		GDL_PASS_KEYWORDS_LIST* container = (GDL_PASS_KEYWORDS_LIST*) argk_passed;
+		GdlDlmKeywords dlmKeywords;
+		GDL_PASS_KEYWORDS_LIST* container = dlmKeywords.Get(argc, argv, argk_passed);
 		int npassed = 0;
 		int nplain=argc;
 		GDL_KEYWORDS_LIST* argk;
@@ -2834,7 +2875,7 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWProcessByOffset(int argc, EXPORT_VPTR *argv, cha
 			    if (ret != NULL) {
 					argk[ipassed].out=true;
 					argk[ipassed].convertedVPTR=ret; //pass vptr back
-					PassedVariablesNames[ret]=argk[ipassed].varname; //memorize GDL varname
+					if (!argk[ipassed].fromDlm) PassedVariablesNames[ret]=argk[ipassed].varname; //memorize GDL varname
 				}
 			}
 		}
