@@ -69,6 +69,21 @@ extern "C" EXPORT_VPTR check_dlm_memory(int argc, EXPORT_VPTR[], char*) {
   return IDL_ImportArray(1, &count, GDL_TYP_BYTE, data, release_array, nullptr);
 }
 
+extern "C" int IDL_KWProcessByAddr(int, EXPORT_VPTR*, char*, GDL_KW_PAR*, EXPORT_VPTR*, int, int*);
+
+// Returns VALUE, or -1 if this keyword is absent or undefined
+extern "C" EXPORT_VPTR check_dlm_undefined(int argc, EXPORT_VPTR argv[], char* argk) {
+  static EXPORT_LONG value;
+  static int specified;
+  static GDL_KW_PAR keywords[] = {
+    {"VALUE", GDL_TYP_LONG, 1, GDL_KW_ZERO, &specified, reinterpret_cast<char*>(&value)},
+    {}
+  };
+  int cleanup = 0;
+  IDL_KWProcessByAddr(argc, argv, argk, keywords, nullptr, 1, &cleanup);
+  return IDL_GettmpLong(specified ? value : value - 1);
+}
+
 extern "C" EXPORT_VPTR check_dlm_tag_error(int, EXPORT_VPTR[], char*) {
   EXPORT_MEMINT count = 1;
   IDL_ImportArray(1, &count, GDL_TYP_BYTE, new UCHAR[count], release_array, nullptr);

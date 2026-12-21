@@ -2527,6 +2527,8 @@ memset((void*) (address), 0, l);
 }
 
 
+void GdlExportAbsentKeyword(GDL_KW_PAR requested, void* kw_result);
+
 //works for OLD an NEW API, by checking if kw_result is NULL.
 EXPORT_VPTR GdlExportPresentKeyword(GDL_KW_PAR requested, GDL_KEYWORDS_LIST passed, void* kw_result) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
 static const int ok = 1;
@@ -2544,6 +2546,11 @@ bool inputByReference = ((requested.flags & GDL_KW_VIN) == GDL_KW_VIN); // input
 bool isoutput = ((requested.flags & GDL_KW_OUT) == GDL_KW_OUT);
 bool isarray = ((requested.flags & GDL_KW_ARRAY) == GDL_KW_ARRAY); //var must be an array, field is a GDL_KW_ARR_DESC_R*
 bool byMask = ((requested.flags & GDL_KW_VALUE) == GDL_KW_VALUE);
+// as IDL, an undefined variable passed to an input keyword is the same as no keyword
+if (passed.gdlVarPtr == NULL && !isoutput) {
+	GdlExportAbsentKeyword(requested, kw_result);
+	return NULL;
+}
 // tag 'out' those that will get a return value
 if (requested.specified != NULL) { // need write 0 or 1 in a special int in KW structure
 	size_t global_address = (size_t) (kw_result)+(size_t) (requested.specified);
@@ -2554,7 +2561,6 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 	//if (isoutput && !global) ExitDlmFunctionAndWarn("Keyword " + std::string(requested.keyword) + " must be a named variable.");
 	BaseGDL* var = passed.gdlVarPtr;
 	//if requested var is NULL here, it is an undefined var, which MAY be returned as good value.
-	if (var == NULL && !isoutput) ExitDlmFunctionAndWarn("GDLExportKeyword: variable " + std::string(requested.keyword) + " is not defined.");
 	if (iszero) {
 		if (isoutput) {
 			memset((void*) (global_address), 0, sizeof(EXPORT_VPTR*)); /* Special hint:
