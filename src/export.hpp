@@ -1789,6 +1789,7 @@ if (dim) for (auto i=0; i< n_dim; ++i) {
 	v->value.arr->dim[i] = dim[i];
 }
 v->value.arr->n_elts=l;
+while (dim && n_dim > 1 && dim[n_dim-1] == 1) --n_dim; //no trailing dimensions of 1, as IDL
 v->value.arr->n_dim = n_dim;
 EXPORT_LONG64 sz=IDL_TypeSizeFunc(type);
 v->value.arr->elt_len = sz;
@@ -2480,7 +2481,7 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtString(int argc, EXPORT_VPTR argv[], ch
 		if (argv[0]->value.arr->n_dim == 1) {
 			char *dstval = (char*) MyMallocDestroyedOnExit(argv[0]->value.arr->n_elts);
 			ret->value.str.s=dstval;
-			ret->value.str.slen=argv[0]->value.arr->n_elts;
+			ret->value.str.slen=strnlen((char*)argv[0]->value.arr->data, argv[0]->value.arr->n_elts); //stop at the first null, as IDL
 			memcpy(dstval,argv[0]->value.arr->data,ret->value.str.slen);
 			return ret;
 		}
@@ -2507,8 +2508,8 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtString(int argc, EXPORT_VPTR argv[], ch
 		EXPORT_STRING* p=(EXPORT_STRING*)dstval;
 		for (auto i = 0, k = 0; i < dstArrayDescr->n_elts; ++i, k+=sz) { //for each dest string
 			p[i].s=(char*) MyMallocDestroyedOnExit(sz);
-			p[i].slen=sz;
-			memcpy(p[i].s,(srcArrayDescr->data+k),sz);
+			p[i].slen=strnlen((char*)srcArrayDescr->data+k, sz); //stop at the first null, as IDL
+			memcpy(p[i].s,(srcArrayDescr->data+k),p[i].slen);
 		}
 		return ret;
 
