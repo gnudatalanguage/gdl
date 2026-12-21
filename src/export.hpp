@@ -2309,7 +2309,7 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtULng64(int argc, EXPORT_VPTR argv[]) {B
 
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtMEMINT(int argc, EXPORT_VPTR argv[]) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) 
 	EXPORT_VPTR v;
-	static const bool arch64= (sizeof(EXPORT_VPTR) == 64);
+	static const bool arch64= (sizeof(EXPORT_VPTR) == 8); //in bytes
 	if (arch64) v=IDL_CvtULng64(argc, argv); else v=IDL_CvtULng(argc, argv);
 	v->type=GDL_TYP_MEMINT;
 	return v;
@@ -2317,8 +2317,8 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtMEMINT(int argc, EXPORT_VPTR argv[]) {B
 
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtFILEINT(int argc, EXPORT_VPTR argv[]) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) 
 	EXPORT_VPTR v;
-	static const bool arch64= (sizeof(EXPORT_VPTR) == 64);
-	if (arch64) v=IDL_CvtULng64(argc, argv); else v=IDL_CvtULng(argc, argv);
+	static const bool arch64= (sizeof(EXPORT_VPTR) == 8); //in bytes
+	if (arch64) v=IDL_CvtLng64(argc, argv); else v=IDL_CvtLng(argc, argv);
 	v->type=GDL_TYP_FILEINT;
 	return v;
 }
@@ -2587,7 +2587,8 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 			*passedArraySize = var->N_Elements();
 			size_t data_address = (size_t) (kw_result)+(size_t) ((*arr_desc).data); //address where to pass elements
 			EXPORT_VPTR v=IDL_BasicTypeConversion(1,&passed.convertedVPTR,requested.type);
-			memcpy((void*) data_address, v->value.arr->data, v->value.arr->arr_len);
+			if (ISARRAY(v)) memcpy((void*) data_address, v->value.arr->data, v->value.arr->arr_len);
+			else memcpy((void*) data_address, &v->value, IDL_TypeSize[v->type]); //a scalar is accepted, as IDL
 			if (kw_result) memcpy(kw_result, &cleanMem, sizeof (int)); //make GDL_KW_FREE in called program call GDL_KWFree();
 			return NULL;
 		} else {
