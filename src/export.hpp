@@ -3013,7 +3013,11 @@ DLL_PUBLIC EXPORT_LONG  GDL_CDECL IDL_SysvOrderValue(void){BACKTRACE_ROUTINE(__F
 DLL_PUBLIC float  GDL_CDECL IDL_SysvValuesGetFloat(int type){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) return 0;}
 
 DLL_PUBLIC int  GDL_CDECL IDL_MessageNameToCode(EXPORT_MSG_BLOCK block, const char *name){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) return 3333;} //a random (!) value
-DLL_PUBLIC EXPORT_MSG_BLOCK  GDL_CDECL IDL_MessageDefineBlock(char *block_name, int n, EXPORT_MSG_DEF *defs){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)  return MyMallocDestroyedOnExit(1);} //do nothing but returns an "address"
+// messages of a DLM: code 0 is the first one, code -1 the second...
+struct GdlMessageBlock { int n; EXPORT_MSG_DEF* defs; };
+DLL_PUBLIC EXPORT_MSG_BLOCK  GDL_CDECL IDL_MessageDefineBlock(char *block_name, int n, EXPORT_MSG_DEF *defs){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
+	return new GdlMessageBlock{n, defs}; //used as long as the DLM is loaded
+}
 DLL_PUBLIC void  GDL_CDECL IDL_MessageErrno(int code, ...){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) } //do nothing. obsoleted.
 DLL_PUBLIC void  GDL_CDECL IDL_MessageErrnoFromBlock(EXPORT_MSG_BLOCK block, int code, ...){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) } //do nothing. obsoleted.
 DLL_PUBLIC void  GDL_CDECL IDL_Message(int code, int action, ...) {	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
@@ -3035,21 +3039,26 @@ DLL_PUBLIC void  GDL_CDECL IDL_Message(int code, int action, ...) {	BACKTRACE_RO
 			ExitDlmFunctionAndWarn("IDL_MSG_EXIT forbidden for user-written routines.");
 		}
 	}
-//JUST IGNORE BLOCK for the moment
 DLL_PUBLIC void  GDL_CDECL IDL_MessageFromBlock(EXPORT_MSG_BLOCK block, int code, int action,...){
 	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-		std::string finalMessage = "";
-		char* s;
-			va_list args;
+		std::string finalMessage = "Error code " + i2s(code);
+		GdlMessageBlock* messages = (GdlMessageBlock*) block;
+		if (messages != NULL && code <= 0 && -code < messages->n && messages->defs[-code].format != NULL) {
+			std::string format = messages->defs[-code].format;
+			size_t pos = format.find("%N"); //the prefix of the message, not a printf format
+			if (pos != std::string::npos) format.erase(pos, 2);
+			va_list args, args2;
 			va_start(args, action);
-			s=va_arg(args,char*);
-			if ((size_t) s < 32768) { //not a string, more probably an integer code
-				int i=(size_t) s;
-				finalMessage += " Error code "+i2s(i);
-			} else {
-				finalMessage += std::string(s);
-			}
+			va_copy(args2, args);
+			int l = vsnprintf(NULL, 0, format.c_str(), args);
 			va_end(args);
+			if (l >= 0) {
+				std::vector<char> text(l + 1);
+				vsnprintf(text.data(), text.size(), format.c_str(), args2);
+				finalMessage = text.data();
+			}
+			va_end(args2);
+		}
 		if (action == EXPORT_MSG_INFO || action == EXPORT_MSG_RET)  {Warning(finalMessage); return;}
 		if (action == EXPORT_MSG_LONGJMP ||action == EXPORT_MSG_IO_LONGJMP) ExitDlmFunctionAndWarn(finalMessage);
 		if (action == EXPORT_MSG_EXIT) {
