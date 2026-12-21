@@ -12,6 +12,13 @@ EXPORT_MEMINT IDL_StructTagInfoByIndex(EXPORT_StructDefPtr, int, int, EXPORT_VPT
 char* IDL_StructTagNameByIndex(EXPORT_StructDefPtr, int, int, char**);
 EXPORT_VPTR IDL_ImportArray(int, EXPORT_MEMINT*, int, UCHAR*, EXPORT_ARRAY_FREE_CB, EXPORT_StructDefPtr);
 EXPORT_VPTR IDL_GettmpLong(EXPORT_LONG);
+EXPORT_VPTR IDL_CvtMEMINT(int, EXPORT_VPTR[]);
+EXPORT_MSG_BLOCK IDL_MessageDefineBlock(char*, int, EXPORT_MSG_DEF*);
+void IDL_MessageFromBlock(EXPORT_MSG_BLOCK, int, int, ...);
+EXPORT_VPTR IDL_CvtString(int, EXPORT_VPTR[], char*);
+char* IDL_MakeTempArray(int, int, EXPORT_MEMINT[], int, EXPORT_VPTR*);
+void IDL_VarCopy(EXPORT_VPTR, EXPORT_VPTR);
+int IDL_KWProcessByAddr(int, EXPORT_VPTR*, char*, GDL_KW_PAR*, EXPORT_VPTR*, int, int*);
 }
 
 namespace {
@@ -67,6 +74,83 @@ extern "C" EXPORT_VPTR check_dlm_tag_error(int, EXPORT_VPTR[], char*) {
   IDL_ImportArray(1, &count, GDL_TYP_BYTE, new UCHAR[count], release_array, nullptr);
   IDL_StructTagNameByIndex(make_definition(), -1, EXPORT_MSG_LONGJMP, nullptr);
   return IDL_GettmpLong(0);
+}
+
+// A DLM routine calling another one passes the IDL keyword list itself:
+// one string per argument, empty for a plain argument, keywords in alphabetical order.
+extern "C" EXPORT_VPTR check_dlm_keywords(int, EXPORT_VPTR[], char*) {
+  static EXPORT_LONG first, second;
+  static EXPORT_VPTR output;
+  static EXPORT_LONG values[4];
+  static GDL_KW_ARR_DESC_R descriptor = {reinterpret_cast<char*>(values), 1, 4, 0};
+  static GDL_KW_PAR keywords[] = {
+    {"DIMS", GDL_TYP_LONG, 1, GDL_KW_ARRAY, nullptr, reinterpret_cast<char*>(&descriptor)},
+    {"FIRST", GDL_TYP_LONG, 1, GDL_KW_ZERO, nullptr, reinterpret_cast<char*>(&first)},
+    {"OUTPUT", GDL_TYP_UNDEF, 1, GDL_KW_OUT | GDL_KW_ZERO, nullptr, reinterpret_cast<char*>(&output)},
+    {"SECOND", GDL_TYP_LONG, 1, GDL_KW_ZERO, nullptr, reinterpret_cast<char*>(&second)},
+    {}
+  };
+  EXPORT_VARIABLE result = {};
+  EXPORT_VPTR args[] = {IDL_GettmpLong(1), IDL_GettmpLong(30), IDL_GettmpLong(2), &result, IDL_GettmpLong(20)};
+  EXPORT_VPTR plain[5] = {};
+  char list[] = "\0FIRST\0\0OUTPUT\0SECOND";
+  int cleanup = 0;
+  if (IDL_KWProcessByAddr(5, args, list, keywords, plain, 1, &cleanup) != 2) return IDL_GettmpLong(1);
+  if (plain[0] != args[0] || plain[1] != args[2]) return IDL_GettmpLong(2);
+  if (first != 30 || second != 20 || output != &result) return IDL_GettmpLong(3);
+
+  // same call without any keyword
+  char none[] = "\0";
+  if (IDL_KWProcessByAddr(2, args, none, keywords, plain, 1, &cleanup) != 2) return IDL_GettmpLong(4);
+  if (first != 0 || second != 0 || output != nullptr) return IDL_GettmpLong(5);
+
+  // an array keyword accepts a scalar
+  char scalar[] = "\0DIMS";
+  if (IDL_KWProcessByAddr(2, args, scalar, keywords, plain, 1, &cleanup) != 1) return IDL_GettmpLong(10);
+  if (values[0] != 30) return IDL_GettmpLong(11);
+
+  // a variable receiving a temporary value is not temporary
+  IDL_VarCopy(IDL_GettmpLong(7), &result);
+  if ((result.flags & GDL_V_TEMP) || result.value.l != 7) return IDL_GettmpLong(6);
+
+  // strings end at the first null
+  EXPORT_MEMINT count = 6;
+  static UCHAR text[] = {'V', 'A', 'R', 'Y', 0, '|'};
+  EXPORT_VPTR bytes = IDL_ImportArray(1, &count, GDL_TYP_BYTE, text, nullptr, nullptr);
+  if (IDL_CvtString(1, &bytes, nullptr)->value.str.slen != 4) return IDL_GettmpLong(7);
+  EXPORT_MEMINT dims[] = {3, 2};
+  bytes = IDL_ImportArray(2, dims, GDL_TYP_BYTE, text, nullptr, nullptr);
+  auto strings = reinterpret_cast<EXPORT_STRING*>(IDL_CvtString(1, &bytes, nullptr)->value.arr->data);
+  if (strings[0].slen != 3 || strings[1].slen != 1) return IDL_GettmpLong(8);
+
+  // MEMINT has the size of a pointer
+  static EXPORT_LONG sizes[] = {2, 3};
+  count = 2;
+  bytes = IDL_ImportArray(1, &count, GDL_TYP_LONG, reinterpret_cast<UCHAR*>(sizes), nullptr, nullptr);
+  auto memints = reinterpret_cast<EXPORT_MEMINT*>(IDL_CvtMEMINT(1, &bytes)->value.arr->data);
+  if (memints[0] != 2 || memints[1] != 3) return IDL_GettmpLong(12);
+  static EXPORT_LONG64 sizes64[] = {2, 3};
+  bytes = IDL_ImportArray(1, &count, GDL_TYP_LONG64, reinterpret_cast<UCHAR*>(sizes64), nullptr, nullptr);
+  IDL_CvtMEMINT(1, &bytes);
+  if (bytes->type != GDL_TYP_LONG64) return IDL_GettmpLong(13); // the argument itself is unchanged
+
+  // messages come from the block, with or without arguments
+  static char block[] = "BLOCK", name0[] = "M0", text0[] = "%NNo argument.", name1[] = "M1", text1[] = "%NValue %d %s.";
+  static EXPORT_MSG_DEF messages[] = {{name0, text0}, {name1, text1}};
+  EXPORT_MSG_BLOCK defined = IDL_MessageDefineBlock(block, 2, messages);
+  IDL_MessageFromBlock(defined, 0, EXPORT_MSG_INFO);
+  IDL_MessageFromBlock(defined, -1, EXPORT_MSG_INFO, 5, "given");
+
+  // trailing dimensions of 1 are removed
+  EXPORT_MEMINT trailing[] = {1, 6, 1, 1};
+  IDL_MakeTempArray(GDL_TYP_BYTE, 4, trailing, GDL_ARR_INI_ZERO, &bytes);
+  if (bytes->value.arr->n_dim != 2 || bytes->value.arr->n_elts != 6) return IDL_GettmpLong(9);
+  return IDL_GettmpLong(0);
+}
+
+// Is the argument a named variable?
+extern "C" EXPORT_VPTR check_dlm_named(int, EXPORT_VPTR args[], char*) {
+  return IDL_GettmpLong(!(args[0]->flags & (GDL_V_TEMP | GDL_V_CONST)));
 }
 
 extern "C" EXPORT_LONG check_external_noargs(int argc, void*[]) {

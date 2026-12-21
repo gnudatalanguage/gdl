@@ -111,6 +111,14 @@ if(UNIX)
   if(APPLE)
     target_link_options(test_dlm_memory PRIVATE "-undefined" "dynamic_lookup")
   endif()
+  string(CONCAT check_dlm_keywords
+    "linkimage, 'CHECK_DLM_KEYWORDS', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_keywords', dlm_info=['memory_api']"
+    " & linkimage, 'CHECK_DLM_NAMED', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_named', dlm_info=['memory_api'], max_args=1"
+    " & s = {a: 1L}"
+    " & if call_function('CHECK_DLM_KEYWORDS') eq 0 && call_function('CHECK_DLM_NAMED', s) then print, 'DLM keywords passed'")
+  add_test(NAME test_dlm_keywords COMMAND ${GDL_BINARY} -quiet -e "${check_dlm_keywords}")
+  set_tests_properties(test_dlm_keywords PROPERTIES FIXTURES_REQUIRED dlm_memory_library
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "% No argument\\.[\r\n]+% Value 5 given\\.[\r\n]+(.*[\r\n])?DLM keywords passed[\r\n]")
   add_test(NAME test_build_dlm_memory COMMAND "${CMAKE_COMMAND}"
     --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --target test_dlm_memory)
   set_tests_properties(test_build_dlm_memory PROPERTIES FIXTURES_SETUP dlm_memory_library
