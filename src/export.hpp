@@ -581,7 +581,11 @@ EXPORT_VPTR GDL_ToVPTR(BaseGDL* var, bool global = false, bool is_kw = false, EX
 		SizeT nelts = (newArrayDescr == NULL) ? gdlstruct->N_Elements() : newArrayDescr->n_elts;
 		SizeT arr = 0;
 		SizeT ret = GdlStructDump(gdlstruct, arr, s);
-		v = IDL_ImportArray(1, &nelts, GDL_TYP_STRUCT, (UCHAR*) ret, 0, s);
+		EXPORT_VPTR data = IDL_ImportArray(1, &nelts, GDL_TYP_STRUCT, (UCHAR*) ret, 0, s);
+		if (!global) return data;
+		v = NewTMPVPTRFromGDL(is_kw, global); // a named variable is not temporary
+		*v = *data;
+		v->flags &= ~GDL_V_TEMP;
 		return v;
 	}
 	v = NewTMPVPTRFromGDL(is_kw, global);
@@ -1553,7 +1557,9 @@ DLL_PUBLIC void  GDL_CDECL IDL_VarCopy(GDL_REGISTER EXPORT_VPTR src, GDL_REGISTE
 	// Old array descriptors and their data are released at the end of the call.
 	if (ISARRAY(src)) dst->value = EXPORT_ALLTYPES{};
 	if (src->flags & GDL_V_TEMP) {
+		UCHAR temp = dst->flags & GDL_V_TEMP; //dst takes the value but does not become temporary itself
 		*dst = *src;
+		dst->flags = (dst->flags & ~GDL_V_TEMP) | temp;
 		return;
 	}
 	if (src->flags & GDL_V_STRUCT) { //must copy
