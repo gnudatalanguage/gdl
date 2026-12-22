@@ -216,19 +216,32 @@ pro literal_ix_struct, errors
 end
 
 pro literal_ix_assoc, errors
-  ; Read three records from the same fixture both sequentially and through ASSOC.
-  ; The JPEG is just a source of bytes. No image decoder is involved.
-  openr, lun, file_which('Saturn.jpg', /include_current_dir), /get_lun
-  record_size = 7*5
-  flat = lonarr(3*record_size)
-  readu, lun, flat
+  ; IDL can return the wrong bytes on repeated reads of Saturn.jpg (?!),
+  ; even with POINT_LUN and READU alone.
+  ; Write three 7x5 LONG records with each value equal to its linear index.
+  stamp = strtrim(string(systime(1), format='(F24.6)'), 2)
+  path = filepath('literal_ix_' + stamp + '.bin', /tmp)
+  if file_test(path) then message, 'Temporary file already exists: ' + path
+  openw, lun, path, /get_lun, /delete
+  catch, err
+  if err ne 0 then begin
+    catch, /cancel
+    msg = !error_state.msg
+    free_lun, lun
+    errors_add, errors, 'assoc: ' + msg
+    return
+  endif
+
+  writeu, lun, lindgen(7,5,3)
+  point_lun, lun, 0
   r = assoc(lun, lonarr(7,5))
   i = [1,4] & j = [1,2]
-  literal_ix_check, errors, 'assoc [i,1]', r[[1,4],1], r[i,1], flat[record_size+i]
+  literal_ix_check, errors, 'assoc [i,1]', r[[1,4],1], r[i,1], 35L+i
   literal_ix_check, errors, 'assoc [i,j,1]', r[[1,4],[1,2],1], r[i,j,1], $
-    flat[record_size+i+7*j]
+    35L+i+7*j
   literal_ix_check, errors, 'assoc [i,2:3,2]', r[[1,4],2:3,2], r[i,2:3,2], $
-    flat[2*record_size+literal_ix_grid(i,[2,3])]
+    literal_ix_grid(i,[2,3],2)
+  catch, /cancel
   free_lun, lun
 end
 
