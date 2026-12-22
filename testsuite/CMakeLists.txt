@@ -127,6 +127,19 @@ if(UNIX)
   set_tests_properties(test_dlm_memory PROPERTIES FIXTURES_REQUIRED dlm_memory_library
     ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])DLM memory passed[\r\n]"
     FAIL_REGULAR_EXPRESSION "AddressSanitizer|LeakSanitizer|runtime error:")
+  string(CONCAT check_dlm_varcopy
+    "linkimage, 'CHECK_DLM_VARCOPY', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_varcopy', dlm_info=['memory_api'], min_args=6, max_args=6"
+    " & a = [1, 2, 3] & b = [4., 5.] & c = 6d & d = 'text' & z = !null"
+    " & s = replicate({x: {values: ['one', 'two']}, y: 2d}, 1, 2)"
+    " & ok = call_function('CHECK_DLM_VARCOPY', a, b, c, d, s, z)"
+    " & if ok && array_equal(a, [1, 2, 3], /no_typeconv) && array_equal(b, [99, 2, 3], /no_typeconv)"
+    " && array_equal(a, c, /no_typeconv) && array_equal(a, d, /no_typeconv)"
+    " && array_equal(a, s, /no_typeconv) && array_equal(size(z, /dimensions), [1, 2])"
+    " && array_equal(z[0].x.values, ['one', 'Xwo']) && z[1].x.values[1] eq 'two' && z[1].y eq 2d then print, 'DLM copy passed'")
+  add_test(NAME test_dlm_varcopy COMMAND ${GDL_BINARY} -quiet -e "${check_dlm_varcopy}")
+  set_tests_properties(test_dlm_varcopy PROPERTIES FIXTURES_REQUIRED dlm_memory_library
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])DLM copy passed[\r\n]"
+    FAIL_REGULAR_EXPRESSION "AddressSanitizer|LeakSanitizer|runtime error:")
   string(CONCAT check_dlm_realloc
     "linkimage, 'CHECK_MEM_REALLOC', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_mem_realloc', dlm_info=['memory_api']"
     " & if call_function('CHECK_MEM_REALLOC') eq 1 then print, 'DLM realloc passed'")

@@ -71,8 +71,8 @@ static std::map<void*, std::string> PassedVariablesNames;
 static std::vector<callableInfo> CollectedDLMSymbols; //vector of possible function addresses and dDLM names 
 static std::vector<EXPORT_VPTR> GlobalVPTRList;
 static std::vector<EXPORT_VPTR> GlobalVPTRKwList;
-// Array descriptors may be shared by IDL_VarCopy or embedded in structure
-// definitions. Keep them alive until the DLM call ends.
+// Array descriptors can be transferred between variables or embedded in
+// structure definitions. Keep them alive until the DLM call ends.
 static std::vector<std::unique_ptr<EXPORT_ARRAY>> ExportArrays;
 static std::vector<std::unique_ptr<EXPORT_VARIABLE>> ExportVariables;
 
@@ -202,10 +202,16 @@ static DStructGDL* GetOBJ(BaseGDL* Objptr, EXPORT_LONG *rcount) {
   return NULL;
 }
 
+static EXPORT_ARRAY* ExportArrayOf(const EXPORT_VARIABLE& v) {
+	if (!(v.flags & GDL_V_ARR)) return nullptr;
+	return (v.flags & GDL_V_STRUCT) ? v.value.s.arr : v.value.arr;
+}
+
 inline void checkOK(EXPORT_VPTR v) {	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
 	if (v == NULL ) ExitDlmFunctionAndWarn("Internal error: null VPTR encountered in checkOK().");
 	if ((v->type < 0) || (v->type > GDL_MAX_TYPE)) ExitDlmFunctionAndWarn("Internal error: Bad variable type encountered in checkOK().");
-    if ((ISARRAY(v)) && v->value.arr->n_dim > GDL_MAX_ARRAY_DIM ) ExitDlmFunctionAndWarn("Arrays are allowed 1 - 8 dimensions.");
+	const auto* array = ExportArrayOf(*v);
+	if (array && array->n_dim > GDL_MAX_ARRAY_DIM) ExitDlmFunctionAndWarn("Arrays are allowed 1 - 8 dimensions.");
 }
 inline void checkStorable(EXPORT_VPTR v) {	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
     if (v->flags & (GDL_V_TEMP|GDL_V_CONST)) ExitDlmFunctionAndWarn("Attempt to store into an expression: "+std::string(IDL_VarName(v)));
@@ -258,16 +264,20 @@ static void ReleaseExportArrayData(EXPORT_ARRAY& array) {
 	}
 }
 
+static void ClearExportVariable(EXPORT_VPTR v) {
+	v->value.s = {nullptr, nullptr};
+	v->flags = v->flags2 = 0;
+	v->type = GDL_TYP_UNDEF;
+}
+
 DLL_PUBLIC void GDL_CDECL IDL_Deltmp(GDL_REGISTER EXPORT_VPTR v) {
 	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
 	if (!v || !ISTEMP(v)) return;
-	if (ISARRAY(v) && (v->flags & GDL_V_DYNAMIC) && v->value.arr)
-		ReleaseExportArrayData(*v->value.arr);
 	// The descriptor, shared structure definition, and any GDL-allocated
 	// data are owned by the call's cleanup.
-	v->value = EXPORT_ALLTYPES{};
-	v->flags = 0;
-	v->type = 0;
+	auto* array = ExportArrayOf(*v);
+	if (array && (v->flags & GDL_V_DYNAMIC)) ReleaseExportArrayData(*array);
+	ClearExportVariable(v);
 }
 
 DLL_PUBLIC void  GDL_CDECL IDL_Freetmp(GDL_REGISTER EXPORT_VPTR v) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
@@ -411,9 +421,8 @@ inline EXPORT_VPTR NewVPTR(UCHAR flag=0, EXPORT_StructDefPtr structdefptr=NULL) 
 		ret->type = GDL_TYP_STRUCT;
 		ret->flags |= GDL_V_DYNAMIC;
 		ret->flags |= GDL_V_ARR;
-		ret->value.arr= NewExportArray();
-		ret->value.arr->flags = GDL_A_NO_GUARD;
-		ret->value.s.sdef = structdefptr;
+		ret->value.s = {NewExportArray(), structdefptr};
+		ret->value.s.arr->flags = GDL_A_NO_GUARD;
 	} else if (flag & GDL_V_ARR) {
 		ret->value.arr = NewExportArray();
 		ret->flags |= GDL_V_DYNAMIC;
@@ -575,10 +584,16 @@ EXPORT_VPTR GDL_ToVPTR(BaseGDL* var, bool global = false, bool is_kw = false, EX
 		} else {
 			s = IDL_MakeStruct((char*) (gdlstruct->Desc()->Name().c_str()), exportStructTagDef);
 		}
-		SizeT nelts = (newArrayDescr == NULL) ? gdlstruct->N_Elements() : newArrayDescr->n_elts;
+		// Preserve the shape of structure arrays. Scalars use a one-element descriptor.
+		EXPORT_ARRAY_DIM dims = {1};
+		const int rank = gdlstruct->Rank();
+		for (int i = 0; i < rank; ++i) dims[i] = gdlstruct->Dim(i);
 		SizeT arr = 0;
 		SizeT ret = GdlStructDump(gdlstruct, arr, s);
-		v = IDL_ImportArray(1, &nelts, GDL_TYP_STRUCT, (UCHAR*) ret, 0, s);
+		v = IDL_ImportArray(newArrayDescr ? newArrayDescr->n_dim : std::max(1, rank),
+		                    newArrayDescr ? newArrayDescr->dim : dims,
+		                    GDL_TYP_STRUCT, reinterpret_cast<UCHAR*>(ret), nullptr, s);
+		if (global) v->flags &= ~GDL_V_TEMP;
 		return v;
 	}
 	v = NewTMPVPTRFromGDL(is_kw, global);
@@ -786,31 +801,15 @@ void restoreNormalVariable(std::string varName, BaseGDL* ret) { BACKTRACE_ROUTIN
   
 DStringGDL* GDL_GetString(EXPORT_VPTR v, EXPORT_ARRAY* newArrayDescr=NULL) { BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
 	checkOK(v);
- 		  dimension *dim;
-		  EXPORT_STRING* ss;
-		if (ISARRAY(v)) {
-			EXPORT_ARRAY* arraydescr = (newArrayDescr)?newArrayDescr:v->value.arr;
-			if (arraydescr) {
-				SizeT rank = arraydescr->n_dim;
-				SizeT arraydim[rank];
-				for (int i = 0; i < rank; ++i) arraydim[i] = arraydescr->dim[i];
-				dim = new dimension(arraydim, rank);
-				ss=(EXPORT_STRING*)(v->value.arr->data);
-			} else {
-				dim = new dimension();
-				ss = &(v->value.str);
-			}
-	    } else {
-			dim = new  dimension();
-			ss=&(v->value.str);
-		}
-		  DStringGDL* gdls=new DStringGDL(*dim,BaseGDL::NOZERO);
-//strings copy data
-			for (auto i=0; i< dim->NDimElements(); ++i) {
-				if ( ss[i].slen > 0) 
-					(*gdls)[i]=std::string(ss[i].s,ss[i].slen);
-			}
-			return gdls;
+	const auto* array = ExportArrayOf(*v);
+	const auto* shape = array && newArrayDescr ? newArrayDescr : array;
+	const dimension dim = shape ? dimension(shape->dim, shape->n_dim) : dimension();
+	const auto* strings = array ? reinterpret_cast<const EXPORT_STRING*>(array->data) : &v->value.str;
+	auto* result = new DStringGDL(dim, BaseGDL::NOZERO);
+	for (SizeT i = 0; i < result->N_Elements(); ++i) {
+		if (strings[i].slen > 0) (*result)[i].assign(strings[i].s, strings[i].slen);
+	}
+	return result;
 }
 extern "C" {
 #define C_ (char*)
@@ -864,7 +863,12 @@ void StructFillVariableData(EXPORT_MEMINT baseData, EXPORT_VPTR v, int t, BaseGD
 	if (v->value.s.sdef->tags[t].var.flags & GDL_V_STRUCT) {
 		DStructGDL* myStruct = static_cast<DStructGDL*> (var);
 		SizeT nTags = myStruct->Desc()->NTags();
-		for (SizeT ix = 0; ix < nEl; ++ix) for (SizeT tt = 0; tt < nTags; ++tt) StructFillVariableData(dataset, &(v->value.s.sdef->tags[t].var), tt, myStruct->GetTag(tt, ix));
+		auto& field = v->value.s.sdef->tags[t].var;
+		for (SizeT ix = 0; ix < nEl; ++ix) {
+			for (SizeT tt = 0; tt < nTags; ++tt)
+				StructFillVariableData(dataset, &field, tt, myStruct->GetTag(tt, ix));
+			dataset += field.value.s.sdef->length;
+		}
 	} else if (v->value.s.sdef->tags[t].var.flags & GDL_V_ARR) {
 		if (v->value.s.sdef->tags[t].var.type == GDL_TYP_STRING) {
             EXPORT_STRING* ss = (EXPORT_STRING*) dataset;
@@ -889,37 +893,31 @@ DStructDesc * GDL_GetStructDesc(EXPORT_VPTR v, dimension &inputdim) { BACKTRACE_
 	DStructDesc * stru_desc = new DStructDesc(struname);
 	//summary & tag population:
 	for (int i = 0; i < v->value.s.sdef->ntags; ++i) {
-		dimension *dim;
-		if (v->value.s.sdef->tags[i].var.flags & GDL_V_ARR) {
-			EXPORT_ARRAY* arraydescr = v->value.s.sdef->tags[i].var.value.arr;
-			if (arraydescr) {
-				SizeT rank = arraydescr->n_dim;
-				SizeT arraydim[rank];
-				for (int j = 0; j < rank; ++j) arraydim[j] = arraydescr->dim[j];
-				dim = new dimension(arraydim, rank);
-			} else dim = new dimension();
-		} else dim = new dimension();
-		switch (v->value.s.sdef->tags[i].var.type) {
-				DOCASE(GDL_TYP_BYTE, SpDByte, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_INT, SpDInt, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_LONG, SpDLong, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_FLOAT, SpDFloat, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_DOUBLE, SpDDouble, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_COMPLEX, SpDComplex, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_DCOMPLEX, SpDComplexDbl, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_STRING, SpDString, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_PTR, DPtrGDL, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_OBJREF, DObjGDL, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_UINT, SpDUInt, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_ULONG, SpDULong, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_ULONG64, SpDULong64, v->value.s.sdef->tags[i].id->name, *dim)
-				DOCASE(GDL_TYP_LONG64, SpDLong64, v->value.s.sdef->tags[i].id->name, *dim)
+		auto& tag = v->value.s.sdef->tags[i];
+		const auto* array = ExportArrayOf(tag.var);
+		dimension dim = array ? dimension(array->dim, array->n_dim) : dimension();
+		switch (tag.var.type) {
+				DOCASE(GDL_TYP_BYTE, SpDByte, tag.id->name, dim)
+				DOCASE(GDL_TYP_INT, SpDInt, tag.id->name, dim)
+				DOCASE(GDL_TYP_LONG, SpDLong, tag.id->name, dim)
+				DOCASE(GDL_TYP_FLOAT, SpDFloat, tag.id->name, dim)
+				DOCASE(GDL_TYP_DOUBLE, SpDDouble, tag.id->name, dim)
+				DOCASE(GDL_TYP_COMPLEX, SpDComplex, tag.id->name, dim)
+				DOCASE(GDL_TYP_DCOMPLEX, SpDComplexDbl, tag.id->name, dim)
+				DOCASE(GDL_TYP_STRING, SpDString, tag.id->name, dim)
+				DOCASE(GDL_TYP_PTR, DPtrGDL, tag.id->name, dim)
+				DOCASE(GDL_TYP_OBJREF, DObjGDL, tag.id->name, dim)
+				DOCASE(GDL_TYP_UINT, SpDUInt, tag.id->name, dim)
+				DOCASE(GDL_TYP_ULONG, SpDULong, tag.id->name, dim)
+				DOCASE(GDL_TYP_ULONG64, SpDULong64, tag.id->name, dim)
+				DOCASE(GDL_TYP_LONG64, SpDLong64, tag.id->name, dim)
 
 			case GDL_TYP_STRUCT:
 			{
-				DStructDesc * desc =  GDL_GetStructDesc(&(v->value.s.sdef->tags[i].var), *dim);
+				DStructDesc * desc =  GDL_GetStructDesc(&tag.var, dim);
 				if (desc == NULL) ExitDlmFunctionAndThrow(__func__ , "GDL_GetStructDesc: NULL substructure descriptor, abort.");
-				stru_desc->AddTag(std::string(v->value.s.sdef->tags[i].id->name), new DStructGDL(desc, *dim));
+				DStructGDL entry(desc, dim);
+				stru_desc->AddTag(tag.id->name, &entry);
 				break;
 			}
 
@@ -981,11 +979,8 @@ BaseGDL* VPTR_ToGDL(EXPORT_VPTR v, bool protectVPTRData=false, EXPORT_ARRAY* new
 	if (v->type == GDL_TYP_STRING) return GDL_GetString(v, newArrayDescr); //see below: strings VPTR data WILL be destroyed as string data IS always copied.
 	else if (v->flags & GDL_V_STRUCT) {
 		// if (protectVPTRData) v->flags &= ~GDL_V_TEMP; //Structs VPTR data WILL be destroyed as struct data IS always copied.
-		EXPORT_ARRAY* arraydescr = (newArrayDescr)?newArrayDescr:v->value.arr;
-		SizeT rank = arraydescr->n_dim;
-		SizeT arraydim[rank];
-		for (int i = 0; i < rank; ++i) arraydim[i] = arraydescr->dim[i];
-		dimension dim(arraydim, rank);
+		EXPORT_ARRAY* arraydescr = (newArrayDescr)?newArrayDescr:v->value.s.arr;
+		dimension dim(arraydescr->dim, arraydescr->n_dim);
 		return GDL_MakeGDLStruct(v, dim);
 	} else if (v->type == GDL_TYP_OBJREF) {
 		EXPORT_HEAP_VPTR h=IDL_HeapVarHashFind(v->value.hvid);
@@ -1001,10 +996,7 @@ BaseGDL* VPTR_ToGDL(EXPORT_VPTR v, bool protectVPTRData=false, EXPORT_ARRAY* new
 	} else if (ISARRAY(v)) {
 		EXPORT_ARRAY* arraydescr = (newArrayDescr)?newArrayDescr:v->value.arr;
 		if (protectVPTRData) v->flags &= ~GDL_V_TEMP; //will no destroy allocated data (because, hopefully, it was not allocated) at exit from func.
-		SizeT rank = arraydescr->n_dim;
-		SizeT arraydim[rank];
-		for (int i = 0; i < rank; ++i) arraydim[i] = arraydescr->dim[i];
-		dimension dim(arraydim, rank);
+		dimension dim(arraydescr->dim, arraydescr->n_dim);
 		BaseGDL* var;
 		switch (v->type) {
 			    case GDL_TYP_UNDEF:
@@ -1051,62 +1043,38 @@ BaseGDL* VPTR_ToGDL(EXPORT_VPTR v, bool protectVPTRData=false, EXPORT_ARRAY* new
 #undef DOCASE_ARRAY
 
 extern "C" {
-void GDL_CDECL GDL_ImportArrayInExistingVPTR(EXPORT_VPTR v,int n_dim, EXPORT_MEMINT dim[], int type, UCHAR *data, EXPORT_ARRAY_FREE_CB free_cb,  EXPORT_StructDefPtr s){	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	if (type == GDL_TYP_STRUCT){
-	 if (v==NULL) v= NewTMPVPTRSTRUCTWithCB(s,free_cb); else if (v->value.s.arr ==NULL) { //create it
-				v->type = GDL_TYP_STRUCT;
-				v->flags |= GDL_V_DYNAMIC;
-				v->flags |= GDL_V_ARR;
-				v->value.s.arr = NewExportArray();
-				v->value.s.arr->flags = GDL_A_NO_GUARD;
-				v->value.s.sdef = s;
-	 }
-		v->type = type;
-		SizeT l = 1;
-		for (auto i = 0; i < n_dim; ++i) {
-			l *= dim[i];
-			v->value.s.arr->dim[i] = dim[i];
-		}
-		v->value.s.arr->n_elts = l;
-		v->value.s.arr->n_dim = n_dim;
-		EXPORT_LONG64 sz = s->length;
-		v->value.s.arr->elt_len = sz;
-		v->value.s.arr->arr_len = sz*l;
-		v->value.s.arr->data = data;
-	} else {	
-		if (v==NULL) EXPORT_VPTR v= NewTMPVPTRARRAYWithCB(free_cb); else if (v->value.arr ==NULL) { //create it
-				v->value.arr = NewExportArray();
-				v->flags |= GDL_V_DYNAMIC;
-				v->flags |= GDL_V_ARR;
-				v->value.arr->flags = GDL_A_NO_GUARD;
-	 }
-		v->type = type;
-		SizeT l = 1;
-		for (auto i = 0; i < n_dim; ++i) {
-			l *= dim[i];
-			v->value.arr->dim[i] = dim[i];
-		}
-		v->value.arr->n_elts = l;
-		v->value.arr->n_dim = n_dim;
-		EXPORT_LONG64 sz = IDL_TypeSizeFunc(type);
-		v->value.arr->elt_len = sz;
-		v->value.arr->arr_len = sz*l;
-		v->value.arr->data = data;
-	}
-}
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_ImportArray(int n_dim, EXPORT_MEMINT dim[], int type, UCHAR *data, EXPORT_ARRAY_FREE_CB free_cb,  EXPORT_StructDefPtr s){	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	EXPORT_VPTR v;
-    if (type == GDL_TYP_STRUCT){
-	 if (s==NULL) ExitDlmFunctionAndWarn("IDL_ImportArray() defines a struct without passing a valid EXPORT_StructDefPtr");
-     v= NewTMPVPTRSTRUCTWithCB(s,free_cb);
-	} else {
-	 v= NewTMPVPTRARRAYWithCB(free_cb);
+	if (n_dim < 0 || n_dim > GDL_MAX_ARRAY_DIM || (n_dim && !dim))
+		ExitDlmFunctionAndWarn("IDL_ImportArray(): invalid array dimensions.");
+	if (type < 0 || type > GDL_MAX_TYPE)
+		ExitDlmFunctionAndWarn("IDL_ImportArray(): invalid element type.");
+	const bool isStruct = (type == GDL_TYP_STRUCT);
+	if (isStruct && !s) ExitDlmFunctionAndWarn("IDL_ImportArray() defines a struct without passing a valid EXPORT_StructDefPtr");
+	const SizeT maxSize = std::numeric_limits<SizeT>::max();
+	const SizeT elementSize = isStruct ? s->length : IDL_TypeSizeFunc(type);
+	SizeT count = 1;
+	for (int i = 0; i < n_dim; ++i) {
+		if (dim[i] && count > maxSize / dim[i])
+			ExitDlmFunctionAndWarn("IDL_ImportArray(): too many elements.");
+		count *= dim[i];
 	}
-    GDL_ImportArrayInExistingVPTR(v, n_dim, dim, type, data,free_cb,s);
-    return v;
+	if (elementSize && count > maxSize / elementSize)
+		ExitDlmFunctionAndWarn("IDL_ImportArray(): array too large.");
+
+	EXPORT_VPTR v = isStruct ? NewTMPVPTRSTRUCTWithCB(s, free_cb) : NewTMPVPTRARRAYWithCB(free_cb);
+	v->type = type;
+	EXPORT_ARRAY& array = *ExportArrayOf(*v);
+	array.n_dim = n_dim;
+	if (n_dim) std::copy_n(dim, n_dim, array.dim);
+	array.n_elts = count;
+	array.elt_len = elementSize;
+	array.arr_len = elementSize * count;
+	array.data = data;
+	return v;
 }
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_ImportNamedArray(char *name, int n_dim, EXPORT_MEMINT dim[],  int type, UCHAR *data,  EXPORT_ARRAY_FREE_CB free_cb, EXPORT_StructDefPtr s){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	EXPORT_VPTR v = IDL_ImportArray(n_dim, dim,  type, data, free_cb, s);		
+	EXPORT_VPTR v = IDL_ImportArray(n_dim, dim, type, data, free_cb, s);
+	v->flags &= ~GDL_V_TEMP;
 	BaseGDL* gdlvar = VPTR_ToGDL(v, PROTECT_SHARED_DATA); //protect data as this is passed to *MAIN* GDL
 	restoreNormalVariable(std::string(name), gdlvar);
 	return v;
@@ -1433,13 +1401,18 @@ DLL_PUBLIC EXPORT_STRING *GDL_CDECL IDL_VarGet1EltStringDesc(EXPORT_VPTR v, EXPO
 // str below is a supposed to be a copy of the string descriptor(s).
 // to properly duplicate, one has to create copies of the string(s) and update the descriptor(s)
 DLL_PUBLIC void  GDL_CDECL IDL_StrDup(GDL_REGISTER EXPORT_STRING *str, GDL_REGISTER EXPORT_MEMINT n){BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
-	for (auto i=0; i< n; ++i) {
-		if (str[i].slen > 0) {
-			char* news=(char*)MyMallocDestroyedOnExit(str[i].slen+1);
-			strncpy(news,str[i].s,str[i].slen+1);
-			str[i].s=news;
-			str[i].stype=1;
+	for (SizeT i = 0; i < n; ++i) {
+		if (str[i].slen <= 0) {
+			str[i] = {};
+			continue;
 		}
+		const SizeT len = str[i].slen;
+		auto* data = static_cast<char*>(MyMallocDestroyedOnExit(len + 1));
+		if (!data) throw std::bad_alloc();
+		std::memcpy(data, str[i].s, len);
+		data[len] = '\0';
+		str[i].s = data;
+		str[i].stype = 1;
 	}
 }
 
@@ -1543,26 +1516,62 @@ checkOK(dest);
 #undef DOCASE
 #undef DOCASE_CMP
 
-DLL_PUBLIC void  GDL_CDECL IDL_VarCopy(GDL_REGISTER EXPORT_VPTR src, GDL_REGISTER EXPORT_VPTR dst) { BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
-	checkOK(src);
-//	checkStorable(dst); //NO
-	if (src == dst) return;
-	// Old array descriptors and their data are released at the end of the call.
-	if (ISARRAY(src)) dst->value = EXPORT_ALLTYPES{};
-	if (src->flags & GDL_V_TEMP) {
-		*dst = *src;
+// A byte copy duplicates string descriptors, including those in nested tags.
+// Give each descriptor in the copy its own character buffer.
+static void DuplicateExportStrings(const EXPORT_VARIABLE& var, UCHAR* data) {
+	if (var.type != GDL_TYP_STRING && var.type != GDL_TYP_STRUCT) return;
+	const auto* array = ExportArrayOf(var);
+	const SizeT count = array ? array->n_elts : 1;
+	if (var.type == GDL_TYP_STRING) {
+		IDL_StrDup(reinterpret_cast<EXPORT_STRING*>(data), count);
 		return;
 	}
-	if (src->flags & GDL_V_STRUCT) { //must copy
-		GDL_ImportArrayInExistingVPTR(dst, src->value.s.arr->n_dim, src->value.s.arr->dim, src->type , src->value.s.arr->data,src->value.s.arr->free_cb,src->value.s.sdef);
-	} else if (ISARRAY(src)) { //must copy
-		GDL_ImportArrayInExistingVPTR(dst, src->value.arr->n_dim, src->value.arr->dim, src->type, src->value.arr->data,src->value.arr->free_cb,NULL);
-		} else {
-			dst->type = src->type;
-			dst->flags = src->flags;
-			dst->flags2 = src->flags2;
-			dst->value = src->value; //this copies pointers.
+	const auto& def = *var.value.s.sdef;
+	for (int i = 0; i < def.ntags; ++i) {
+		const auto& tag = def.tags[i];
+		if (tag.var.type != GDL_TYP_STRING && tag.var.type != GDL_TYP_STRUCT) continue;
+		for (SizeT j = 0; j < count; ++j)
+			DuplicateExportStrings(tag.var, data + j * def.length + tag.offset);
+	}
+}
+
+DLL_PUBLIC void GDL_CDECL IDL_VarCopy(GDL_REGISTER EXPORT_VPTR src, GDL_REGISTER EXPORT_VPTR dst) {
+	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
+	checkOK(src);
+	if (src == dst) return;
+	checkOK(dst);
+	if (dst->flags & GDL_V_CONST) checkStorable(dst);
+
+	const auto* source = ExportArrayOf(*src);
+	auto* old = ExportArrayOf(*dst);
+	EXPORT_VARIABLE copy = *src;
+	// Temporary status belongs to the destination, independent of the value.
+	copy.flags = (src->flags & ~(GDL_V_TEMP | GDL_V_CONST)) | (dst->flags & GDL_V_TEMP);
+	if (src->flags & GDL_V_TEMP) {
+		// Transfer the descriptor and its release callback together.
+		ClearExportVariable(src);
+	} else if (source) {
+		auto* array = NewExportArray();
+		*array = *source;
+		array->free_cb = nullptr;
+		array->data = nullptr;
+		if (source->data && source->arr_len) {
+			array->data = static_cast<UCHAR*>(MyMallocDestroyedOnExit(source->arr_len));
+			if (!array->data) throw std::bad_alloc();
+			array->free_cb = [](UCHAR* data) { FreeThisInIntermediateMemory(data); };
+			std::memcpy(array->data, source->data, source->arr_len);
+			DuplicateExportStrings(*src, array->data);
 		}
+		if (src->flags & GDL_V_STRUCT) copy.value.s.arr = array;
+		else copy.value.arr = array;
+	} else if (src->type == GDL_TYP_STRING) {
+		IDL_StrDup(&copy.value.str, 1);
+	}
+
+	// Copied data are freed here, other GDL allocations at the end of the call.
+	if (old && old != source && (dst->flags & GDL_V_DYNAMIC))
+		ReleaseExportArrayData(*old);
+	*dst = copy;
 }
 
 #define DOCASE(rettype, type, what)\
@@ -3169,6 +3178,18 @@ DLL_PUBLIC void  GDL_CDECL IDL_Runtime(EXPORT_INIT_DATA_OPTIONS_T options, int *
 	}
 #undef DOCASE_TAG
 
+// Writing a source argument back can destroy its GDL descriptor before the
+// destination is converted. Keep names with the shared DLM definition.
+static EXPORT_IDENT* NewExportIdent(const char* name) {
+	const auto length = std::strlen(name);
+	auto* id = static_cast<EXPORT_IDENT*>(MyCallocDestroyedOnExit(1, sizeof(EXPORT_IDENT) + length + 1));
+	if (!id) throw std::bad_alloc();
+	id->name = reinterpret_cast<char*>(id + 1);
+	id->len = length;
+	std::memcpy(id->name, name, length + 1);
+	return id;
+}
+
 #define ADJUST_ELEMENT_OFFSET(x) {EXPORT_MEMINT l=x;\
 EXPORT_MEMINT excess=newStruct->length % l;\
 if (excess != 0) {\
@@ -3187,19 +3208,12 @@ if (tags) {
 if (ntags == 0) ExitDlmFunctionAndWarn("IDL_MakeStruct(): structure creation needs tags!");
 	// create structure with extended size after (see https://stackoverflow.com/questions/6390331/why-use-array-size-1-instead-of-pointer)
 	EXPORT_STRUCTURE *newStruct = (EXPORT_STRUCTURE *) MyCallocDestroyedOnExit(1, sizeof (EXPORT_STRUCTURE) + ntags * sizeof (EXPORT_TAGDEF));
-	if (name) {
-		EXPORT_IDENT *iid = (EXPORT_IDENT*) MyCallocDestroyedOnExit(1, sizeof (EXPORT_IDENT));
-		newStruct->id = iid;
-		iid->hash = NULL;
-		iid->name = name;
-		iid->len = strlen(name);
-	} else newStruct->id = NULL;
+	newStruct->id = name ? NewExportIdent(name) : nullptr;
 	newStruct->flags = 0;
 	newStruct->ntags = ntags;
 	newStruct->length = 0; //start at 0
 	newStruct->data_length = 0; 
 	newStruct->contains_string = false;
-	struct _idlgdl_ident *memhash = NULL;
 	// compute alignment, this is the difference between length and data_length
 	//"on modern machines each data item must usually be ``self-aligned'', 
 	// beginning on an address that is a multiple of its type size. 
@@ -3208,12 +3222,7 @@ if (ntags == 0) ExitDlmFunctionAndWarn("IDL_MakeStruct(): structure creation nee
 	int finalPad=0;
 	for (int itag = 0; itag < ntags; ++itag) {
 		EXPORT_STRUCT_TAG_DEF def = tags[itag];
-		EXPORT_IDENT *tagid = (EXPORT_IDENT*) MyCallocDestroyedOnExit(1, sizeof (EXPORT_IDENT));
-		newStruct->tags[itag].id = tagid;
-		tagid->name = def.name;
-		tagid->len = strlen(def.name);
-		tagid->hash = memhash;
-//		memhash = tagid; //chain
+		newStruct->tags[itag].id = NewExportIdent(def.name);
 		void* thetypePtr = def.type;
 		if (thetypePtr == NULL) {    /*If this field is NULL, it indicates that we should search for a structure of the given name and fill in the pointer to its structure definition. */
 		  if (def.name == NULL) ExitDlmFunctionAndWarn("IDL_MakeStruct(): no name for inherited structure!");
