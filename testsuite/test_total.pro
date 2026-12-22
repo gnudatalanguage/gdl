@@ -274,26 +274,32 @@ end
 pro TEST_TOTAL_PRECISION, cumul_errors, test=test, verbose=verbose
   compile_opt idl2
   errors = 0
+  defsysv, '!GDL', exists=is_gdl
   saved_cpu = !cpu
-  samples = sin(dindgen(12345) / 17d)
-  samples[1024] = !values.d_nan
+  small = 2d^(-54)
+  contributions = dblarr(4097)
+  contributions[0] = 1d
+  contributions[1024:*] = small
+  if is_gdl then begin
+    samples = sin(dindgen(12345) / 17d)
+    samples[1024] = !values.d_nan
+  endif
   for threads = 1, 4, 3 do begin
     cpu, tpool_nthreads=threads, tpool_min_elts=1, tpool_max_elts=0
-    ; Each small term is below half an ulp at 1. Their sum is representable.
-    small = 2d^(-54)
-    x = dblarr(4097)
-    x[0] = 1d
-    x[1024:*] = small
-    expected = 1d + 3073d * small
-    if total(x) ne expected || total(x, /nan) ne expected then $
-      errors_add, errors, 'small double contributions'
-    if ~array_equal(total(reform([x, x], 4097, 2), 1), [expected, expected]) then $
-      errors_add, errors, 'small double contributions along dimension one'
-
-    if size(total(x, double=0), /type) ne 4 || size(total(x, /preserve_type), /type) ne 5 then $
+    if size(total(contributions, double=0), /type) ne 4 || $
+       size(total(contributions, /preserve_type), /type) ne 5 then $
       errors_add, errors, 'floating result type'
-    if threads eq 1 then serial = total(samples, /nan) else $
-      if total(samples, /nan) ne serial then errors_add, errors, 'thread-dependent real sum'
+    ; GDL sums blocks in a fixed order. IDL can lose contributions below
+    ; half an ulp at 1 and can change the addition order with the thread count.
+    if is_gdl then begin
+      expected = 1d + 3073d * small
+      if total(contributions) ne expected || total(contributions, /nan) ne expected then $
+        errors_add, errors, 'small double contributions'
+      if ~array_equal(total(reform([contributions, contributions], 4097, 2), 1), [expected, expected]) then $
+        errors_add, errors, 'small double contributions along dimension one'
+      if threads eq 1 then serial = total(samples, /nan) else $
+        if total(samples, /nan) ne serial then errors_add, errors, 'thread-dependent real sum'
+    endif
     for kind = 0, 1 do begin
       ; Each fractional term converts to 1. At 2^24 (FLOAT) or 2^53
       ; (DOUBLE), a floating accumulator cannot represent a unit increment.
@@ -313,10 +319,13 @@ pro TEST_TOTAL_PRECISION, cumul_errors, test=test, verbose=verbose
       if total([terms[1], -terms[1] / 2], /integer) ne 1LL then $
         errors_add, errors, 'convert each fractional ' + size(terms, /tname) + ' before summing'
       m = machine.xmax
-      ; FLOAT's double accumulator can represent both partial sums.
+      ; GDL also uses a double accumulator for a FLOAT result.
       if kind eq 0 then begin
         x = [m, m, -m, 0*m, -m]
-        if total(x) ne 0 || total(x, /nan) ne 0 then errors_add, errors, 'intermediate overflow in FLOAT'
+        if total(x, /double) ne 0d || total(x, /double, /nan) ne 0d then $
+          errors_add, errors, 'intermediate overflow with /DOUBLE'
+        if is_gdl && (total(x) ne 0 || total(x, /nan) ne 0) then $
+          errors_add, errors, 'intermediate overflow in FLOAT'
       endif
       if ~finite(total([m, m], /nan), /infinity, sign=1) then $
         errors_add, errors, 'final overflow in ' + size(m, /tname)
@@ -327,11 +336,13 @@ pro TEST_TOTAL_PRECISION, cumul_errors, test=test, verbose=verbose
     x = replicate(1., 4096)
     x[0] = 1.e8
     x[-1] = -1.e8
-    if total(x) ne 4094 || total(x, /double) ne 4094d then $
-      errors_add, errors, 'single precision cancellation'
     c = complex(x, -x)
-    if total(c) ne complex(4094, -4094) || total(c, /double) ne dcomplex(4094, -4094) then $
-      errors_add, errors, 'complex cancellation'
+    if total(x, /double) ne 4094d then errors_add, errors, 'cancellation with /DOUBLE'
+    if total(c, /double) ne dcomplex(4094, -4094) then errors_add, errors, 'complex cancellation with /DOUBLE'
+    if is_gdl then begin
+      if total(x) ne 4094 then errors_add, errors, 'single precision cancellation'
+      if total(c) ne complex(4094, -4094) then errors_add, errors, 'complex cancellation'
+    endif
     if size(total(c, /preserve_type), /type) ne 6 || size(total(c, /double), /type) ne 9 then $
       errors_add, errors, 'complex result type'
   endfor
@@ -344,7 +355,9 @@ end
 pro TEST_TOTAL_SINGLE, cumul_errors, test=test, verbose=verbose
   compile_opt idl2
   errors = 0
-  ; 2^24 + 1 rounds to 2^24 in FLOAT. The next prefix must recover the 1.
+  defsysv, '!GDL', exists=is_gdl
+  ; 2^24 + 1 rounds to 2^24 in FLOAT. A double accumulator retains the
+  ; unit for the next prefix, even when the output is single precision.
   x = [16777216., 1., -16777216., 4., -4., 3., -3.]
   prefix = [x[0], x[0], 1., 5., 1., 4., 1.]
   for kind = 0, 1 do begin
@@ -357,6 +370,14 @@ pro TEST_TOTAL_SINGLE, cumul_errors, test=test, verbose=verbose
     endelse
     m = reform([input, input], n_elements(x), 2)
     expected = reform([prefixes, prefixes], n_elements(x), 2)
+    if size(total(m, 2, /cumulative), /type) ne size(input, /type) then $
+      errors_add, errors, 'cumulative result type'
+    if kind eq 0 then wide = double(m) else wide = dcomplex(m)
+    if ~array_equal(total(wide, 1, /cumulative, double=0), expected) then $
+      errors_add, errors, 'explicit single result from ' + size(wide, /tname)
+
+    ; With single-precision inputs IDL can round after each addition.
+    if ~is_gdl then continue
     totals = replicate(prefixes[-1], 2)
     if ~array_equal(total(input, /cumulative), prefixes) || $
        ~array_equal(total(m, 1, /cumulative, /preserve_type), expected) || $
@@ -364,25 +385,25 @@ pro TEST_TOTAL_SINGLE, cumul_errors, test=test, verbose=verbose
       errors_add, errors, 'double accumulation of ' + size(input, /tname) + ' prefixes'
     if ~array_equal(total(m, 1), totals) || ~array_equal(total(transpose(m), 2), totals) then $
       errors_add, errors, 'double accumulation of ' + size(input, /tname) + ' slices'
-    if size(total(m, 2, /cumulative), /type) ne size(input, /type) then $
-      errors_add, errors, 'cumulative result type'
-    if kind eq 0 then wide = double(m) else wide = dcomplex(m)
-    if ~array_equal(total(wide, 1, /cumulative, double=0), expected) then $
-      errors_add, errors, 'explicit single result from ' + size(wide, /tname)
   endfor
 
   m = (machar()).xmax
   y = total([m, m, -m], /cumulative)
-  if ~finite(y[1], /infinity, sign=1) || y[2] ne m then $
+  if ~finite(y[1], /infinity, sign=1) then errors_add, errors, 'single output overflow'
+  if is_gdl && y[2] ne m then $
     errors_add, errors, 'single output overflow fed back into the next prefix'
 
-  ; Each LONG must reach the double accumulator before any rounding to FLOAT.
+  ; GDL converts LONG directly to the accumulator before rounding to FLOAT.
   i = [16777217L, -16777216L]
   m = reform([i, i], 2, 2)
-  expected = [16777216., 1.]
-  if ~array_equal(total(i, /cumulative), expected) || $
-     ~array_equal(total(transpose(m), 2), [1., 1.]) then $
-    errors_add, errors, 'LONG input to a single precision result'
+  if ~array_equal(total(i, /cumulative, /double), [16777217d, 1d]) || $
+     ~array_equal(total(transpose(m), 2, /double), [1d, 1d]) then $
+    errors_add, errors, 'LONG input with /DOUBLE'
+  if is_gdl then begin
+    if ~array_equal(total(i, /cumulative), [16777216., 1.]) || $
+       ~array_equal(total(transpose(m), 2), [1., 1.]) then $
+      errors_add, errors, 'LONG input to a single precision result'
+  endif
 
   banner_for_testsuite, 'TEST_TOTAL_SINGLE', errors, /short, verb=verbose
   errors_cumul, cumul_errors, errors
@@ -487,7 +508,7 @@ pro TEST_TOTAL_NAN_FLAGS, cumul_errors, test=test, verbose=verbose
              'c = replicate(c[0], 2, 2048) & x = total(c, 1, /nan) & x = total(c, 2, /nan)', $
              'c = dcomplex([1d-100, 0d], [!values.d_nan, 1d])', $
              'x = total(reform(c[lindgen(4096) mod 2], 2, 2048), 1, /nan, double=0)', $
-             "print, 'TOTAL_EXPECT_FLAGS'", $
+             "print, 'TOTAL_EXPECT_FLAGS' & flush, -1", $
              'a = [1d308, 1d308, -1d308, -1d308] & x = total(a, /nan)', $
              'b = dblarr(4, 1024) & b[*,1023] = a & b[0] = !values.d_nan', $
              'x = total(b, 1, /nan)', $
@@ -496,25 +517,38 @@ pro TEST_TOTAL_NAN_FLAGS, cumul_errors, test=test, verbose=verbose
     openw, lun, file, /get_lun
     printf, lun, lines, format='(A)'
     free_lun, lun
-    spawn, exe + ' -quiet < ' + file, out, err, exit_status=status
+    ; IDL writes arithmetic diagnostics to stderr, GDL to stdout. Merge
+    ; them in the shell so the marker still separates the two groups.
+    spawn, '"' + exe + '" -quiet < ' + file + ' 2>&1', out, /sh, exit_status=status
     file_delete, file, /quiet
-    log = strjoin([out, err], string(10b))
-    split = strpos(log, 'TOTAL_EXPECT_FLAGS')
-    if status ne 0 || split lt 0 || strpos(log, 'TOTAL_NAN_FLAGS_OK') lt 0 || strpos(log, 'Execution halted') ge 0 then begin
+    first = where(strpos(out, 'TOTAL_EXPECT_FLAGS') ge 0, nfirst)
+    last = where(strpos(out, 'TOTAL_NAN_FLAGS_OK') ge 0, nlast)
+    if status ne 0 || nfirst ne 1 || nlast ne 1 || first[0] ge last[0] || $
+       max(strpos(out, 'Execution halted')) ge 0 then begin
       errors_add, errors, '/NAN commands failed in a second session'
     endif else begin
-      if strpos(strmid(log, 0, split), 'arithmetic error') ge 0 then $
-        errors_add, errors, '/NAN reported an exception from a discarded value'
+      ; Include the marker so the first slice is valid even for a quiet run.
+      ; IDL 9.0 on Linux can report one invalid operation before the marker.
+      ; GDL must stay silent when discarding nonfinite values.
+      discarded = out[0:first[0]]
+      warnings = where(strpos(discarded, 'arithmetic error') ge 0, nwarnings)
+      if nwarnings gt 0 then begin
+        if gdl_idl_fl() ne 'IDL' || nwarnings ne 1 || $
+           strpos(discarded[warnings[0]], 'Floating illegal operand') lt 0 then $
+          errors_add, errors, '/NAN reported an exception from a discarded value'
+      endif
       ; The two sums of opposite overflowing partials each raise both flags.
       ; The final conversion to FLOAT underflows after filtering the NaN.
-      if total(strpos(out, 'Floating illegal operand') ge 0) ne 2 || $
-         total(strpos(out, 'Floating overflow') ge 0) ne 2 || $
-         total(strpos(out, 'Floating underflow') ge 0) ne 1 then $
+      retained = out[first[0]:last[0]]
+      if total(strpos(retained, 'arithmetic error') ge 0) ne 5 || $
+         total(strpos(retained, 'Floating illegal operand') ge 0) ne 2 || $
+         total(strpos(retained, 'Floating overflow') ge 0) ne 2 || $
+         total(strpos(retained, 'Floating underflow') ge 0) ne 1 then $
         errors_add, errors, '/NAN reported the wrong exceptions from retained values'
     endelse
-    if errors gt 0 then print, log
+    if errors gt 0 then print, strjoin(out, string(10b))
   endif else if !version.os_family ne 'Windows' then begin
-    message, /continue, 'GDL executable not found: skipped'
+    message, /continue, 'Interpreter executable not found: skipped'
   endif
 
   banner_for_testsuite, 'TEST_TOTAL_NAN_FLAGS', errors, /short, verb=verbose
@@ -629,47 +663,50 @@ pro TEST_TOTAL_LAZY_NAN, cumul_errors, test=test, verbose=verbose
   if keyword_set(test) then stop
 end
 
+pro TEST_TOTAL_STRIDE_CASE, errors, x, label
+  compile_opt idl2
+  ; Accumulate each line in storage order. Round the prefixes only when
+  ; converting them to the result type. The last prefix is the line sum.
+  dims = size(x, /dimensions)
+  type = size(x, /type)
+  cum = (type eq 6 || type eq 9) ? dcomplex(x) : double(x)
+  for i = 1, dims[1] - 1 do cum[*,i,*] = cum[*,i-1,*] + cum[*,i,*]
+  cum = fix(cum, type=type)
+  sum = reform(cum[*,dims[1]-1,*], dims[0], dims[2])
+  what = label + ' ' + size(x, /tname) + ' [' + strjoin(strtrim(dims, 2), ', ') + ']'
+  if ~array_equal(total(x, 2), sum) || ~array_equal(total(x, 2, /nan), sum) then $
+    errors_add, errors, what + ' sum'
+  if ~array_equal(total(x, 2, /cumulative), cum) || ~array_equal(total(x, 2, /cumulative, /nan), cum) then $
+    errors_add, errors, what + ' cumulative sum'
+end
+
 pro TEST_TOTAL_STRIDES, cumul_errors, test=test, verbose=verbose
   compile_opt idl2
-  ; Sums along a strided dimension add each line in storage order, whatever
-  ; the stride (strides 2-8 have their own code) and however many rows are
-  ; left after groups of four: the result is that of a plain loop, to the bit.
+  ; Strides 2-8 have dedicated code. Include longer strides and every
+  ; possible remainder after processing groups of four rows.
   errors = 0
-  for it = 0, 3 do begin
-    for stride = 2, 10 do begin
-      foreach length, [1, 2, 3, 4, 5, 6, 7, 9, 13] do begin
-        n = stride * length * 2
-        re = sin(dindgen(n) * 0.37d) * 1d3
-        im = cos(dindgen(n) * 0.61d) * 1d2
-        case it of
-          0: x = float(re)
-          1: x = re
-          2: x = complex(re, im)
-          3: x = dcomplex(re, im)
-        endcase
-        x = reform(x, stride, length, 2)
-        sum = it lt 2 ? dblarr(stride, 2) : dcomplexarr(stride, 2)
-        cum = it lt 2 ? dblarr(stride, length, 2) : dcomplexarr(stride, length, 2)
-        for s = 0, 1 do for j = 0, stride - 1 do begin
-          acc = it lt 2 ? 0d : dcomplex(0d, 0d)
-          for i = 0, length - 1 do begin
-            acc = i eq 0 ? (it lt 2 ? double(x[j, i, s]) : dcomplex(x[j, i, s])) : acc + x[j, i, s]
-            cum[j, i, s] = acc
-          endfor
-          sum[j, s] = acc
-        endfor
-        if it eq 0 then begin
-          sum = float(sum) & cum = float(cum)
-        endif else if it eq 2 then begin
-          sum = complex(sum) & cum = complex(cum)
-        endif
-        what = size(x, /tname) + ' [' + strjoin(strtrim([stride, length, 2], 2), ', ') + ']'
-        if ~array_equal(total(x, 2), reform(sum, stride, 2)) || ~array_equal(total(x, 2, /nan), reform(sum, stride, 2)) then $
-          errors_add, errors, what + ' sum'
-        if ~array_equal(total(x, 2, /cumulative), cum) || ~array_equal(total(x, 2, /cumulative, /nan), cum) then $
-          errors_add, errors, what + ' cumulative sum'
-      endforeach
-    endfor
+  defsysv, '!GDL', exists=is_gdl
+  for stride = 2, 10 do begin
+    foreach length, [1, 2, 3, 4, 5, 6, 7, 9, 13] do begin
+      t = dindgen(stride, length, 2)
+      ; Every partial sum is exact in both single and double precision.
+      re = (t mod 13) - 6
+      im = (t mod 7) - 3
+      test_total_stride_case, errors, float(re), 'exact'
+      test_total_stride_case, errors, re, 'exact'
+      test_total_stride_case, errors, complex(re, im), 'exact'
+      test_total_stride_case, errors, dcomplex(re, im), 'exact'
+
+      ; GDL accumulates FLOAT and COMPLEX lines in double precision too.
+      re = sin(t * 0.37d) * 1d3
+      im = cos(t * 0.61d) * 1d2
+      test_total_stride_case, errors, re, 'precision'
+      test_total_stride_case, errors, dcomplex(re, im), 'precision'
+      if is_gdl then begin
+        test_total_stride_case, errors, float(re), 'precision'
+        test_total_stride_case, errors, complex(re, im), 'precision'
+      endif
+    endforeach
   endfor
 
   banner_for_testsuite, 'TEST_TOTAL_STRIDES', errors, /short, verb=verbose
