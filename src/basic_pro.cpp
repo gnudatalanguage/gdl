@@ -1012,9 +1012,12 @@ namespace lib {
       SizeT nBytes=0;
       for (SizeT i = 1; i < nParam; i++) {
         BaseGDL* p = e->GetPar(i);
-        if (p == NULL) nBytes+=sizeof(DFloat); // will be a DFloatGDL
-        else nBytes = p->NBytes();
-        if (p->Type() == GDL_STRUCT) nBytes = static_cast<DStructGDL*> (p)->NBytesToTransfer(); //p->NBytes does not give sum of length of struct elements, due to alignment.We decompose.
+        if (p == NULL) {
+          nBytes += sizeof(DFloat); // will be a DFloatGDL
+        } else {
+          if (p->Type() == GDL_STRUCT) nBytes += static_cast<DStructGDL*> (p)->NBytesToTransfer(); //p->NBytes does not give sum of length of struct elements, due to alignment.We decompose.
+          else nBytes += p->NBytes();
+        }
       }        
       swapEndian = fileUnits[lun - 1].SwapEndian();
 
