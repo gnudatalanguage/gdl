@@ -76,7 +76,7 @@ GDL has numerous dependencies, most of the optional but highly recommended if yo
 - [OpenMP](http://www.openmp.org/) optional, but speed will suffer if not present
 - [Magick++](https://imagemagick.org/) / [GraphicsMagick](http://graphicsmagick.org/) optional, but don't you want to read/write many image formats?
 - [wxWidgets](https://www.wxwidgets.org/) mandatory unless you do not want graphic outputs and widgets?
-- [Xlib/X11](https://sourceforge.net/projects/libx11/) not used unless you explictly ask for it (replaced by wxWidgets for sake of compatibility on Windows, linux and MacOSX. 
+- [Xlib/X11](https://sourceforge.net/projects/libx11/) not used unless you explicitly ask for it (replaced by wxWidgets for sake of compatibility on Windows, linux and MacOSX. 
 - [netCDF](https://www.unidata.ucar.edu/software/netcdf/) optional, but useful for reading this kind of data.
 - [HDF4](https://support.hdfgroup.org/products/hdf4/)  optional, but useful for reading this kind of data.
 - [HDF5](https://support.hdfgroup.org/HDF5/)   optional, but useful for reading this kind of data.
