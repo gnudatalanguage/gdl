@@ -483,7 +483,7 @@ private:
 
   // inserts srcIn at ixDim, used by AssignAt(...)
   // respects the exact structure
-  void InsAt( Data_* srcIn, ArrayIndexListT* ixList, SizeT offset = 0);
+  void InsAt( Data_* srcIn, ArrayIndexListT* ixList);
 
   // only to be used here
 #undef GDL_DECLARE_FUNCTION

@@ -17,6 +17,8 @@
 
 #include "includefirst.hpp"
 
+#include <memory>
+
 #include "arrayindexlistt.hpp"
 #include "dstructgdl.hpp"
 #include "accessdesc.hpp"
@@ -302,307 +304,104 @@ DStructGDL* DStructGDL::CShift( DLong s[MAXRANK]) const
   return sh;
 }
 
-// assigns srcIn to this at ixList, if ixList is NULL does linear copy
-// assumes: ixList has this already set as variable
-// used by DotAccessDescT::DoAssign
-//         GDLInterpreter::l_array_expr
-void DStructGDL::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList, 
-			SizeT offset)
+// In one variable GetTag reuses the same object for both elements.
+static void AssignWithin( DStructGDL* dst, SizeT ix, SizeT srcIx)
 {
-  DStructGDL* src=static_cast<DStructGDL*>(srcIn);
-
-  // check struct compatibility
-  if( src->Desc() != this->Desc() && (*src->Desc()) != (*this->Desc()))
-    throw 
-      GDLException( "Conflicting data structures.");
-
-  SizeT nTags=NTags();
-  
-  bool isScalar= src->N_Elements() == 1;
-  if( isScalar) 
-    { // src is scalar
-      if( ixList == NULL)
-	{
-	  SizeT nCp=N_Elements();
-	  
-	  for( SizeT c=0; c<nCp; c++)
-	    {
-// 	      SizeT cTag=c*nTags;
-	      for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-		{
-// 		  delete dd[cTag+tagIx];
-// 		  dd[ cTag+tagIx]=src->dd[tagIx]->Dup();
-		  *GetTag( tagIx, c) = *src->GetTag( tagIx);
-		}
-	    }
-	}
-      else
-	{
-	  SizeT nCp=ixList->N_Elements();
-
-	  AllIxBaseT* allIx = ixList->BuildIx();
-	  for( SizeT c=0; c<nCp; c++)
-	    {
-// 	      SizeT cTag=(*allIx)[ c]*nTags;
-	      SizeT cTag=(*allIx)[ c];
-	      for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-		{
-// 		  delete dd[cTag+tagIx];
-// 		  dd[ cTag+tagIx]=src->dd[tagIx]->Dup();
-		  *GetTag( tagIx, cTag) = *src->GetTag( tagIx);
-		}
-	    }
-	}
-    }
-  else
+  if( ix == srcIx) return;
+  const SizeT nTags = dst->NTags();
+  for( SizeT t=0; t<nTags; ++t)
     {
-      SizeT srcElem=src->N_Elements();
-
-      if( ixList == NULL)
-	{
-	  SizeT nCp=N_Elements();
-	
-	  // if (non-indexed) src is smaller -> just copy its number of elements
-	  if( nCp > (srcElem-offset)) {
-	    if( offset == 0)
-	      nCp=srcElem;
-	    else
-	      throw GDLException("Source expr contains not enough elements.");
-	  }
-	  for( SizeT c=0; c<nCp; c++)
-	    {
-// 	      SizeT cTag= c*nTags;
-// 	      SizeT srcTag= (c+offset)*nTags;
-	      SizeT cTag= c;
-	      SizeT srcTag= (c+offset);
-	      for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-		{
-// 		  delete dd[cTag+tagIx];
-// 		  dd[ cTag+tagIx]=src->dd[srcTag+tagIx]->Dup();
-		  *GetTag( tagIx, cTag) = *src->GetTag( tagIx, srcTag);
-		}
-	    }
- 	}
-      else
-	{
-	  SizeT nCp=ixList->N_Elements();
-	
-	  if( nCp == 1)
-	    {
-	      //	      InsAt( src, ixList->GetDim());
-	      InsAt( src, ixList);
-	    }
-	  else
-	    {
-	      if( (srcElem-offset) < nCp)
-		throw GDLException("Array subscript must have"
-				   " same size as source expression.");
-
-	      AllIxBaseT* allIx = ixList->BuildIx();
-	      for( SizeT c=0; c<nCp; c++)
-		{
-// 		  SizeT cTag= (*allIx)[ c]*nTags;
-// 		  SizeT srcTag= (c+offset)*nTags;
-		  SizeT cTag= (*allIx)[ c];
-		  SizeT srcTag= (c+offset);
-		  for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-		    {
-//  		      delete dd[cTag+tagIx];
-// 		      dd[ cTag+tagIx]=src->dd[srcTag+tagIx]->Dup();
-		      *GetTag( tagIx, cTag) = *src->GetTag( tagIx, srcTag);
-		    }
-		}
-	    }
- 	}
+      std::unique_ptr<BaseGDL> copy( dst->GetTag( t, srcIx)->Dup());
+      *dst->GetTag( t, ix) = *copy;
     }
+}
+
+static inline void AssignElement( DStructGDL* dst, SizeT ix, DStructGDL* src, SizeT srcIx)
+{
+  if( dst == src) return AssignWithin( dst, ix, srcIx);
+  const SizeT nTags = dst->NTags();
+  for( SizeT t=0; t<nTags; ++t)
+    *dst->GetTag( t, ix) = *src->GetTag( t, srcIx);
+}
+
+static DStructGDL* CheckedSource( DStructGDL* dst, BaseGDL* srcIn)
+{
+  if( srcIn->Type() != dst->Type())
+    throw GDLException("Conflicting data structures.");
+  DStructGDL* src = static_cast<DStructGDL*>( srcIn);
+  if( src->Desc() != dst->Desc() && *src->Desc() != *dst->Desc())
+    throw GDLException("Conflicting data structures.");
+  return src;
+}
+
+// DotAccessDescT::DoAssign passes the same source and a new offset for each parent.
+void DStructGDL::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList, SizeT offset)
+{
+  DStructGDL* src = CheckedSource( this, srcIn);
+  const SizeT srcElem = src->N_Elements();
+  const bool isScalar = srcElem == 1;
+
+  if( ixList == nullptr)
+    {
+      SizeT nCp = N_Elements();
+      // if (non-indexed) src is smaller -> just copy its number of elements
+      if( !isScalar && (offset > srcElem || nCp > srcElem - offset))
+	{
+	  if( offset != 0)
+	    throw GDLException("Source expr contains not enough elements.");
+	  nCp = srcElem;
+	}
+      for( SizeT c=0; c<nCp; ++c) AssignElement( this, c, src, isScalar ? 0 : c + offset);
+      return;
+    }
+
+  const SizeT nCp = ixList->N_Elements();
+  if( !isScalar)
+    {
+      // For a single selected tag element take one value per parent, as in
+      // Data_::AssignAt. The offset advances by the source stride of the tag.
+      if( nCp == 1) offset /= src->Stride( Rank());
+      if( offset > srcElem || srcElem - offset < nCp)
+	throw GDLException("Array subscript must have"
+			   " same size as source expression.");
+    }
+  const AllIxBaseT& allIx = *ixList->BuildIx();
+  //may need special operator <<= (as in AssignAtIx) TBC
+  for( SizeT c=0; c<nCp; ++c) AssignElement( this, allIx[ c], src, isScalar ? 0 : c + offset);
 }
 void DStructGDL::AssignAtIx( RangeT ixR, BaseGDL* srcIn)
 {
-  if( srcIn->Type() != this->Type())
-    throw 
-      GDLException( "Conflicting data structures.");
-
-  DStructGDL* src=static_cast<DStructGDL*>(srcIn);
-  // check struct compatibility
-  if( src->Desc() != this->Desc() && (*src->Desc()) != (*this->Desc()))
-    throw 
-      GDLException( "Conflicting data structures.");
-
-  SizeT nTags=NTags();
+  DStructGDL* src = CheckedSource( this, srcIn);
 
   if( ixR < 0)
-  {
-    SizeT nEl = this->N_Elements();
-  
-    if( -ixR > nEl)
-      throw GDLException("Subscript out of range: " + i2s(ixR));
-
-    SizeT ix = nEl + ixR;
-  
-    //(*this)[ix] = (*static_cast<Data_*>(srcIn))[0];
-    for( SizeT tagIx=0; tagIx<nTags; ++tagIx)
-      {
-	*GetTag( tagIx, ix) <<= *src->GetTag( tagIx); //note special operator
-      }
-    return;
-  } // ixR >= 0
-  //(*this)[ixR] = (*static_cast<Data_*>(srcIn))[0];
-  for( SizeT tagIx=0; tagIx<nTags; ++tagIx)
     {
-      *GetTag( tagIx, ixR) <<= *src->GetTag( tagIx); //note special operator
+      const RangeT nEl = this->N_Elements();
+      if( -ixR > nEl)
+	throw GDLException("Subscript out of range: " + i2s(ixR));
+      ixR += nEl;
     }
+
+  if( src == this) return; // s[0]=s, only for one element
+
+  const SizeT nTags=NTags();
+  for( SizeT tagIx=0; tagIx<nTags; ++tagIx)
+    *GetTag( tagIx, ixR) <<= *src->GetTag( tagIx); //note special operator
 }
+// DStructGDL:: is needed: for an ASSOC variable the plain call is Assoc_::AssignAt,
+// which would take the record number from the index a second time.
 void DStructGDL::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList) 
 {
-  DStructGDL* src=static_cast<DStructGDL*>(srcIn);
-
-  // check struct compatibility
-  if( src->Desc() != this->Desc() && (*src->Desc()) != (*this->Desc()))
-    throw 
-      GDLException( "Conflicting data structures.");
-
-  SizeT nTags=NTags();
-  
-  bool isScalar= src->N_Elements() == 1;
-  if( isScalar) 
-    { // src is scalar
-      if( ixList == NULL)
-	{
-	  SizeT nCp=N_Elements();
-	  
-	  for( SizeT c=0; c<nCp; c++)
-	    {
-// 	      SizeT cTag=c*nTags;
-	      for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-		{
-// 		  delete dd[cTag+tagIx];
-// 		  dd[ cTag+tagIx]=src->dd[tagIx]->Dup();
-		  *GetTag( tagIx, c) = *src->GetTag( tagIx); //may need special operator <<= TBC
-		}
-	    }
-	}
-      else
-	{
-	  SizeT nCp=ixList->N_Elements();
-
-	  AllIxBaseT* allIx = ixList->BuildIx();
-	  for( SizeT c=0; c<nCp; c++)
-	    {
-// 	      SizeT cTag=(*allIx)[ c]*nTags;
-	      SizeT cTag=(*allIx)[ c];
-	      for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-		{
-// 		  delete dd[cTag+tagIx];
-// 		  dd[ cTag+tagIx]=src->dd[tagIx]->Dup();
-		  *GetTag( tagIx, cTag) = *src->GetTag( tagIx); //may need special operator <<= TBC
-		}
-	    }
-	}
-    }
-  else
+  // Only a direct assignment at one position inserts a block.
+  if( ixList && ixList->N_Elements() == 1 && srcIn->N_Elements() > 1)
     {
-      SizeT srcElem=src->N_Elements();
-
-      if( ixList == NULL)
-	{
-	  SizeT nCp=N_Elements();
-	
-	  // if (non-indexed) src is smaller -> just copy its number of elements
-	  if( nCp > srcElem)
-	      nCp=srcElem;
-
-	  for( SizeT c=0; c<nCp; c++)
-	    {
-	      for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-		{
-// 		  delete dd[cTag+tagIx];
-// 		  dd[ cTag+tagIx]=src->dd[srcTag+tagIx]->Dup();
-		  *GetTag( tagIx, c) = *src->GetTag( tagIx, c); //may need special operator <<= TBC
-		}
-	    }
- 	}
-      else
-	{
-	  SizeT nCp=ixList->N_Elements();
-	
-	  if( nCp == 1)
-	    {
-	      //	      InsAt( src, ixList->GetDim());
-	      InsAt( src, ixList);
-	    }
-	  else
-	    {
-	      if( srcElem < nCp)
-		throw GDLException("Array subscript must have"
-				   " same size as source expression.");
-
-	      AllIxBaseT* allIx = ixList->BuildIx();
-	      for( SizeT c=0; c<nCp; c++)
-		{
-// 		  SizeT cTag= (*allIx)[ c]*nTags;
-// 		  SizeT srcTag= c*nTags;
-		  SizeT cTag= (*allIx)[ c];
-		  for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-		    {
-// 		      delete dd[cTag+tagIx];
-// 		      dd[ cTag+tagIx]=src->dd[srcTag+tagIx]->Dup();
-		      *GetTag( tagIx, cTag) = *src->GetTag( tagIx, c); //may need special operator <<= TBC
-		    }
-		}
-	    }
- 	}
+      InsAt( CheckedSource( this, srcIn), ixList);
+      return;
     }
+  DStructGDL::AssignAt( srcIn, ixList, 0);
 }
 void DStructGDL::AssignAt( BaseGDL* srcIn)
 {
-  DStructGDL* src=static_cast<DStructGDL*>(srcIn);
-
-  // check struct compatibility
-  if( src->Desc() != this->Desc() && (*src->Desc()) != (*this->Desc()))
-    throw 
-      GDLException( "Conflicting data structures.");
-
-  SizeT nTags=NTags();
-
-  bool isScalar= src->N_Elements() == 1;
-
-  if( isScalar) 
-    { // src is scalar
-      SizeT nCp=N_Elements();
-	  
-      for( SizeT c=0; c<nCp; c++)
-	{
-	  // 	      SizeT cTag=c*nTags;
-	  for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-	    {
-	      // 		  delete dd[cTag+tagIx];
-	      // 		  dd[ cTag+tagIx]=src->dd[tagIx]->Dup();
-	      *GetTag( tagIx, c) = *src->GetTag( tagIx); //may need special operator <<= TBC
-	    }
-	}
-    }
-  else
-    {
-      SizeT srcElem=src->N_Elements();
-
-      SizeT nCp=N_Elements();
-	
-      // if (non-indexed) src is smaller -> just copy its number of elements
-      if( nCp > srcElem)
-	nCp = srcElem;
-
-      for( SizeT c=0; c<nCp; c++)
-	{
-	  // 	      SizeT cTag= c*nTags;
-	  // 	      SizeT srcTag= c*nTags;
-	  for( SizeT tagIx=0; tagIx<nTags; tagIx++)
-	    {
-	      // 		  delete dd[cTag+tagIx];
-	      // 		  dd[ cTag+tagIx]=src->dd[srcTag+tagIx]->Dup();
-	      *GetTag( tagIx, c) = *src->GetTag( tagIx, c); //may need special operator <<= TBC
-	    }
-	}
-    }
+  DStructGDL::AssignAt( srcIn, nullptr, 0);
 }
 
 // used by AccessDescT for resolving, no checking is done
@@ -794,9 +593,9 @@ void DStructGDL::InsAt( DStructGDL* srcIn, ArrayIndexListT* ixList)
       SizeT destStart = ixList->LongIx();
 
       SizeT len = srcIn->Dim( 0); // length of segment to copy
-      // check if in bounds of a
-      if( (destStart+len) > this->N_Elements()) //dim[0])
-		throw GDLException("Out of range subscript encountered.");
+      // as in IDL: all of srcIn has to fit, but only its first row is inserted
+      if( srcIn->N_Elements() > this->N_Elements() - destStart)
+	throw GDLException("Out of range subscript encountered.");
   
       SizeT srcIx = 0; // this one simply runs from 0 to N_Elements(srcIn)
 

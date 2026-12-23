@@ -161,12 +161,14 @@ if(stab.a ne 'a' or stab.b ne 'b') then $
 ; TEST REMOVED** RESTORED. WORKS FOR GDL AS IT SHOULD.
 if(isgdl or keyword_set(test)) then begin
 	ll.add,10*indgen(5,5,8)+2 & ii3 = 10*indgen(5,5,8)+2
-	ll[1,2,1:4] = 11+indgen(6) 		& ii1[2,1:4] = 11+indgen(6) 
+	; LIST uses the first four values. The reference array needs an exact count.
+	ll[1,2,1:4] = 11+indgen(6)
+	ii1[2,1:4] = 11+indgen(4)
 	ll[2,2:3,1:3] = 21 - indgen(6)	& ii2[2:3,1:3]=21 - indgen(6)
-	ll[3,1,*,*] = 2*indgen(40)		& ii3[3,1,*,*]=2*indgen(40)
+	ll[3,1,*,*] = 2*indgen(40)		& ii3[1,*,*]=2*indgen(40)
 	jj=where(ii1[2,1:4]   ne ll[1,2,1:4], nc1)
 	jj=where(ii2[2:3,1:3] ne ll[2,2:3,1:3], nc2)
-	jj=where(ii3[3,1,*,*] ne ll[3,1,*,*], nc3)
+	jj=where(ii3[1,*,*]   ne ll[3,1,*,*], nc3)
 	if nc1+nc2+nc3 ne 0 then ERRORS_ADD, nb_errors, txt
 	endif
 stab.a = 'This is line of text for A'

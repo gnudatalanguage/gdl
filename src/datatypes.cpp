@@ -28,10 +28,16 @@
 
 //#include "datatypes.hpp" // for friend declaration
 #include "dinterpreter.hpp"
+#ifndef _WIN32
+#include "shm_utils.hpp"
+#endif
 
 // needed with gcc-3.3.2
 #include <cassert>
 #include <algorithm>
+#include <array>
+#include <memory>
+#include <type_traits>
 
 #define INCLUDE_DATATYPESREF_CPP 1
 #include "datatypesref.cpp"
@@ -3121,6 +3127,277 @@ void Data_<Sp>::AssignAtIx( RangeT ixR, BaseGDL* srcIn)
     (*this)[ixR] = (*static_cast<Data_*>(srcIn))[0];
 }
 
+namespace {
+
+// The elements of a variable. The address is read only once: in a loop that writes
+// bytes, or calls a virtual function, the compiler would read it again for each element.
+template<class Ty>
+struct ElementsT
+{
+  Ty* const data;
+  const SizeT size;
+
+  Ty& operator[]( SizeT i) const
+  {
+    assert( i < size);
+    return data[ i];
+  }
+};
+template<class Data>
+auto Elements( Data& var)
+{
+  return ElementsT<std::remove_reference_t<decltype( var[0])>>{ &var[0], var.N_Elements()};
+}
+
+// Right sides of AssignBlock and AssignIndexed. CopyBlock writes contiguous
+// elements, CopyRow writes a row that may have a stride between elements.
+
+// One value for all elements. It is a copy, because the source can be overwritten.
+template<class Ty>
+struct FillT
+{
+  const Ty value;
+
+  const Ty& operator[]( SizeT) const { return value;}
+
+  void CopyBlock( ElementsT<Ty> dst, SizeT to, SizeT, SizeT n) const
+  {
+    std::fill_n( &dst[ to], n, value);
+  }
+
+  void CopyRow( ElementsT<Ty> dst, SizeT to, SizeT step, SizeT from, SizeT n) const
+  {
+    if( step == 1)
+      CopyBlock( dst, to, from, n);
+    else
+      for( SizeT k=0; k<n; ++k) dst[ to + k * step] = value;
+  }
+};
+
+// The elements of src, from offset on.
+template<class Ty>
+struct CopyT
+{
+  const ElementsT<const Ty> src;
+  const SizeT offset;
+
+  const Ty& operator[]( SizeT i) const { return src[ offset + i];}
+
+  void CopyBlock( ElementsT<Ty> dst, SizeT to, SizeT from, SizeT n) const
+  {
+    std::copy_n( &src[ offset + from], n, &dst[ to]);
+  }
+
+  void CopyRow( ElementsT<Ty> dst, SizeT to, SizeT step, SizeT from, SizeT n) const
+  {
+    const ElementsT<const Ty> row{ &src[ offset + from], n};
+    if( step != 1)
+      for( SizeT k=0; k<n; ++k) dst[ to + k * step] = row[ k];
+    else if( std::is_trivially_copyable<Ty>::value)
+      {
+        // Fixed-size copies let the compiler inline the loop for wide rows
+        // with gaps. Contiguous blocks still use a single copy per thread.
+        assert( to + n <= dst.size);
+        constexpr SizeT chunk = std::max<SizeT>( 1, 512 / sizeof(Ty));
+        SizeT k = 0;
+        for( ; k + chunk <= n; k += chunk)
+          std::copy_n( row.data + k, chunk, dst.data + to + k);
+        if( k < n) std::copy_n( row.data + k, n - k, dst.data + to + k);
+      }
+    else
+      CopyBlock( dst, to, from, n);
+  }
+};
+template<class Data>
+CopyT<typename Data::Ty> CopyOf( const Data& src, SizeT offset=0) { return { Elements( src), offset};}
+
+// The rows of a regular index (ranges, '*', scalars).
+// Dimensions of size 1 are dropped, dimensions that are contiguous in memory are merged.
+class IndexRowsT
+{
+  struct DimT { SizeT n; SizeT step;};
+
+  std::array<DimT, MAXRANK> dim; // dim[0] is the row
+  SizeT rank = 0;
+  SizeT start;
+
+public:
+  explicit IndexRowsT( const AllIxStridedT& s): start( s.start)
+  {
+    dim[0] = { 1, 1};
+    for( SizeT l=0; l<s.rank; ++l)
+      {
+	if( s.n[l] == 1) continue;
+	if( rank > 0 && s.step[l] == dim[rank-1].step * dim[rank-1].n)
+	  dim[rank-1].n *= s.n[l];
+	else
+	  dim[rank++] = { s.n[l], s.step[l]};
+      }
+  }
+
+  SizeT Length() const { return dim[0].n;}
+  SizeT Step() const { return dim[0].step;}
+
+  // calls body( row, position of its first element) for nRows rows, from row first on
+  template<class F>
+  void ForEach( SizeT first, SizeT nRows, F body) const
+  {
+    std::array<SizeT, MAXRANK> count{};
+    SizeT pos = start;
+    SizeT rest = first;
+    for( SizeT l=1; l<rank; ++l)
+      {
+	count[l] = rest % dim[l].n;
+	rest /= dim[l].n;
+	pos += count[l] * dim[l].step;
+      }
+    for( SizeT row=first; row<first+nRows; ++row)
+      {
+	body( row, pos);
+	// next row: odometer over the outer dimensions
+	for( SizeT l=1; l<rank; ++l)
+	  {
+	    pos += dim[l].step;
+	    if( ++count[l] < dim[l].n) break;
+	    pos -= dim[l].step * dim[l].n;
+	    count[l] = 0;
+	  }
+      }
+  }
+};
+
+// Threads for the assignment of nEl elements. Only plain types: copies of strings allocate.
+template<class Ty>
+int AssignThreads( SizeT nEl)
+{
+  return std::is_trivially_copyable<Ty>::value ? parallelize( nEl, TP_ARRAY_INITIALISATION) : 1;
+}
+
+// Splits 0...n-1 into one block for each thread and calls body( first, size of the block).
+template<class F>
+void ForBlocks( SizeT n, int nThreads, F body)
+{
+  if( nThreads <= 1)
+    {
+      body( 0, n);
+      return;
+    }
+  const SizeT size = n / nThreads;
+#pragma omp parallel for num_threads( nThreads)
+  for( int b=0; b<nThreads; ++b)
+    body( b * size, (b+1 == nThreads) ? n - b * size : size);
+}
+
+// dst[ to...to+n-1] = right[ 0...n-1]
+template<class Ty, class Right>
+void AssignBlock( ElementsT<Ty> dst, SizeT to, const Right& right, SizeT n)
+{
+  ForBlocks( n, AssignThreads<Ty>( n),
+	     [&]( SizeT first, SizeT size) { right.CopyBlock( dst, to + first, first, size);});
+}
+
+// dst[ index] = right[ 0...nCp-1], one element after the other, first to last.
+// The right side and the index arrays can change on the way:
+// v=[1,2,3] & v[[2,1,0]]=v is 1 2 1, as in IDL.
+template<class Ty, class Right>
+void AssignInOrder( ElementsT<Ty> dst, AllIxBaseT& allIx, const Right right, SizeT nCp)
+{
+  dst[ allIx.InitSeqAccess()] = right[ 0];
+  for( SizeT c=1; c<nCp; ++c) dst[ allIx.SeqAccess()] = right[ c];
+}
+
+// Assign the rows of a range or an inserted array. The source is independent.
+template<class Ty, class Right>
+void AssignRows( ElementsT<Ty> dst, const AllIxStridedT& strided, const Right& right, SizeT nCp)
+{
+  if( strided.rank == 1 && strided.step[0] == 1)
+    {
+      AssignBlock( dst, strided.start, right, nCp);
+      return;
+    }
+
+  const IndexRowsT rows( strided);
+  const SizeT length = rows.Length();
+  const SizeT step = rows.Step();
+  const SizeT nRows = nCp / length;
+  if( nRows == 1 && step == 1)
+    {
+      AssignBlock( dst, strided.start, right, nCp);
+      return;
+    }
+
+  const int nThreads = std::min<SizeT>( AssignThreads<Ty>( nCp), nRows);
+  ForBlocks( nRows, nThreads, [&]( SizeT first, SizeT size)
+    {
+      rows.ForEach( first, size, [&]( SizeT row, SizeT pos)
+	{ right.CopyRow( dst, pos, step, row * length, length);});
+    });
+}
+
+// dst[ index] = right[ 0...nCp-1]. overlap: right can use the memory of dst
+template<class Ty, class Right>
+void AssignIndexed( ElementsT<Ty> dst, AllIxBaseT& allIx, const Right& right, SizeT nCp, bool overlap)
+{
+  AllIxStridedT strided;
+  if( overlap || nCp < 8 || !allIx.GetStrided( strided)) // few elements: rows do not pay off
+    {
+      AssignInOrder( dst, allIx, right, nCp);
+      return;
+    }
+
+  AssignRows( dst, strided, right, nCp);
+}
+
+// A tag of an array of structures is read and assigned one structure at a time.
+// Below this number of elements a plain loop is faster than AssignBlock.
+constexpr SizeT smallTag = 256;
+
+bool MayShareMemory( BaseGDL* left, BaseGDL* right)
+{
+  if( left == right) return true;
+#ifndef _WIN32
+  if( left->IsShared() && right->IsShared())
+    return lib::shm_may_alias( left->DataAddr(), right->DataAddr());
+#endif
+  return false;
+}
+
+// IDL reads each source row after writing the previous row. Preserve the
+// original values within a row, even if its source and destination overlap.
+template<class Ty>
+void InsertShared( ElementsT<Ty> dst, ElementsT<Ty> src, const AllIxStridedT& block, SizeT n)
+{
+  const SizeT len = block.n[0];
+  // Different virtual addresses can map the same file at different offsets.
+  std::unique_ptr<Ty[]> saved;
+  if( dst.data != src.data) saved.reset( new Ty[len]);
+  for( SizeT row=0; row<n / len; ++row)
+    {
+      SizeT rest = row;
+      const SizeT from = row * len;
+      SizeT to = block.start;
+      for( SizeT l=1; l<block.rank; ++l)
+        {
+          to += (rest % block.n[l]) * block.step[l];
+          rest /= block.n[l];
+        }
+      assert( from + len <= src.size && to + len <= dst.size);
+      if( saved)
+        {
+          std::copy_n( src.data + from, len, saved.get());
+          std::copy_n( saved.get(), len, dst.data + to);
+        }
+      else if( to != from)
+        {
+          // For a common base address the destination is always to the right.
+          assert( to > from);
+          std::copy_backward( src.data + from, src.data + from + len, dst.data + to + len);
+        }
+    }
+}
+
+} // namespace
+
 // assigns srcIn to this at ixList, if ixList is NULL does linear copy
 // assumes: ixList has this already set as variable
 // used by DotAccessDescT::DoAssign
@@ -3136,27 +3413,24 @@ void Data_<Sp>::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList, SizeT offset)
   bool  isScalar= (srcElem == 1) && (src->Rank() == 0);
   if( isScalar) 
     { // src is scalar
-      Ty scalar=(*src)[0];
-      
-      if( ixList == NULL)
+      const FillT<Ty> scalar{ (*src)[0]};
+      if( ixList == nullptr)
 	{
-	  SizeT nCp=Data_::N_Elements();
-	  for( int c=0; c<nCp; ++c)
-	    (*this)[ c]=scalar;
+	  const SizeT nCp = Data_::N_Elements();
+	  if( nCp < smallTag)
+	    for( SizeT c=0; c<nCp; ++c) (*this)[ c] = scalar.value;
+	  else
+	    AssignBlock( Elements( *this), 0, scalar, nCp);
 	}
       else
 	{
-	  SizeT nCp=ixList->N_Elements();
-	  
-	  AllIxBaseT* allIx = ixList->BuildIx();
-	  (*this)[ allIx->InitSeqAccess()]=scalar;
-	  for( SizeT c=1; c<nCp; ++c)
-	    (*this)[ allIx->SeqAccess()]=scalar;
- 	}
+	  const SizeT nCp=ixList->N_Elements();
+	  AssignIndexed( Elements( *this), *ixList->BuildIx(), scalar, nCp, false);
+	}
     }
   else
     {
-      if( ixList == NULL)
+      if( ixList == nullptr)
 	{
 	  SizeT nCp=Data_::N_Elements();
 	
@@ -3167,8 +3441,10 @@ void Data_<Sp>::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList, SizeT offset)
 	    else
 	      throw GDLException("Source expression contains not enough elements.");
 	  }
-	  for( int c=0; c<nCp; ++c)
-	    (*this)[ c]=(*src)[c+offset];
+	  if( nCp < smallTag)
+	    for( SizeT c=0; c<nCp; ++c) (*this)[ c] = (*src)[ c+offset];
+	  else if( src != this)
+	    AssignBlock( Elements( *this), 0, CopyOf( *src, offset), nCp);
 	}
       else
 	{
@@ -3178,36 +3454,16 @@ void Data_<Sp>::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList, SizeT offset)
 	  if( nCp == 1)
 	    {
 	      SizeT destStart = ixList->LongIx();
-	      //  len = 1;
 	      SizeT rStride = srcIn->Stride(this->Rank());
 	      (*this)[ destStart] = (*src)[ offset/rStride];
-
-	      //	      InsAt( src, ixList, offset);
 	    }
 	  else
 	    {
-	      if( offset == 0)
-		{
-		  if( srcElem < nCp)
-		    throw GDLException("Array subscript must have same size as"
-				       " source expression.");
-		  
-		  AllIxBaseT* allIx = ixList->BuildIx();
-		  (*this)[ allIx->InitSeqAccess()]=(*src)[0];
-		  for( SizeT c=1; c<nCp; ++c)
-		    (*this)[ allIx->SeqAccess()]=(*src)[c];
-		}
-	      else
-		{
-		  if( (srcElem-offset) < nCp)
-		    throw GDLException("Array subscript must have same size as"
-				       " source expression.");
-		  
-		  AllIxBaseT* allIx = ixList->BuildIx();
-		  (*this)[ allIx->InitSeqAccess()]=(*src)[offset];
-		  for( SizeT c=1; c<nCp; ++c)
-		    (*this)[ allIx->SeqAccess()]=(*src)[c+offset];
-		}
+	      if( (srcElem-offset) < nCp)
+		throw GDLException("Array subscript must have same size as"
+				   " source expression.");
+
+	      AssignIndexed( Elements( *this), *ixList->BuildIx(), CopyOf( *src, offset), nCp, MayShareMemory( this, src));
 	    }
 	}
     }
@@ -3215,7 +3471,7 @@ void Data_<Sp>::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList, SizeT offset)
 template<class Sp>
 void Data_<Sp>::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList) 
 { TRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
-  assert( ixList != NULL);
+  assert( ixList != nullptr);
 
   //  breakpoint(); // gdbg can not handle breakpoints in template functions
   Data_* src = static_cast<Data_*>(srcIn);  
@@ -3232,11 +3488,7 @@ void Data_<Sp>::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList)
 	}
       else
 	{
-	  Ty scalar=(*src)[0];
-	  AllIxBaseT* allIx = ixList->BuildIx();
-	  (*this)[ allIx->InitSeqAccess()]=scalar;
-	  for( int c=1; c<nCp; ++c)
-	    (*this)[ allIx->SeqAccess()]=scalar;
+	  AssignIndexed( Elements( *this), *ixList->BuildIx(), FillT<Ty>{ (*src)[0]}, nCp, false);
 	}
     }
   else
@@ -3254,10 +3506,7 @@ void Data_<Sp>::AssignAt( BaseGDL* srcIn, ArrayIndexListT* ixList)
 	    throw GDLException("Array subscript must have same size as"
 			       " source expression.");
 	  
-	  AllIxBaseT* allIx = ixList->BuildIx();
-	  (*this)[ allIx->InitSeqAccess()]=(*src)[0];
-	  for( int c=1; c<nCp; ++c)
-	    (*this)[ allIx->SeqAccess()]=(*src)[c];
+	  AssignIndexed( Elements( *this), *ixList->BuildIx(), CopyOf( *src), nCp, MayShareMemory( this, src));
 	}
     }
 }
@@ -3271,12 +3520,7 @@ void Data_<Sp>::AssignAt( BaseGDL* srcIn)
   bool  isScalar= (srcElem == 1);
   if( isScalar) 
     { // src is scalar
-      Ty scalar=(*src)[0];
-
-      /*      dd = scalar;*/
-      SizeT nCp=Data_::N_Elements();
-      for( int c=0; c<nCp; ++c)
-	(*this)[ c]=scalar;
+      AssignBlock( Elements( *this), 0, FillT<Ty>{ (*src)[0]}, Data_::N_Elements());
     }
   else
     {
@@ -3284,8 +3528,7 @@ void Data_<Sp>::AssignAt( BaseGDL* srcIn)
       
       // if (non-indexed) src is smaller -> just copy its number of elements
       if( nCp > srcElem) nCp=srcElem;
-      for( int c=0; c<nCp; ++c)
-	(*this)[ c]=(*src)[c];
+      if( src != this) AssignBlock( Elements( *this), 0, CopyOf( *src), nCp);
     }
 }
 
@@ -3549,11 +3792,13 @@ void Data_<Sp>::InsertAt( SizeT offset, BaseGDL* srcIn,
 			  ArrayIndexListT* ixList)
 { TRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
   Data_* src=static_cast<Data_* >(srcIn);
-  if( ixList == NULL)
+  if( ixList == nullptr)
     {
-      SizeT nCp=src->N_Elements();
-      for( int c=0; c<nCp; ++c)
-	(*this)[ c+offset]=(*src)[c];
+      const SizeT nCp = src->N_Elements();
+      if( nCp < smallTag)
+	for( SizeT c=0; c<nCp; ++c) (*this)[ c+offset] = (*src)[ c];
+      else
+	AssignBlock( Elements( *this), offset, CopyOf( *src), nCp);
     }
   else
     {
@@ -3731,124 +3976,43 @@ Data_<Sp>* Data_<Sp>::Index( ArrayIndexListT* ixList)
   return res;
 }
 
-// inserts srcIn at index ixDim
-// respects the exact structure of srcIn
+// Insert an array at one position. Use the same row copies as for ranges.
 template<class Sp>
-void Data_<Sp>::InsAt( Data_* srcIn, ArrayIndexListT* ixList, SizeT offset)
+void Data_<Sp>::InsAt( Data_* srcIn, ArrayIndexListT* ixList)
 { TRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
-  // max. number of dimensions to copy
-  SizeT nDim = ixList->NDim();
- 
+  AllIxStridedT block;
+  const SizeT nDim = ixList->NDim();
   if( nDim == 1)
-    //     {
-    //       SizeT destStart = ixList->LongIx();
-
-    //       SizeT len = srcIn->Dim( 0); // length of segment to copy
-    //       // check if in bounds of a
-    //       if( (destStart+len) > this->N_Elements()) //dim[0])
-    // 	throw GDLException("Out of range subscript encountered (1).");
-  
-    //       DataT& srcIn_dd = srcIn->dd; 
-    //       SizeT srcIx = 0; // this one simply runs from 0 to N_Elements(srcIn)
-
-    //       SizeT destEnd = destStart + len;
-    //       for( SizeT destIx = destStart; destIx < destEnd; ++destIx)
-    // 	(*this)[ destIx] = (*srcIn)[ srcIx++];
-
-    //       return;
-    //     }
     {
-      SizeT destStart = ixList->LongIx();
-
-      //SizeT len;
-      if( this->N_Elements() == 1)
-	{
-	  //	  len = 1;
-	  SizeT rStride = srcIn->Stride(this->Rank());
-	  (*this)[ destStart] = (*srcIn)[ offset/rStride];
-	}
-      else 
-	{
-	  SizeT len = srcIn->Dim( 0); // length of segment to copy
-          // TODO: IDL reports here (and probably in the insert-dimension case below as well) 
-          //       the name of a variable, e.g.:
-          //       IDL> a=[0,0,0] & a[2]=[2,2,2]
-          //       % Out of range subscript encountered: A.
-	  if( (destStart+len) > this->N_Elements()) //dim[0])
-	    throw GDLException("Out of range subscript encountered (length of insert exceeds array boundaries).");
-
-	  // DataT& srcIn_dd = srcIn->dd; 
-	  SizeT srcIx = 0; // this one simply runs from 0 to N_Elements(srcIn)
-
-	  SizeT destEnd = destStart + len;
-	  for( SizeT destIx = destStart; destIx < destEnd; ++destIx)
-	    (*this)[ destIx] = (*srcIn)[ srcIx++];
-	}
-
-      return;
+      block.start = ixList->LongIx();
+      // IDL checks that all of srcIn fits but inserts only its first row.
+      if( srcIn->N_Elements() > this->N_Elements() - block.start)
+        throw GDLException("Out of range subscript encountered (length of insert exceeds array boundaries).");
+      block.rank = 1;
+      block.n[0] = srcIn->Dim( 0);
+      block.step[0] = 1;
+    }
+  else
+    {
+      const dimension ixDim = ixList->GetDimIx0( block.start);
+      dimension srcDim = srcIn->Dim();
+      srcDim.Purge(); // trailing dimensions of size one, ticket #675
+      block.rank = std::min<SizeT>( nDim, srcDim.Rank());
+      for( SizeT l=0; l<block.rank; ++l)
+        {
+          if( ixDim[l] + srcDim[l] > this->dim[l])
+            throw GDLException("Out of range subscript encountered (dimension of insert exceeds array boundaries for dimension " + i2s(l + 1) + ").");
+          block.n[l] = srcDim[l];
+          block.step[l] = this->dim.Stride(l);
+        }
     }
 
-  SizeT destStart; // 1-dim starting index 
-  // ATTENTION: dimension is used as an index here
-  dimension ixDim = ixList->GetDimIx0( destStart);
-  nDim--;
-
-  dimension srcDim=srcIn->Dim();
-  srcDim.Purge(); // newly inserted: ticket #675
-  SizeT len=srcDim[0]; // length of one segment to copy (one line of srcIn)
-
-  //  SizeT nDim   =RankIx(ixDim.Rank());  
-  SizeT srcNDim=RankIx(srcDim.Rank()); // number of source dimensions
-  if( srcNDim < nDim) nDim=srcNDim;
-
-  // check limits (up to Rank to consider)
-  for( SizeT dIx=0; dIx <= nDim; ++dIx)
-    // check if in bounds of a
-    if( (ixDim[dIx]+srcDim[dIx]) > this->dim[dIx])
-      throw GDLException("Out of range subscript encountered (dimension of insert exceeds array boundaries for dimension " + i2s(dIx +1) + ").");
-
-  SizeT nCp=srcIn->Stride(nDim+1)/len; // number of OVERALL copy actions
-
-  // as lines are copied, we need the stride from 2nd dim on
-  SizeT retStride[MAXRANK+1];
-  for( SizeT a=0; a <= nDim; ++a) retStride[a]=srcDim.Stride(a+1)/len;
-    
-  // a magic number, to reset destStart for this dimension
-  SizeT resetStep[MAXRANK+1];
-  for( SizeT a=1; a <= nDim; ++a) 
-    resetStep[a]=(retStride[a]-1)/retStride[a-1]*this->dim.Stride(a);
-	
-  //  SizeT destStart=this->dim.LongIndex(ixDim); // starting pos
-
-  // DataT& srcIn_dd = srcIn->dd; 
-
-  SizeT srcIx=0; // this one simply runs from 0 to N_Elements(srcIn)
-  for( SizeT c=1; c<=nCp; ++c) // linearized verison of nested loops
-    {
-      // copy one segment
-      SizeT destEnd=destStart+len;
-      for( SizeT destIx=destStart; destIx<destEnd; ++destIx)
-	(*this)[destIx] = (*srcIn)[ srcIx++];
-
-      // update destStart for all dimensions
-      if( c < nCp)
-	for( SizeT a=1; a<=nDim; ++a)
-	  {
-	    if( c % retStride[a])
-	      {
-		// advance to next
-		destStart += this->dim.Stride(a);
-		break;
-	      }
-	    else
-	      {
-		// reset
-		destStart -= resetStep[a];
-	      }
-	  }
-    }
+  const SizeT n = srcIn->Stride( block.rank);
+  if( MayShareMemory( this, srcIn))
+    InsertShared( Elements( *this), Elements( *srcIn), block, n);
+  else
+    AssignRows( Elements( *this), block, CopyOf( *srcIn), n);
 }
-
 
 // used for concatenation, called from CatArray
 // assumes that everything is checked (see CatInfo)
@@ -4668,22 +4832,14 @@ BaseGDL* Data_<SpDLong64>::Rebin(const dimension& newDim, bool sample) { TRACE_R
 template<class Sp>
 void Data_<Sp>::Assign( BaseGDL* src, SizeT nEl)
 { TRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
-  Data_* srcT; // = dynamic_cast<Data_*>( src);
-
-  Guard< Data_> srcTGuard;
-  if( src->Type() != Data_::t) 
+  std::unique_ptr<BaseGDL> converted;
+  if( src->Type() != Data_::t)
     {
-      srcT = static_cast<Data_*>( src->Convert2( Data_::t, BaseGDL::COPY));
-      srcTGuard.Init( srcT);
+      converted.reset( src->Convert2( Data_::t, BaseGDL::COPY));
+      src = converted.get();
     }
-  else
-  {
-    srcT = static_cast<Data_*>( src);
-  }
-  for(long k=0; k < nEl; ++k)
-    {
-      (*this)[ k] = (*srcT)[ k];
-    }
+  const Data_* srcT = static_cast<Data_*>( src);
+  if( nEl > 0 && srcT != this) AssignBlock( Elements( *this), 0, CopyOf( *srcT), nEl);
 }
 // plain copy of element at index i from src in scalar 'this'. To be used in loops to change the value of the loop variable.
 // absolutely no checking for speed so BE AWARE to check equality of Type() before use.

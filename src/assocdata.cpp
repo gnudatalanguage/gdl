@@ -181,6 +181,10 @@ void Assoc_<Parent_>::AssignAt( BaseGDL* srcIn,
   
   if( !ixEmpty)
     {
+      // A single element within a record takes one value. Check the
+      // selection size before reading or writing the record.
+      if( srcIn->N_Elements() != 1 && srcIn->N_Elements() != ixList->N_Elements())
+        throw GDLException("Array subscript must have same size as source expression.");
       SizeT seekPos = fileOffset + recordNum * sliceSize;
 
       if( fileUnits[ lun].Size() > seekPos)

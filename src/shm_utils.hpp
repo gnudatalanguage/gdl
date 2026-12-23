@@ -21,6 +21,7 @@ namespace lib {
   void help_par_shared(BaseGDL* var, std::ostream& ostr);
   void help_shared(EnvT* e, std::ostream& ostr);
   void shm_unreference(BaseGDL* var);
+  bool shm_may_alias(const void* left, const void* right);
 } // namespace
 #else
 namespace lib {
