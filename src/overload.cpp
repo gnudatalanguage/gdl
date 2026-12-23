@@ -670,7 +670,8 @@ DPro* DProlist;
 #ifdef USE_EXPAT
 
   //IDLFFXMLSAX::INIT
-  RegisterFun(GDLffXmlSaxDesc,"INIT",lib::GDLffXmlSax___Init);
+  const string saxsetpropk[] = {"NAMESPACE_PREFIXES","SCHEMA_CHECKING","VALIDATION_MODE", KLISTEND};
+  RegisterFun(GDLffXmlSaxDesc,"INIT",lib::GDLffXmlSax___Init,0,saxsetpropk);
   //IDLFFXMLSAX::CLEANUP
   RegisterPro(GDLffXmlSaxDesc,"CLEANUP",lib::GDLffXmlSax___Cleanup);
   //IDLFFXMLSAX::PARSEFILE
@@ -701,11 +702,10 @@ DPro* DProlist;
   RegisterPro(GDLffXmlSaxDesc,"STARTENTITY",lib::GDLffXmlSax__StartEntity,1);
   RegisterPro(GDLffXmlSaxDesc,"STARTPREFIXMAPPING",lib::GDLffXmlSax__StartPrefixmapping,2);
   RegisterPro(GDLffXmlSaxDesc,"STOPPARSING",lib::GDLffXmlSax__StopParsing);
-  RegisterPro(GDLffXmlSaxDesc,"UNPARSEDENTITYDECL",lib::GDLffXmlSax__UnparsedEntityDecl,2);
+  RegisterPro(GDLffXmlSaxDesc,"UNPARSEDENTITYDECL",lib::GDLffXmlSax__UnparsedEntityDecl,4);
   RegisterPro(GDLffXmlSaxDesc,"WARNING",lib::GDLffXmlSax__Warning,4);
   const string saxgetpropk[] = {"VALIDATION_MODE", "SCHEMA_CHECKING","PARSER_URI","PARSER_PUBLICID","PARSER_LOCATION","NAMESPACE_PREFIXES","FILENAME", KLISTEND};
   RegisterPro(GDLffXmlSaxDesc,"GETPROPERTY",lib::GDLffXmlSax__GetProperty,0,saxgetpropk);
-  const string saxsetpropk[] = {"NAMESPACE_PREFIXES","SCHEMA_CHECKING","VALIDATION_MODE", KLISTEND};
   RegisterPro(GDLffXmlSaxDesc,"SETPROPERTY",lib::GDLffXmlSax__SetProperty,0,saxsetpropk);
 #endif
 }

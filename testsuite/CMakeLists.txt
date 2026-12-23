@@ -84,6 +84,12 @@ endif()
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+  if(USE_XMLSAX_CURL)
+    add_test(NAME test_xmlsax_url
+      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_xmlsax_url.py" ${GDL_BINARY})
+    set_tests_properties(test_xmlsax_url PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
+      ENVIRONMENT "GDL_PATH=${BASE_SOURCE}/testsuite;GDL_STARTUP=;IDL_STARTUP=")
+  endif()
   add_test(NAME test_save_restore_offsets
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_save_restore_offsets.py" ${GDL_BINARY})
   set_tests_properties(test_save_restore_offsets PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120
