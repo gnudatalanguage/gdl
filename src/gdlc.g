@@ -329,6 +329,7 @@ translation_unit
 	unknownFunList.clear(); //clear previously used list of functions defined in a previous translation_unit
     SearchedRoutineFound=false;
     compileOpt=NONE; // reset compileOpt  
+    unsigned int mainOpt=NONE; // options given outside of the routines, only for $MAIN$ as in IDL
     retry:; 
     if (fussy<2) { //STRICTARR not given in the current PRO/FUN
       fussy=recovery?0:1;
@@ -354,9 +355,18 @@ translation_unit
                 if( SearchedRoutineFound) goto bailOut;
             }
         | common_block
+        | {compileOpt=mainOpt;} compile_opt
+            {
+                mainOpt=compileOpt;
+                compileOpt=NONE; // not for the next routine
+            }
         )* // optional - only main program is also ok
 
         ( 
+           {
+                compileOpt=mainOpt;
+                if( mainOpt & STRICTARR) {fussy=2; relaxed=false;}
+           }
            statement_list END! (end_unit)? 
         )? // $MAIN$ program
 
