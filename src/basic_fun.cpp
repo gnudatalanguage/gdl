@@ -4023,32 +4023,57 @@ unsigned int JSHash(const std::string& str)
   }
   //  servicing array_equal and also gdl_container::equals
 
-  bool array_equal_bool(BaseGDL* p0, BaseGDL* p1,
+bool array_equal_bool(BaseGDL* p0, BaseGDL* p1,
     bool notypeconv = false, bool not_equal = false,
-    bool quiet = true) {
+    bool quiet = true, bool different_lengths = false) {
 
     if (p0 == p1) return true;
     if (p0 == 0 or p1 == 0) return false;
+
     SizeT nEl0 = p0->N_Elements();
     SizeT nEl1 = p1->N_Elements();
 
-    // first case : arrays with differents size (>1)
-    if (nEl0 != nEl1 && nEl0 != 1 && nEl1 != 1)
-      return false;
+    Guard<BaseGDL> p0_guard;
+    Guard<BaseGDL> p1_guard;
+    Guard<BaseGDL> p0_common;
+    Guard<BaseGDL> p1_common;
 
-    // if one of input has only one element, it should NOt be an array
-    // ARRAY_EQUAL(1,[1,1]) True, ARRAY_EQUAL([1],[1,1]) False !!
-    if (nEl0 != nEl1) {
-      if (nEl0 == 1 && nEl1 != 1) {
-        if (!p0->StrictScalar()) return false;
-      }
-      if (nEl0 != 1 && nEl1 == 1) {
-        if (!p1->StrictScalar()) return false;
+    bool emptyCommon = false;
+
+    // Compare only the common elements when DIFFERENT_LENGTHS is set.
+    if (nEl0 != nEl1 && nEl0 != 1 && nEl1 != 1) {
+      if (!different_lengths)
+        return false;
+
+      SizeT nCommon = (nEl0 < nEl1) ? nEl0 : nEl1;
+
+      if (nCommon == 0) {
+        emptyCommon = true;
+      } else {
+        if (nEl0 > nCommon) {
+          BaseGDL* temp = p0->NewIxFrom(0, nCommon - 1);
+          p0_common.Reset(temp);
+          p0 = temp;
+        }
+
+        if (nEl1 > nCommon) {
+          BaseGDL* temp = p1->NewIxFrom(0, nCommon - 1);
+          p1_common.Reset(temp);
+          p1 = temp;
+        }
       }
     }
 
-    //cout << "pO "<< p0->Dim() << " p1 "<< p1->Dim() << endl;
-    //cout << "pO "<< p0->StrictScalar() << " p1 "<< p1->StrictScalar() << endl;
+	// Preserve existing scalar-versus-one-element-array behaviour.
+if (nEl0 != nEl1) {
+    if (nEl0 == 1 && nEl1 != 1) {
+        if (!p0->StrictScalar()) return false;
+    }
+    if (nEl0 != 1 && nEl1 == 1) {
+        if (!p1->StrictScalar()) return false;
+    }
+}
+
     DType aTy = p0->Type();
     DType bTy = p1->Type();
 
@@ -4057,40 +4082,49 @@ unsigned int JSHash(const std::string& str)
       throw GDLException("array_equal: inconvertable GDL_STRUCT");
     }
 
-    Guard<BaseGDL> p0_guard;
-    Guard<BaseGDL> p1_guard;
-
     if ((aTy == GDL_PTR and bTy == GDL_PTR) or
-      ( aTy == GDL_OBJ and bTy == GDL_OBJ)) {
+        (aTy == GDL_OBJ and bTy == GDL_OBJ)) {
+      if (emptyCommon) return true;
+
       Data_<SpDULong64>* p0t =
         static_cast<Data_<SpDULong64>*> (p0);
+
       if (not_equal) return p0t->ArrayNeverEqual(p1);
       else return p0t->ArrayEqual(p1);
+
     } else if (aTy == GDL_PTR or bTy == GDL_PTR) {
       if (quiet) return false;
       throw GDLException("array_equal: GDL_PTR only with PTR");
+
     } else if (aTy == GDL_OBJ or bTy == GDL_OBJ) {
       if (quiet) return false;
       throw GDLException("array_equal: GDL_OBJ only with OBJ");
+
     } else if (aTy != bTy) {
-      if (notypeconv) // NO_TYPECONV
+      if (notypeconv)
         return false;
       else {
         if (!ConvertableType(aTy) or !ConvertableType(bTy)) {
           if (quiet) return false;
           throw GDLException("array_equal: inconvertable type");
+
         } else if (DTypeOrder[aTy] >= DTypeOrder[bTy]) {
           p1 = p1->Convert2(aTy, BaseGDL::COPY);
           p1_guard.Reset(p1);
+
         } else {
           p0 = p0->Convert2(bTy, BaseGDL::COPY);
           p0_guard.Reset(p0);
         }
       }
     }
+
+    if (emptyCommon) return true;
+
     if (not_equal) return p0->ArrayNeverEqual(p1);
     else return p0->ArrayEqual(p1);
-  }
+}
+
 
   BaseGDL* array_equal(EnvT* e) {
     e->NParam(2);
@@ -4098,13 +4132,14 @@ unsigned int JSHash(const std::string& str)
     static int notypeconvIx = e->KeywordIx("NO_TYPECONV");
     static int notequalIx = e->KeywordIx("NOT_EQUAL");
     static int quietIx = e->KeywordIx("QUIET");
+	static int differentLengthsIx = e->KeywordIx("DIFFERENT_LENGTHS");
     //  if(trace_me) cout << " array=? ";
     BaseGDL* p0 = e->GetParDefined(0);
     BaseGDL* p1 = e->GetParDefined(1);
 
-    bool result = array_equal_bool(p0, p1,
-      e->KeywordSet(notypeconvIx), e->KeywordSet(notequalIx),
-      e->KeywordSet(quietIx));
+	bool result = array_equal_bool(p0, p1,
+    e->KeywordSet(notypeconvIx), e->KeywordSet(notequalIx),
+    e->KeywordSet(quietIx), e->KeywordSet(differentLengthsIx));
     //   if(trace_me) cout << result<< endl;
     return new DByteGDL(result ? 1 : 0);
   }
