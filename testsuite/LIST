@@ -111,6 +111,7 @@ test_get_lun.pro
 test_gh00178.pro
 test_gh00716.pro
 test_grib.pro
+test_handle.pro
 test_hash.pro
 test_hdf_sd_rank.pro
 test_help.pro
