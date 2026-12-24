@@ -515,7 +515,7 @@ std::cout << "-- <ObjHeapVar" << id << ">" << std::endl;
 		if( it != objHeap.end()) 
 		    { 
 		       if( (*it).second.Dec() and (*it).second.IsEnabledGC() &&
-                           (!deferredCleanupException || std::uncaught_exception()))
+                           (!deferredCleanupException || std::uncaught_exceptions() > 0))
 			   {
 #ifdef GDL_DEBUG_HEAP
 			       std::cout << "Out of scope (garbage collected): <ObjHeapVar" << id 
@@ -525,7 +525,7 @@ std::cout << "-- <ObjHeapVar" << id << ">" << std::endl;
 					 << std::endl; 
 #endif
                                // CLEANUP may run inside a noexcept destructor.
-                               const bool unwinding = std::uncaught_exception();
+                               const bool unwinding = std::uncaught_exceptions() > 0;
                                try {
                                    callStack.back()->ObjCleanup( id);
                                }
