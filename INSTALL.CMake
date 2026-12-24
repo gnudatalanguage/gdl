@@ -1,5 +1,8 @@
-GDL requires CMake 3.13.3 or newer, a C/C++ compiler, and its development
-library dependencies. Initialize submodules with git submodule update --init.
+GDL requires CMake 3.13.3 or newer, a C compiler, a C++ compiler and standard
+library with C++17 support, and the development files for its dependencies.
+The build uses C++17 unless CMAKE_CXX_STANDARD specifies a newer standard.
+
+Initialize submodules with git submodule update --init.
 Separate build directories are recommended so one checkout can serve multiple
 independent builds. In-source builds remain supported for existing workflows
 and CI; CMake emits a warning when the source and build directories are the same.
