@@ -158,6 +158,7 @@ endif(NOT WIN32)
 set(OPENMP ON CACHE BOOL "GDL: Enable OpenMP ?")
 
 # Third party libraries
+option(USE_SYSTEM_DSFMT "Use an installed dSFMT library instead of the bundled copy" OFF)
 set(JASPERDIR "" CACHE PATH "GDL: Specify the JasPer directory tree")
 set(JPEGDIR "" CACHE PATH "GDL: Specify the JPEG directory tree")
 set(SZIPDIR "" CACHE PATH "GDL: Specify the SZip directory tree")

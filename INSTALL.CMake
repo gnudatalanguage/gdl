@@ -4,6 +4,13 @@ Separate build directories are recommended so one checkout can serve multiple
 independent builds. In-source builds remain supported for existing workflows
 and CI; CMake emits a warning when the source and build directories are the same.
 
+GDL builds the bundled dSFMT by default. To use an installed dSFMT built with
+MEXP 19937, pass -DUSE_SYSTEM_DSFMT=ON to CMake. For nonstandard locations,
+set DSFMT_INCLUDE_DIR to the directory containing dSFMT.h and DSFMT_LIBRARY
+to the full library path. CMake runs a small initialization test to verify
+the compiled exponent. Cross builds can use CMAKE_CROSSCOMPILING_EMULATOR
+to run this test.
+
 Using the build helper
 ----------------------
 Run the script from the directory that should hold the build:
