@@ -134,13 +134,6 @@ namespace lib
             }
 
             Close();
-            verNum_ = head.tiff_version;
-
-            union { uint16_t w; uint8_t b[2]; } u = { 0xBEEF };
-            static bool big = (u.b[0] == 0xBE && u.b[1] == 0xEF);
-
-            if(head.tiff_magic == TIFF_BIGENDIAN && !big)
-                TIFFSwabShort(&verNum_);
 
             #ifdef USE_GEOTIFF
             tiff_.reset(XTIFFOpen(file, mode));
@@ -154,6 +147,10 @@ namespace lib
             tiff_.reset(TIFFOpen(file, mode));
             if (!tiff_) return false;
             #endif
+
+            // The header was read as is; swap it if the file has the other byte order.
+            verNum_ = head.tiff_version;
+            if (TIFFIsByteSwapped(tiff_.get())) TIFFSwabShort(&verNum_);
 
             while(TIFFReadDirectory(tiff_.get())) nDirs_++;
             TIFFSetDirectory(tiff_.get(), 0);
