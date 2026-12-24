@@ -36,6 +36,7 @@
 #include <cassert>
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <memory>
 #include <type_traits>
 
@@ -3385,6 +3386,9 @@ void InsertShared( ElementsT<Ty> dst, ElementsT<Ty> src, const AllIxStridedT& bl
       if( saved)
         {
           std::copy_n( src.data + from, len, saved.get());
+          // The compiler cannot see that both rows may map the same bytes.
+          // Without this fence, Clang can bypass the saved row.
+          std::atomic_signal_fence( std::memory_order_seq_cst);
           std::copy_n( saved.get(), len, dst.data + to);
         }
       else if( to != from)
