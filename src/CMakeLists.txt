@@ -50,7 +50,6 @@ dialog.cpp
 dinterpreter.cpp
 dnode.cpp
 dpro.cpp
-dSFMT/dSFMT.c
 dstructdesc.cpp
 dstructfactory.cxx
 dstructgdl.cpp
@@ -264,6 +263,42 @@ else(PYTHON_MODULE) #GDL.so
 #   set_target_properties(gdl PROPERTIES CXX_VISIBILITY_PRESET hidden)
 #   set_target_properties(gdl PROPERTIES C_VISIBILITY_PRESET hidden)
 endif(PYTHON_MODULE)
+
+if(USE_SYSTEM_DSFMT)
+    find_path(DSFMT_INCLUDE_DIR dSFMT.h PATH_SUFFIXES dSFMT)
+    find_library(DSFMT_LIBRARY NAMES dSFMT-19937 dSFMT)
+    if(NOT DSFMT_INCLUDE_DIR OR NOT DSFMT_LIBRARY)
+        message(FATAL_ERROR "USE_SYSTEM_DSFMT requires the dSFMT headers and library (MEXP 19937)")
+    endif()
+    include(CMakePushCheckState)
+    include(CheckCSourceRuns)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_INCLUDES "${DSFMT_INCLUDE_DIR}")
+    set(CMAKE_REQUIRED_LIBRARIES "${DSFMT_LIBRARY}")
+    # Initialization checks the caller's MEXP against the compiled library.
+    # Recheck in case the library was replaced or the selection changed.
+    unset(DSFMT_MEXP_19937 CACHE)
+    check_c_source_runs([=[
+        #define DSFMT_MEXP 19937
+        #include <dSFMT.h>
+        int main(void) {
+            dsfmt_t state;
+            dsfmt_init_gen_rand(&state, 1);
+            return 0;
+        }
+    ]=] DSFMT_MEXP_19937)
+    cmake_pop_check_state()
+    if(NOT DSFMT_MEXP_19937 STREQUAL "1")
+        message(FATAL_ERROR "Could not verify DSFMT_MEXP=19937 for ${DSFMT_LIBRARY}. "
+                            "Select a compatible DSFMT_LIBRARY or use -DUSE_SYSTEM_DSFMT=OFF.")
+    endif()
+    message(STATUS "Found dSFMT: ${DSFMT_LIBRARY} (headers: ${DSFMT_INCLUDE_DIR}, MEXP 19937)")
+    target_include_directories(gdl PRIVATE ${DSFMT_INCLUDE_DIR})
+    target_link_libraries(gdl ${DSFMT_LIBRARY})
+else()
+    target_include_directories(gdl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/dSFMT)
+    target_sources(gdl PRIVATE dSFMT/dSFMT.c)
+endif()
 
 add_dependencies(gdl plplot antlr whereami) # be sure that antlr is built before gdl
 target_link_libraries(gdl plplot antlr whereami) # link antlr against gdl. added librt for mmap (unix only, not osx, apparently)

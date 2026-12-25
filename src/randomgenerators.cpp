@@ -55,10 +55,8 @@ namespace lib {
    */
 
 
-  // following is the default version that uses the dSFMT algo, with further parallelisation using their jump function
-#include "dSFMT/dSFMT.h"
-#include "dSFMT/dSFMT-params.h"
-#include "dSFMT/dSFMT-common.h"
+#define DSFMT_MEXP 19937
+#include <dSFMT.h>
 
 #define GSL_M_E  2.7182818284590452354 /* e */
 
@@ -468,7 +466,14 @@ namespace lib {
 
   int random_dlong(DLong* res, dsfmt_state state, SizeT nEl)
   {
-    for (SizeT i = 0; i < nEl; ++i) res[i] = dsfmt_genrand_int31(state.r[0]); //int31 as in [0..2^31-1] 
+    // Reject values with the sign bit set to preserve the seeded sequence.
+    for (SizeT i = 0; i < nEl; ++i) {
+      uint32_t value;
+      do {
+        value = dsfmt_genrand_uint32(state.r[0]);
+      } while (value > INT32_MAX);
+      res[i] = value;
+    }
     return 0;
   }
 
