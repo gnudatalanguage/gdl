@@ -24,6 +24,9 @@
 
 #include "gsl_fun.hpp"
 
+#include <algorithm>
+#include <cstring>
+
 #ifdef _MSC_VER
 #include "gtdhelper.hpp" //for gettimeofday()
 #else
@@ -478,25 +481,22 @@ namespace lib {
     return 0;
   }  
   
-  void set_random_state(dsfmt_t *dsfmt_mem, const DULong64* seedState, const int pos)
-  {
-    uint64_t *psfmt64 = (uint64_t*) &(dsfmt_mem->status[0].u[0]);
-    for (int k = 0; k < DSFMT_N64; ++k) psfmt64[k] = seedState[k];
-    dsfmt_mem->idx = pos;
-  }
+  // The seed and cursor precede the entire status array, including its final
+  // 128-bit recurrence value used by dsfmt_gen_rand_all() on each refill.
+  constexpr SizeT dsfmt_seed_length = 2 + 2 * (DSFMT_N + 1);
+  constexpr SizeT dsfmt_legacy_seed_length = 2 + DSFMT_N64;
+  static_assert(sizeof(dsfmt_t::status) == (dsfmt_seed_length - 2) * sizeof(DULong64),
+                "the seed array must hold the whole dSFMT status array");
 
-  //same as parallel version, but just with 1 thread
   void get_random_state(EnvT* e, dsfmt_state state, const DULong seed)
   {
     if (e->GlobalPar(0)) {
-      DULong64GDL* ret = new DULong64GDL(dimension(1+(DSFMT_N64+1)*1), BaseGDL::NOZERO);
-      DULong64* newstate = (DULong64*) (ret->DataAddr());
-      long k=0;
-      newstate[k++] = seed;
-      newstate[k++] = state.r[0]->idx;
-      uint64_t *psfmt64 = &(state.r[0]->status[0].u[0]);
-      for (int j = 0; j < DSFMT_N64; ++j) newstate[k++] = psfmt64[j];
-      e->SetPar(0, ret);
+      const dsfmt_t& rng = *state.r[0];
+      auto* saved = new DULong64GDL(dimension(dsfmt_seed_length), BaseGDL::NOZERO);
+      (*saved)[0] = seed;
+      (*saved)[1] = rng.idx;
+      std::memcpy(&(*saved)[2], rng.status, sizeof(rng.status));
+      e->SetPar(0, saved);
     }
   }
 
@@ -565,52 +565,27 @@ namespace lib {
     if (nParam > 1) arr(e, dim, 1);
 
     DULong seed;
-    bool initialized=false;
-
     BaseGDL* p0 = e->GetPar(0);
-    bool isAnull = NullGDL::IsNULLorNullGDL(p0);
-    if (!isAnull) { //something is passed
-      // IDL does not check that the seed sequence has been changed: as long as it is a 628 element Ulong, it takes it
-      // and use it as the current sequence (try with "all zeroes").
-      // for us, a valid seed sequence is the content of dsfmt_mem.r, i.e, (DSFMT_N64+1)*maxNumberOfThreads(), 
-      // plus the memory of the initial seed value.
-      if (p0->Type() == GDL_ULONG64) { //good chances we have here a genuine dSFMT seed!
-        DULong64GDL* p0L = e->IfDefGetParAs< DULong64GDL>(0);
-        if (p0L->N_Elements() == 1 + (DSFMT_N64 + 1) *1 ) {
-          long k = 0;
-          seed = (*p0L)[k++]; //hopefully it is always compatible with an unisgned int32 as result of a saved previous seed.
-          int pos = (*p0L)[k++];
-          DULong64 sequence[DSFMT_N64];
-          for (int i = 0; i < DSFMT_N64; ++i) sequence[i] = (*p0L)[k++];
-          set_random_state(dsfmt_mem.r[0], sequence, pos); //initialize each thread seed 
-          initialized=true;
-        } else { // not a seed sequence: take first value as 32 bit UNsigned integer (for dSFMT compatibility).
-          DULongGDL* p02L = e->IfDefGetParAs< DULongGDL>(0);
-          if (p02L->N_Elements() > 0) {
-            seed = (*p02L)[0];
-            //this initialize all the maxNumberOfThreads() parallel states, as a new seed has been given.
-            init_seeds(dsfmt_mem, seed);
-            initialized=true;
-          }
-        }
-      } else { // not a seed sequence: take first value as 32 bit UNsigned integer (for dSFMT compatibility).
-        DULongGDL* p0L = e->IfDefGetParAs< DULongGDL>(0);
-        if (p0L->N_Elements() > 0) {
-          seed = (*p0L)[0];
-          //this initialize all the maxNumberOfThreads() parallel states, as a new seed has been given.
-          init_seeds(dsfmt_mem, seed);
-          initialized=true;
-        }
-      }
-    }
-    if (!initialized) { //initialze with something (/dev/urandom? no: idl uses systime:
+    if (NullGDL::IsNULLorNullGDL(p0) || p0->N_Elements() == 0) {
       struct timeval tval;
       struct timezone tzone;
       gettimeofday(&tval, &tzone);
       long long int tt = tval.tv_sec * 1e6 + tval.tv_usec; // time in UTC microseconds
-      seed = (tt);
+      seed = tt;
       init_seeds(dsfmt_mem, seed);
-      initialized=true;
+    } else if (p0->Type() == GDL_ULONG64 && p0->N_Elements() == dsfmt_seed_length) {
+      const auto& saved = *static_cast<const DULong64GDL*>(p0);
+      dsfmt_t& rng = *dsfmt_mem.r[0];
+      seed = static_cast<DULong>(saved[0]);
+      // An exhausted block is refilled on the next draw.
+      rng.idx = static_cast<int>(std::min<DULong64>(saved[1], DSFMT_N64));
+      std::memcpy(rng.status, &saved[2], sizeof(rng.status));
+    } else {
+      if (p0->Type() == GDL_ULONG64 && p0->N_Elements() == dsfmt_legacy_seed_length)
+        e->Throw("Incomplete legacy dSFMT state. To replay from the beginning, "
+                 "use the original scalar seed in SEED[0].");
+      seed = (*e->GetParAs<DULongGDL>(0))[0];
+      init_seeds(dsfmt_mem, seed);
     }
 
     if (e->KeywordSet(LONGIx)) {
