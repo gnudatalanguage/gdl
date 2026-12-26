@@ -15,6 +15,7 @@
  *                                                                         *
  ***************************************************************************/
 
+#include <cfenv>
 #include <memory>
 #include "dinterpreter.hpp"
 #include "prognodeexpr.hpp"
@@ -691,19 +692,27 @@ ProgNodeP ProgNode::NewProgNode( const RefDNode& refNode)
       }
     case GDLTokenTypes::ARRAYDEF_GENERALIZED_INDGEN:
       {
-	ARRAYDEF_GENERALIZED_INDGENNode* c = new ARRAYDEF_GENERALIZED_INDGENNode( refNode);
-	if( !c->ConstantArray()) return c;
+        auto node = std::make_unique<ARRAYDEF_GENERALIZED_INDGENNode>(refNode);
+        if (!node->ConstantArray()) return node.release();
 
-	Guard< ARRAYDEF_GENERALIZED_INDGENNode> guard( c);
+        // Errors and CHECK_MATH flags belong to the execution of this expression.
+        std::fenv_t saved;
+        if (std::feholdexcept(&saved) != 0) return node.release();
+        GDLGuard<const std::fenv_t, int> restore(&saved, std::fesetenv);
+        std::unique_ptr<BaseGDL, decltype(&GDLDelete)> data(nullptr, GDLDelete);
+        try {
+          // A failed STRING conversion must warn only when execution reaches it.
+          data.reset(node->Eval(BaseGDL::COPY_THROWIOERROR));
+        } catch (const GDLException&) {
+          return node.release();
+        }
+        if (std::fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW))
+          return node.release();
 
-	BaseGDL* cData = c->Eval();
-
-	ProgNodeP cN = new CONSTANTNode( c->StealNextSibling(), cData);
-	cN->lineNumber = refNode->getLine();
-        cN->setText( "[c1:c2:c3]");
-
-	return cN;
-
+        ProgNodeP constant = new CONSTANTNode(node->StealNextSibling(), data.release());
+        constant->lineNumber = refNode->getLine();
+        constant->setText("[c1:c2:c3]");
+        return constant;
       }
   case GDLTokenTypes::ARRAYDEF:
       {

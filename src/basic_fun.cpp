@@ -68,6 +68,7 @@ extern "C" char **environ;
 //#include "nullgdl.hpp"
 #include "envt.hpp"
 #include "dinterpreter.hpp"
+#include "indgen.hpp"
 #include "basic_pro.hpp"
 #include "base64.hpp"
 #include "gdlfpexceptions.hpp"
@@ -959,310 +960,64 @@ namespace lib {
     return ret_guard.release();
   }
   
-  BaseGDL* do_uindgen(dimension dim, DDouble off, DDouble inc) {
-      //idl uses a size superior if necessary
-    DLong64 max = off + dim.NDimElementsConst() * inc;
-    DLong64 min = off;
-    if (max < min) {
-      min = max;
-      max = off;
-    }
-    if (min < std::numeric_limits<DUInt>::min() || max > std::numeric_limits<DUInt>::max()) { 
-      DULongGDL* iGen = new DULongGDL(dim, BaseGDL::INDGEN, off, inc);
-      return iGen->Convert2(GDL_UINT);
-    } else {
-      return new DUIntGDL(dim, BaseGDL::INDGEN, off, inc);
-    }
-  }
-  BaseGDL* do_lindgen(dimension dim, DDouble off, DDouble inc) {
-    //idl uses a size superior if necessary
-    DLong64 max=off+dim.NDimElementsConst()*inc;
-    DLong64 min=off;
-    if (max < min) { min=max; max=off;}
-    if (min < std::numeric_limits<DLong>::min() || max > std::numeric_limits<DLong>::max() ) {
-      DLong64GDL* iGen = new DLong64GDL(dim, BaseGDL::INDGEN, off, inc);
-      return iGen->Convert2(GDL_LONG);
-    } else {
-      return new DLongGDL(dim, BaseGDL::INDGEN, off, inc);
-    }
-  }
+  // libinit.cpp lists START and INCREMENT first for every *INDGEN function.
+  constexpr int startKw = 0, incrementKw = 1;
 
-  BaseGDL* do_indgen(dimension dim, DDouble off, DDouble inc) {
-      //idl uses a size superior if necessary
-    DLong64 max = off + dim.NDimElementsConst() * inc;
-    DLong64 min = off;
-    if (max < min) {
-      min = max;
-      max = off;
-    }
-    if (min < std::numeric_limits<DLong>::min() || max > std::numeric_limits<DLong>::max()) {   //and NOT numeric_limits<DInt> !! verified.
-      DLong64GDL* iGen = new DLong64GDL(dim, BaseGDL::INDGEN, off, inc);
-      return iGen->Convert2(GDL_INT);
-    } else {
-      return new DIntGDL(dim, BaseGDL::INDGEN, off, inc);
-    }
-  }  
-  BaseGDL* do_bindgen(dimension dim, DDouble off, DDouble inc) {
-    //idl uses a size superior if necessary
-    DLong64 max = off + dim.NDimElementsConst() * inc;
-    DLong64 min = off;
-    if (max < min) {
-      min = max;
-      max = off;
-    }
-    if (min < std::numeric_limits<DUInt>::min() || max > std::numeric_limits<DUInt>::max()) {
-      DULongGDL* iGen = new DULongGDL(dim, BaseGDL::INDGEN, off, inc);
-      return iGen->Convert2(GDL_BYTE);
-    } else {
-      return new DByteGDL(dim, BaseGDL::INDGEN, off, inc);
-    }
-  }
-  BaseGDL* do_sindgen(dimension dim, DDouble off, DDouble inc) {
-    //idl uses a size superior if necessary
-    DLong64 max = off + dim.NDimElementsConst() * inc;
-    DLong64 min = off;
-    if (max < min) {
-      min = max;
-      max = off;
-    }
-    if (min < std::numeric_limits<DLong>::min() || max > std::numeric_limits<DLong>::max()) {
-      DLong64GDL* iGen = new DLong64GDL(dim, BaseGDL::INDGEN, off, inc);
-      return iGen->Convert2(GDL_STRING);
-    } else {
-      DLongGDL* iGen = new DLongGDL(dim, BaseGDL::INDGEN, off, inc);
-      return iGen->Convert2(GDL_STRING);
-    }
-  }
-  
-
-  
-  BaseGDL* bindgen(EnvT* e) {
+  static std::unique_ptr<BaseGDL> indexArray(EnvT* e, DLong type) {
     dimension dim;
-    DDouble off = 0, inc = 1;
     arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return do_bindgen(dim, off, inc);
+    DDouble first = 0, step = 1;
+    e->AssureDoubleScalarKWIfPresent(startKw, first);
+    e->AssureDoubleScalarKWIfPresent(incrementKw, step);
+    switch (type) {
+    case GDL_BYTE: return std::make_unique<DByteGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_INT: return std::make_unique<DIntGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_UINT: return std::make_unique<DUIntGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_LONG: return std::make_unique<DLongGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_ULONG: return std::make_unique<DULongGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_LONG64: return std::make_unique<DLong64GDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_ULONG64: return std::make_unique<DULong64GDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_FLOAT: return std::make_unique<DFloatGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_DOUBLE: return std::make_unique<DDoubleGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_COMPLEX: return std::make_unique<DComplexGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_COMPLEXDBL: return std::make_unique<DComplexDblGDL>(dim, BaseGDL::INDGEN, first, step);
+    case GDL_STRING: return gdl::stringIndices(dim, first, step);
+    default:
+      e->Throw("Invalid type code specified.");
+      return nullptr;
+    }
   }
 
   BaseGDL* indgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    DType type = GDL_INT;
+    // A later type keyword wins; TYPE wins over all of them.
+    static const struct { int ix; DLong type; } typeKeywords[] = {
+      {e->KeywordIx("BYTE"), GDL_BYTE}, {e->KeywordIx("COMPLEX"), GDL_COMPLEX},
+      {e->KeywordIx("DCOMPLEX"), GDL_COMPLEXDBL}, {e->KeywordIx("DOUBLE"), GDL_DOUBLE},
+      {e->KeywordIx("FLOAT"), GDL_FLOAT}, {e->KeywordIx("L64"), GDL_LONG64},
+      {e->KeywordIx("LONG"), GDL_LONG}, {e->KeywordIx("STRING"), GDL_STRING},
+      {e->KeywordIx("UINT"), GDL_UINT}, {e->KeywordIx("UL64"), GDL_ULONG64},
+      {e->KeywordIx("ULONG"), GDL_ULONG}};
+    static const int typeIx = e->KeywordIx("TYPE");
 
-    static int kwIx1 = e->KeywordIx("BYTE");
-    if (e->KeywordSet(kwIx1)) {
-      type = GDL_BYTE;
-    }
-
-    static int kwIx2 = e->KeywordIx("COMPLEX");
-    if (e->KeywordSet(kwIx2)) {
-      type = GDL_COMPLEX;
-    }
-
-    static int kwIx3 = e->KeywordIx("DCOMPLEX");
-    if (e->KeywordSet(kwIx3)) {
-      type = GDL_COMPLEXDBL;
-    }
-
-    static int kwIx4 = e->KeywordIx("DOUBLE");
-    if (e->KeywordSet(kwIx4)) {
-      type = GDL_DOUBLE;
-    }
-
-    static int kwIx5 = e->KeywordIx("FLOAT");
-    if (e->KeywordSet(kwIx5)) {
-      type = GDL_FLOAT;
-    }
-
-    static int kwIx6 = e->KeywordIx("L64");
-    if (e->KeywordSet(kwIx6)) {
-      type = GDL_LONG64;
-    }
-
-    static int kwIx7 = e->KeywordIx("LONG");
-    if (e->KeywordSet(kwIx7)) {
-      type = GDL_LONG;
-    }
-
-    static int kwIx8 = e->KeywordIx("STRING");
-    if (e->KeywordSet(kwIx8)) {
-      type = GDL_STRING;
-    }
-
-    static int kwIx9 = e->KeywordIx("UINT");
-    if (e->KeywordSet(kwIx9)) {
-      type = GDL_UINT;
-    }
-
-    static int kwIx10 = e->KeywordIx("UL64");
-    if (e->KeywordSet(kwIx10)) {
-      type = GDL_ULONG64;
-    }
-
-    static int kwIx11 = e->KeywordIx("ULONG");
-    if (e->KeywordSet(kwIx11)) {
-      type = GDL_ULONG;
-    }
-
-    // Seeing if the user passed in a TYPE code
-    static int kwIx12 = e->KeywordIx("TYPE");
-    if (e->KeywordPresent(kwIx12)) {
-      DLong temp_long;
-      e->AssureLongScalarKW(kwIx12, temp_long);
-      type = static_cast<DType> (temp_long);
-    }
-
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-
-    switch (type) {
-    case GDL_INT: return do_indgen(dim, off, inc);
-    case GDL_BYTE: return do_bindgen(dim,off,inc);
-    case GDL_COMPLEX: return new DComplexGDL(dim, BaseGDL::INDGEN, off, inc);
-    case GDL_COMPLEXDBL: return new DComplexDblGDL(dim, BaseGDL::INDGEN, off, inc);
-    case GDL_DOUBLE: return new DDoubleGDL(dim, BaseGDL::INDGEN, off, inc);
-    case GDL_FLOAT: return new DFloatGDL(dim, BaseGDL::INDGEN, off, inc);
-    case GDL_LONG64: return new DLong64GDL(dim, BaseGDL::INDGEN, off, inc);
-    case GDL_LONG: return do_lindgen(dim, off, inc);
-    case GDL_STRING: return do_sindgen(dim, off, inc);
-    case GDL_UINT: return do_uindgen(dim,off,inc);
-    case GDL_ULONG64: return new DULong64GDL(dim, BaseGDL::INDGEN, off, inc);
-    case GDL_ULONG: return new DULongGDL(dim, BaseGDL::INDGEN, off, inc);
-    default:
-      e->Throw("Invalid type code specified.");
-      break;
-    }
-    assert(false);
-    return NULL;
+    DLong type = GDL_INT;
+    for (const auto& keyword : typeKeywords)
+      if (e->KeywordSet(keyword.ix)) type = keyword.type;
+    if (e->KeywordPresent(typeIx))
+      e->AssureLongScalarKW(typeIx, type);
+    return indexArray(e, type).release();
   }
 
-  BaseGDL* uindgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return do_uindgen(dim,off,inc);
-  }
-
-  BaseGDL* sindgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return do_sindgen(dim, off, inc);
-  }
-
-  BaseGDL* lindgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return do_lindgen(dim, off, inc);
-  }
-
-  BaseGDL* ulindgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return new DULongGDL(dim, BaseGDL::INDGEN, off, inc);
-  }
-
-  BaseGDL* l64indgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return new DLong64GDL(dim, BaseGDL::INDGEN, off, inc);
-  }
-
-  BaseGDL* ul64indgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return new DULong64GDL(dim, BaseGDL::INDGEN, off, inc);
-  }
-
-  BaseGDL* findgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return new DFloatGDL(dim, BaseGDL::INDGEN, off, inc);
-  }
-
-  BaseGDL* dindgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return new DDoubleGDL(dim, BaseGDL::INDGEN, off, inc);
-  }
-
-  BaseGDL* cindgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return new DComplexGDL(dim, BaseGDL::INDGEN, off, inc);
-  }
-
-  BaseGDL* dcindgen(EnvT* e) {
-    dimension dim;
-    DDouble off = 0, inc = 1;
-    arr(e, dim);
-    if (dim[0] == 0)
-      throw GDLException("Array dimensions must be greater than 0");
-
-    e->AssureDoubleScalarKWIfPresent(0, off);
-    e->AssureDoubleScalarKWIfPresent(1, inc);
-    return new DComplexDblGDL(dim, BaseGDL::INDGEN, off, inc);
-  }
+  BaseGDL* bindgen(EnvT* e) { return indexArray(e, GDL_BYTE).release(); }
+  BaseGDL* uindgen(EnvT* e) { return indexArray(e, GDL_UINT).release(); }
+  BaseGDL* sindgen(EnvT* e) { return indexArray(e, GDL_STRING).release(); }
+  BaseGDL* lindgen(EnvT* e) { return indexArray(e, GDL_LONG).release(); }
+  BaseGDL* ulindgen(EnvT* e) { return indexArray(e, GDL_ULONG).release(); }
+  BaseGDL* l64indgen(EnvT* e) { return indexArray(e, GDL_LONG64).release(); }
+  BaseGDL* ul64indgen(EnvT* e) { return indexArray(e, GDL_ULONG64).release(); }
+  BaseGDL* findgen(EnvT* e) { return indexArray(e, GDL_FLOAT).release(); }
+  BaseGDL* dindgen(EnvT* e) { return indexArray(e, GDL_DOUBLE).release(); }
+  BaseGDL* cindgen(EnvT* e) { return indexArray(e, GDL_COMPLEX).release(); }
+  BaseGDL* dcindgen(EnvT* e) { return indexArray(e, GDL_COMPLEXDBL).release(); }
 
   // only called from CALL_FUNCTION
   // otherwise done directly in FCALL_LIB_N_ELEMENTSNode::Eval();

@@ -17,11 +17,16 @@ email                : m_schellens@users.sf.net
 
 #include "includefirst.hpp"
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <limits>
 #include <memory>
 
 #include "prognodeexpr.hpp"
 
 #include "dinterpreter.hpp"
+#include "indgen.hpp"
 
 using namespace std;
 
@@ -376,35 +381,104 @@ BaseGDL* ARRAYDEFNode::Eval()
   return res;
 }
 
-BaseGDL* ARRAYDEF_GENERALIZED_INDGENNode::Eval()
+namespace {
+
+struct RangeOperands {
+  BaseGDL& start;
+  BaseGDL& end;
+  BaseGDL* increment;
+  BaseGDL::Convert2Mode mode;
+};
+
+template<typename T>
+typename T::Ty rangeScalar(BaseGDL& value, BaseGDL::Convert2Mode mode) {
+  if (value.Type() == T::t) return static_cast<T&>(value)[0];
+  std::unique_ptr<T> converted(static_cast<T*>(value.Convert2(T::t, mode)));
+  return (*converted)[0];
+}
+
+template<typename Array>
+constexpr SizeT maxRangeElements = std::numeric_limits<std::ptrdiff_t>::max() / sizeof(typename Array::Ty);
+
+// Operands are converted to the counting type (FLOAT for FLOAT and COMPLEX
+// ranges) directly, without a detour through DOUBLE.
+template<typename RealGDL>
+struct RealRange {
+  typename RealGDL::Ty first, step;
+  SizeT count;
+};
+
+template<typename RealGDL, typename Array>
+RealRange<RealGDL> realRange(const RangeOperands& operands) {
+  using Real = typename RealGDL::Ty;
+  const Real first = rangeScalar<RealGDL>(operands.start, operands.mode);
+  const Real last = rangeScalar<RealGDL>(operands.end, operands.mode);
+  const Real step = operands.increment ? rangeScalar<RealGDL>(*operands.increment, operands.mode)
+                                       : static_cast<Real>(last < first ? -1 : 1);
+  // The 1e-6 step allowance is specific to floating-point and STRING ranges.
+  const Real allowance = Array::IS_INTEGER ? 0 : static_cast<Real>(1e-6);
+  return {first, step, gdl::rangeSize(first, last, step, maxRangeElements<Array>, allowance)};
+}
+
+template<typename Array>
+std::unique_ptr<BaseGDL> integerRange(const RangeOperands& operands) {
+  const auto range = realRange<DDoubleGDL, Array>(operands);
+  const dimension dim(range.count);
+  if (range.first == 0 && range.step == 1) return std::make_unique<Array>(dim, BaseGDL::INDGEN);
+  auto result = std::make_unique<Array>(dim, BaseGDL::NOZERO);
+  gdl::fillIntegerRange(*result, range.first, range.step);
+  return result;
+}
+
+template<typename Array, typename RealGDL>
+std::unique_ptr<BaseGDL> floatingRange(const RangeOperands& operands) {
+  const auto range = realRange<RealGDL, Array>(operands);
+  return std::make_unique<Array>(dimension(range.count), BaseGDL::INDGEN, range.first, range.step);
+}
+
+// GDLDelete preserves !NULL and handles shared memory and release callbacks.
+struct GDLDeleter {
+  void operator()(BaseGDL* value) const { GDLDelete(value); }
+};
+using OperandPtr = std::unique_ptr<BaseGDL, GDLDeleter>;
+}
+
+BaseGDL* ARRAYDEF_GENERALIZED_INDGENNode::Eval() {
+  return Eval(BaseGDL::COPY);
+}
+
+BaseGDL* ARRAYDEF_GENERALIZED_INDGENNode::Eval(BaseGDL::Convert2Mode mode)
 {
   // GDLInterpreter::
   DType cType = GDL_UNDEF; // conversion type
-  BaseGDL* cTypeData;
-  BaseGDL * val[3];
-  DDouble off, inc;
-  DLong64 sz; //must be signed fo further tests
+  BaseGDL* cTypeData = nullptr;
+  std::array<OperandPtr, 3> val;
+  const auto isNull = [](const OperandPtr& operand) { return operand.get() == NullGDL::GetSingleInstance(); };
   int i = 0;
 
   ProgNodeP _t = this->getFirstChild();
   //start,end,incr coded on 3 nodes. No more no less
-  while (_t != NULL && i < 3) {
+  while (_t != nullptr && i < 3) {
 
-    val[i] = _t->Eval(); //expr(_t);
+    val[i].reset(_t->Eval());
     _t = _t->getNextSibling();
 
+    if (isNull(val[i])) {
+      ++i;
+      continue;
+    }
     DType ty = val[i]->Type();
     if (ty == GDL_UNDEF) {
       throw GDLException(_t, "Variable is undefined: " +
-          ProgNode::interpreter->Name(val[i]), true, false);
+          ProgNode::interpreter->Name(val[i].get()), true, false);
     } else if (ty == GDL_STRUCT) { //never reached as language does not permit?
       throw GDLException(_t,
           "Struct expression not allowed in this context: " +
-          ProgNode::interpreter->Name(val[i]), true, false);
+          ProgNode::interpreter->Name(val[i].get()), true, false);
     }
     if (cType == GDL_UNDEF) {
       cType = ty;
-      cTypeData = val[i];
+      cTypeData = val[i].get();
     } else {
       if (cType != ty) {
         // update order if larger type (or types are equal)
@@ -417,7 +491,7 @@ BaseGDL* ARRAYDEF_GENERALIZED_INDGENNode::Eval()
           }
 
           cType = (cType == GDL_STRING) ? GDL_STRING : ty; //particularity: a string in creation  (a=['22':32.3:0.5]) makes a string array.
-          cTypeData = val[i];
+          cTypeData = val[i].get();
         } else if (DTypeOrder[cType] >= 100) // struct, ptr, object
         {
           throw
@@ -430,84 +504,34 @@ BaseGDL* ARRAYDEF_GENERALIZED_INDGENNode::Eval()
     SizeT rank = val[i]->Rank();
     
     if (rank > 1 || (rank==1 && val[i]->N_Elements() > 1)) throw GDLException(_t, "Expression must be a scalar or 1 element array in this context: " +
-          ProgNode::interpreter->Name(val[i]), true, false);
+          ProgNode::interpreter->Name(val[i].get()), true, false);
     i++;
   }
-  _t = this->getNextSibling();
-  if (i > 3 || i < 2) return NullGDL::GetSingleInstance();
-  // will handle [9:1] or [1:9]
-  bool autoInc = (i == 2);  
-  //compute n using type arith, not doubles, even if off & inc will be passed as doubles:
-  // behaviour could be simpler and *safer* if we created a specialized template like in:
-  // "new DxxxGDL(dim, BaseGDL::SELF_INDGEN, off, inc);"
+  if (i < 2) return NullGDL::GetSingleInstance();
+  if (std::any_of(val.begin(), val.end(), isNull)) return NullGDL::GetSingleInstance();
+  const RangeOperands operands{*val[0], *val[1], val[2].get(), mode};
   switch (cType) {
-  case GDL_COMPLEX:
-  case GDL_FLOAT:
-  {
-    DFloat    f_off = (*(static_cast<DFloatGDL*> (val[0]->Convert2(GDL_FLOAT))))[0]; off=f_off;
-    DFloat f_endval = (*(static_cast<DFloatGDL*> (val[1]->Convert2(GDL_FLOAT))))[0];
-    DFloat f_inc;
-    if (autoInc) {
-      f_inc = (f_endval > f_off)?1.0:-1.0;
-    } else f_inc = (*(static_cast<DFloatGDL*> (val[2]->Convert2(GDL_FLOAT))))[0];
-    inc=f_inc;
-    if (f_inc == 0) throw GDLException("Array creation stride must not be 0."); //test must be done here...
-    DFloat n_f = (f_endval - f_off) / f_inc +1.0;
-    sz = n_f;
+  case GDL_BYTE: return integerRange<DByteGDL>(operands).release();
+  case GDL_INT: return integerRange<DIntGDL>(operands).release();
+  case GDL_UINT: return integerRange<DUIntGDL>(operands).release();
+  case GDL_LONG: return integerRange<DLongGDL>(operands).release();
+  case GDL_ULONG: return integerRange<DULongGDL>(operands).release();
+  case GDL_LONG64: return integerRange<DLong64GDL>(operands).release();
+  case GDL_ULONG64: return integerRange<DULong64GDL>(operands).release();
+  case GDL_COMPLEX: return floatingRange<DComplexGDL, DFloatGDL>(operands).release();
+  case GDL_COMPLEXDBL: return floatingRange<DComplexDblGDL, DDoubleGDL>(operands).release();
+  case GDL_DOUBLE: return floatingRange<DDoubleGDL, DDoubleGDL>(operands).release();
+  case GDL_FLOAT: return floatingRange<DFloatGDL, DFloatGDL>(operands).release();
+  case GDL_STRING: {
+    const auto range = realRange<DDoubleGDL, DStringGDL>(operands);
+    return gdl::stringIndices(dimension(range.count), range.first, range.step).release();
   }
-    break;
-  case GDL_COMPLEXDBL:
-  case GDL_DOUBLE:
-  case GDL_STRING:
-  {
-    DDouble    d_off = (*(static_cast<DDoubleGDL*> (val[0]->Convert2(GDL_DOUBLE))))[0]; off=d_off;
-    DDouble d_endval = (*(static_cast<DDoubleGDL*> (val[1]->Convert2(GDL_DOUBLE))))[0];
-    DDouble d_inc;
-    if (autoInc) {
-      d_inc = (d_endval > d_off)?1.0:-1.0;
-    } else d_inc = (*(static_cast<DDoubleGDL*> (val[2]->Convert2(GDL_DOUBLE))))[0];
-    inc=d_inc;
-    if (d_inc == 0) throw GDLException("Array creation stride must not be 0.");
-    DFloat n_d = (d_endval - d_off) / d_inc +1.0;
-    sz = n_d;
+  default: {
+    const std::string typeName = cType == GDL_PTR ? "Ptr" : cType == GDL_OBJ ? "Object" : cTypeData->TypeStr();
+    throw GDLException(this, typeName + " expression not allowed in this context: " +
+                       ProgNode::interpreter->Name(cTypeData), true, false);
   }
-    break;
-  default:
-  {
-    DLong64    i_off = (*(static_cast<DLong64GDL*> (val[0]->Convert2(GDL_LONG64))))[0]; off=i_off;
-    DLong64 i_endval = (*(static_cast<DLong64GDL*> (val[1]->Convert2(GDL_LONG64))))[0];
-    DLong64    i_inc;
-    if (autoInc) {
-      i_inc = (i_endval > i_off)?1:-1;
-    } else i_inc = (*(static_cast<DLong64GDL*> (val[2]->Convert2(GDL_LONG64))))[0];
-    inc=i_inc; 
-    if (i_inc == 0) throw GDLException("Array creation stride must not be 0.");
-    sz = (i_endval - i_off) / i_inc +1;
   }
-    break;
-  }
-  if ( sz < 0) throw GDLException("Number of elements must be greater than 0.");
-  dimension dim(sz);
-  switch (cType) {
-  case GDL_INT: return new DIntGDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_BYTE: return new DByteGDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_COMPLEX: return new DComplexGDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_COMPLEXDBL: return new DComplexDblGDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_DOUBLE: return new DDoubleGDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_FLOAT: return new DFloatGDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_LONG64: return new DLong64GDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_LONG: return new DLongGDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_STRING:
-  {
-    DULongGDL* iGen = new DULongGDL(dim, BaseGDL::INDGEN, off, inc);
-    return iGen->Convert2(GDL_STRING);
-  }
-  case GDL_UINT: return new DUIntGDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_ULONG64: return new DULong64GDL(dim, BaseGDL::INDGEN, off, inc);
-  case GDL_ULONG: return new DULongGDL(dim, BaseGDL::INDGEN, off, inc);
-  default: break;
-  }
-  return NullGDL::GetSingleInstance();
 }
 
 BaseGDL* STRUCNode::Eval()
