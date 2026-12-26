@@ -86,60 +86,40 @@ if( index > upper)
 return index;
 }
 
-SizeT AllIxAllIndexedT::operator[]( SizeT i) const
-  {
-    assert( i < nIx);
-	
-    assert( dynamic_cast<ArrayIndexIndexed*>( (*ixList)[0]) != NULL);
-    SizeT resIndex = static_cast< ArrayIndexIndexed*>( (*ixList)[0])->GetIx( i);
-		
-    for( SizeT l=1; l < acRank; ++l)
-      {
-		assert( dynamic_cast<ArrayIndexIndexed*>( (*ixList)[l]) != NULL);
-		resIndex += static_cast< ArrayIndexIndexed*>( (*ixList)[l])->GetIx( i) * varStride[l];
-      }
-    return resIndex;
-  }
-SizeT AllIxAllIndexedT::InitSeqAccess()
-  {
-    seqIx = 0;
-    
-    assert( dynamic_cast<ArrayIndexIndexed*>( (*ixList)[0]) != NULL);
-    SizeT resIndex = static_cast< ArrayIndexIndexed*>( (*ixList)[0])->GetIx( 0 /*seqIx*/);
-		
-    for( SizeT l=1; l < acRank; ++l)
-      {
-		assert( dynamic_cast<ArrayIndexIndexed*>( (*ixList)[l]) != NULL);
-		resIndex += static_cast< ArrayIndexIndexed*>( (*ixList)[l])->GetIx( 0 /*seqIx*/) * varStride[l];
-      }
-    return resIndex;
-  }
-SizeT AllIxAllIndexedT::SeqAccess()
-  {
-    ++seqIx;
-    assert( seqIx < nIx);
-	
-    assert( dynamic_cast<ArrayIndexIndexed*>( (*ixList)[0]) != NULL);    
-    SizeT resIndex = static_cast< ArrayIndexIndexed*>( (*ixList)[0])->GetIx( seqIx);	
-    for( SizeT l=1; l < acRank; ++l)
-      {
-		assert( dynamic_cast<ArrayIndexIndexed*>( (*ixList)[l]) != NULL);
-		resIndex += static_cast< ArrayIndexIndexed*>( (*ixList)[l])->GetIx( seqIx) * varStride[l];
-      }
-    return resIndex;
-  }
+SizeT AllIxAllIndexedT::offsetAt(SizeT i) const
+{
+  assert(i < nIx);
+  SizeT offset = (*ix[0])[i];
+  for (SizeT l = 1; l < acRank; ++l)
+    offset += (*ix[l])[i] * varStride[l];
+  return offset;
+}
 
-	
-  
+SizeT AllIxAllIndexedT::operator[](SizeT i) const
+{
+  return offsetAt(i);
+}
+
+SizeT AllIxAllIndexedT::InitSeqAccess()
+{
+  seqIx = 0;
+  return offsetAt(seqIx);
+}
+
+SizeT AllIxAllIndexedT::SeqAccess()
+{
+  return offsetAt(++seqIx);
+}
+
 // Note: mixed indices can expand an array
 SizeT AllIxNewMultiT::operator[]( SizeT i) const
   {
     assert( i < nIx);
     
     SizeT resIndex = add;
-    if( (*ixList)[0]->Indexed())
+    if( ix[0] != nullptr)
       {
-		resIndex += static_cast< ArrayIndexIndexed*>((*ixList)[0])->GetIx( i %  nIterLimit[0]);
+		resIndex += (*ix[0])[ i %  nIterLimit[0]];
       }
     else
       {
@@ -150,9 +130,9 @@ SizeT AllIxNewMultiT::operator[]( SizeT i) const
 
     for( SizeT l=1; l < acRank; ++l)
     {
-		if( (*ixList)[l]->Indexed())
+		if( ix[l] != nullptr)
 		{
-			resIndex += static_cast< ArrayIndexIndexed*>( (*ixList)[l])->GetIx( (i / stride[l]) %  nIterLimit[l]) * varStride[l];
+			resIndex += (*ix[l])[ (i / stride[l]) %  nIterLimit[l]] * varStride[l];
 		}
 		else
 		{
@@ -173,16 +153,16 @@ SizeT AllIxNewMultiT::InitSeqAccess()
 	ix2 = add;
 	for( SizeT l=1; l < acRank; ++l)
 	{
-		if( (*ixList)[l]->Indexed())
+		if( ix[l] != nullptr)
 		{
-			ix2 += static_cast< ArrayIndexIndexed*>( (*ixList)[l])->GetIx( 0) * varStride[l];
+			ix2 += (*ix[l])[ 0] * varStride[l];
 		}
 	}
 
 	seqIx = ix2;
-	if( (*ixList)[0]->Indexed())
+	if( ix[0] != nullptr)
 	{
-		seqIx += static_cast< ArrayIndexIndexed*>((*ixList)[0])->GetIx( 0);
+		seqIx += (*ix[0])[ 0];
 	}
 
 	assert( seqIx == (*this)[seqIter+seqIter0]);
@@ -199,9 +179,9 @@ SizeT AllIxNewMultiT::SeqAccess()
 		ix2 = add;
 		for( SizeT l=1; l < acRank; ++l)
 			{
-				if( (*ixList)[l]->Indexed())
+				if( ix[l] != nullptr)
 				{
-					ix2 += static_cast< ArrayIndexIndexed*>( (*ixList)[l])->GetIx( (seqIter / stride[l]) %  nIterLimit[l]) * varStride[l];
+					ix2 += (*ix[l])[ (seqIter / stride[l]) %  nIterLimit[l]] * varStride[l];
 				}
 				else
 				{
@@ -210,17 +190,17 @@ SizeT AllIxNewMultiT::SeqAccess()
 				}
 			}
 		seqIx = ix2;
-		if( (*ixList)[0]->Indexed())
+		if( ix[0] != nullptr)
 		{
-			seqIx += static_cast< ArrayIndexIndexed*>((*ixList)[0])->GetIx( seqIter0);
+			seqIx += (*ix[0])[ seqIter0];
 		}
 		assert( seqIx == (*this)[seqIter+seqIter0]);
 		return seqIx;
 	}
 	seqIx = ix2;
-	if( (*ixList)[0]->Indexed())
+	if( ix[0] != nullptr)
 	{
-		seqIx += static_cast< ArrayIndexIndexed*>((*ixList)[0])->GetIx( seqIter0);
+		seqIx += (*ix[0])[ seqIter0];
 	}
 	else
 	{
@@ -241,9 +221,9 @@ SizeT AllIxNewMulti2DT::operator[]( SizeT i) const
 	assert( i < nIx);
 
 	SizeT resIndex = add;
-	if( (*ixList)[0]->Indexed())
+	if( ix[0] != nullptr)
 	{
-		resIndex += static_cast< ArrayIndexIndexed*>((*ixList)[0])->GetIx( i %  nIterLimit[0]);
+		resIndex += (*ix[0])[ i %  nIterLimit[0]];
 	}
 	else
 	{
@@ -251,9 +231,9 @@ SizeT AllIxNewMulti2DT::operator[]( SizeT i) const
 			resIndex += (i % nIterLimit[0]) * ixListStride[0]; // + s[0];
 	}
 
-	if( (*ixList)[1]->Indexed())
+	if( ix[1] != nullptr)
 	{
-		return resIndex + static_cast< ArrayIndexIndexed*>( (*ixList)[1])->GetIx( (i / stride[1]) %  nIterLimit[1]) * varStride[1];
+		return resIndex + (*ix[1])[ (i / stride[1]) %  nIterLimit[1]] * varStride[1];
 	}
 	else
 	{
@@ -272,15 +252,15 @@ SizeT AllIxNewMulti2DT::InitSeqAccess()
 	seqIter = 0;
 	seqIter0 = 0;
 	ix2 = add;
-	if( (*ixList)[1]->Indexed())
+	if( ix[1] != nullptr)
 	{
-		ix2 += static_cast< ArrayIndexIndexed*>( (*ixList)[1])->GetIx( 0) * varStride[1];
+		ix2 += (*ix[1])[ 0] * varStride[1];
 	}
 
 	seqIx = ix2;
-	if( (*ixList)[0]->Indexed())
+	if( ix[0] != nullptr)
 	{
-		seqIx += static_cast< ArrayIndexIndexed*>((*ixList)[0])->GetIx( 0);
+		seqIx += (*ix[0])[ 0];
 	}
 
 	assert( seqIx == (*this)[seqIter+seqIter0]);
@@ -296,9 +276,9 @@ SizeT AllIxNewMulti2DT::SeqAccess()
 		seqIter += stride[1];
 		seqIter0 = 0;
 		ix2 = add;
-		if( (*ixList)[1]->Indexed())
+		if( ix[1] != nullptr)
 		{
-			ix2 += static_cast< ArrayIndexIndexed*>( (*ixList)[1])->GetIx( (seqIter / stride[1]) %  nIterLimit[1]) * varStride[1];
+			ix2 += (*ix[1])[ (seqIter / stride[1]) %  nIterLimit[1]] * varStride[1];
 		}
 		else
 		{
@@ -306,18 +286,18 @@ SizeT AllIxNewMulti2DT::SeqAccess()
 				ix2 += ((seqIter / stride[1]) %  nIterLimit[1]) * ixListStride[1];
 		}
 		seqIx = ix2;
-		if( (*ixList)[0]->Indexed())
+		if( ix[0] != nullptr)
 		{
-			seqIx += static_cast< ArrayIndexIndexed*>((*ixList)[0])->GetIx( seqIter0);
+			seqIx += (*ix[0])[ seqIter0];
 		}
 		assert( seqIx == (*this)[seqIter+seqIter0]);
 		return seqIx;
 	}
 	
 	seqIx = ix2;
-	if( (*ixList)[0]->Indexed())
+	if( ix[0] != nullptr)
 	{
-		seqIx += static_cast< ArrayIndexIndexed*>((*ixList)[0])->GetIx( seqIter0);
+		seqIx += (*ix[0])[ seqIter0];
 	}
 	else
 	{
@@ -486,15 +466,15 @@ SizeT AllIxNewMultiOneVariableIndexNoIndexT::SeqAccess()
 SizeT AllIxNewMultiOneVariableIndexIndexedT::operator[]( SizeT i) const
   {
     assert( i < nIx);
-    return add + static_cast< ArrayIndexIndexed*>( arrayIndexIndexed)->GetIx( i) * ixListStride; //varStride[l];
+    return add + (*ix)[ i] * ixListStride; //varStride[l];
   }
 SizeT AllIxNewMultiOneVariableIndexIndexedT::InitSeqAccess()
 {
     seqIx = 0;
-    return add + static_cast< ArrayIndexIndexed*>( arrayIndexIndexed)->GetIx( 0) * ixListStride; //varStride[l];
+    return add + (*ix)[ 0] * ixListStride; //varStride[l];
 }
 SizeT AllIxNewMultiOneVariableIndexIndexedT::SeqAccess()
 {
     assert( (seqIx+1) < nIx);
-    return add + static_cast< ArrayIndexIndexed*>( arrayIndexIndexed)->GetIx( ++seqIx) * ixListStride; //varStride[l];
+    return add + (*ix)[ ++seqIx] * ixListStride; //varStride[l];
 }
