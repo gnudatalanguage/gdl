@@ -150,6 +150,7 @@ set(SHAPELIBDIR "" CACHE PATH "GDL: Specify the SHAPELIB directory tree")
 
 set(EXPAT ON CACHE BOOL "GDL: Enable EXPAT (for IDLffXMLSAX)")
 set(EXPATDIR "" CACHE PATH "GDL: Specify the libEXPAT-devel directory tree")
+option(CURL "GDL: Enable HTTP and HTTPS input for IDLffXMLSAX when libcurl is available" ON)
 
 if(NOT WIN32)
   set(NCURSESDIR "" CACHE PATH "GDL: Specify the ncurses (or curses) directory tree")
@@ -983,7 +984,7 @@ if(SHAPELIB)
       "(suitable Fedora/CentOS package: shapelib-devel)\n")
   endif(SHAPELIB_FOUND)
 endif(SHAPELIB)
-# EXPAT for IDLffXMLSAX and IDLffXMLDOM
+# EXPAT for IDLffXMLSAX
 # -DEXPAT=ON|OFF
 # -DEXPATDIR=DIR
 if(EXPAT)
@@ -1002,6 +1003,18 @@ if(EXPAT)
       "(suitable Fedora/CentOS package: expat-devel)\n")
   endif(EXPAT_FOUND)
 endif(EXPAT)
+
+set(USE_XMLSAX_CURL OFF)
+if(USE_EXPAT AND CURL)
+  # 7.32.0 introduced CURLOPT_XFERINFOFUNCTION.
+  find_package(CURL 7.32.0 QUIET)
+  if(CURL_FOUND AND TARGET CURL::libcurl)
+    set(USE_XMLSAX_CURL ON)
+    list(APPEND LIBRARIES CURL::libcurl)
+  else()
+    message(STATUS "libcurl not found. IDLffXMLSAX will accept local files and XML strings only.")
+  endif()
+endif()
 
 #currently duplicates src/plplot/modules/freetype as
   find_package(Freetype)
@@ -1162,6 +1175,7 @@ module(QHULL     QHULL     "QHULL         ")
 module(GLPK      GLPK      "GLPK          ")
 module(SHAPELIB  SHAPELIB  "SHAPELIB      ")
 module(EXPAT     EXPAT     "EXPAT         ")
+module(USE_XMLSAX_CURL CURL "libcurl (SAX) ")
 if (INTERACTIVE_GRAPHICS)
 if( CYGWIN OR NOT WIN32  )
   module(X11     X11     "Xlib          ")

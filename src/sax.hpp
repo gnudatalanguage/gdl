@@ -23,7 +23,6 @@ void GDLffXmlSax__ParseFile( EnvUDT* e);
 
 void GDLffXmlSax__AttributeDecl( EnvUDT* e);
 void GDLffXmlSax__Characters( EnvUDT* e);
-void GDLffXmlSax__Cleanup( EnvUDT* e);
 void GDLffXmlSax__Comment( EnvUDT* e);
 void GDLffXmlSax__ElementDecl( EnvUDT* e);
 void GDLffXmlSax__EndCDATA( EnvUDT* e);
