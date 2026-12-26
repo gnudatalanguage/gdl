@@ -271,32 +271,35 @@ if(USE_SYSTEM_DSFMT)
         message(FATAL_ERROR "USE_SYSTEM_DSFMT requires the dSFMT headers and library (MEXP 19937)")
     endif()
     include(CMakePushCheckState)
-    include(CheckCSourceRuns)
+    include(CheckCXXSourceRuns)
     cmake_push_check_state(RESET)
-    set(CMAKE_REQUIRED_INCLUDES "${DSFMT_INCLUDE_DIR}")
     set(CMAKE_REQUIRED_LIBRARIES "${DSFMT_LIBRARY}")
-    # Initialization checks the caller's MEXP against the compiled library.
+    # Initialization checks MEXP. Exercise generation too, since a library
+    # built for the wrong byte order can still initialize successfully.
     # Recheck in case the library was replaced or the selection changed.
     unset(DSFMT_MEXP_19937 CACHE)
-    check_c_source_runs([=[
+    check_cxx_source_runs("
         #define DSFMT_MEXP 19937
-        #include <dSFMT.h>
-        int main(void) {
-            dsfmt_t state;
-            dsfmt_init_gen_rand(&state, 1);
-            return 0;
+        #include \"${DSFMT_INCLUDE_DIR}/dSFMT.h\"
+        int main() {
+            alignas(16) dsfmt_t state;
+            dsfmt_init_gen_rand(&state, 0);
+            // First two [1, 2) values from dSFMT.19937.out.txt at full precision.
+            return dsfmt_genrand_close1_open2(&state) != 1.0305810267693745 ||
+                   dsfmt_genrand_close1_open2(&state) != 1.2131403200670121;
         }
-    ]=] DSFMT_MEXP_19937)
+    " DSFMT_MEXP_19937)
     cmake_pop_check_state()
     if(NOT DSFMT_MEXP_19937 STREQUAL "1")
-        message(FATAL_ERROR "Could not verify DSFMT_MEXP=19937 for ${DSFMT_LIBRARY}. "
+        message(FATAL_ERROR "Could not verify dSFMT-19937 output for ${DSFMT_LIBRARY}. "
                             "Select a compatible DSFMT_LIBRARY or use -DUSE_SYSTEM_DSFMT=OFF.")
     endif()
     message(STATUS "Found dSFMT: ${DSFMT_LIBRARY} (headers: ${DSFMT_INCLUDE_DIR}, MEXP 19937)")
-    target_include_directories(gdl PRIVATE ${DSFMT_INCLUDE_DIR})
+    # Other dependencies can add a different dSFMT.h to the include path.
+    set_property(SOURCE randomgenerators.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+                 "GDL_DSFMT_HEADER=\"${DSFMT_INCLUDE_DIR}/dSFMT.h\"")
     target_link_libraries(gdl ${DSFMT_LIBRARY})
 else()
-    target_include_directories(gdl PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/dSFMT)
     target_sources(gdl PRIVATE dSFMT/dSFMT.c)
 endif()
 

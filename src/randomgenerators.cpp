@@ -56,7 +56,11 @@ namespace lib {
 
 
 #define DSFMT_MEXP 19937
-#include <dSFMT.h>
+#ifdef GDL_DSFMT_HEADER
+#include GDL_DSFMT_HEADER
+#else
+#include "dSFMT/dSFMT.h"
+#endif
 
 #define GSL_M_E  2.7182818284590452354 /* e */
 
@@ -520,15 +524,10 @@ namespace lib {
   // we use it also as a compatibility switch. But in our case the compatibility is with IDL8+
   // results, not with IDL6.
   
- //this initializes parallel states up to min of max_allowed_threads and omp_max_threads.
- //independently of the fact that only a subset of theses thtreads will be used in loops.
- void init_seeds(dsfmt_state state, DULong seed) {
-   //populate with seed template state 'temp'
-   dsfmt_t temp;   
-   dsfmt_init_gen_rand(&temp, seed);
-   memcpy((void*)(state.r[0]),(void*)&temp,sizeof(temp)); //first and only state.
- }
-  
+  void init_seeds(dsfmt_state state, DULong seed) {
+    dsfmt_init_gen_rand(state.r[0], seed);
+  }
+
   BaseGDL* random_fun_dsfmt(EnvT* e)
   {
 
@@ -557,12 +556,11 @@ namespace lib {
     static int DoubleIdx = e->KeywordIx("DOUBLE");
     bool doDouble = e->KeywordSet(DoubleIdx);
 
-    static dsfmt_state dsfmt_mem;
-    //initialize only once, and for 1 state (this unparallel version)
-    if (dsfmt_mem.r==NULL) {
-      dsfmt_mem.r=(dsfmt_t**)malloc(sizeof(dsfmt_t*));
-      dsfmt_mem.r[0]=(dsfmt_t*)malloc(sizeof(dsfmt_t));
-    }
+    // SIMD builds require 16-byte alignment even when the installed
+    // header only exposes the scalar layout to callers.
+    alignas(16) static dsfmt_t generator;
+    dsfmt_t* streams[] = {&generator};
+    dsfmt_state dsfmt_mem = {streams};
 
     SizeT nParam = e->NParam(1);
 

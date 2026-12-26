@@ -7,9 +7,9 @@ and CI; CMake emits a warning when the source and build directories are the same
 GDL builds the bundled dSFMT by default. To use an installed dSFMT built with
 MEXP 19937, pass -DUSE_SYSTEM_DSFMT=ON to CMake. For nonstandard locations,
 set DSFMT_INCLUDE_DIR to the directory containing dSFMT.h and DSFMT_LIBRARY
-to the full library path. CMake runs a small initialization test to verify
-the compiled exponent. Cross builds can use CMAKE_CROSSCOMPILING_EMULATOR
-to run this test.
+to the full library path. CMake initializes the generator and checks the
+first two values against the dSFMT-19937 reference sequence. Cross builds
+can use CMAKE_CROSSCOMPILING_EMULATOR to run this test.
 
 Using the build helper
 ----------------------
