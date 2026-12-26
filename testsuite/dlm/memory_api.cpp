@@ -11,6 +11,7 @@ void* IDL_MemRealloc(void*, EXPORT_MEMINT, const char*, int);
 void IDL_MemFree(void*, const char*, int);
 char* IDL_GetScratch(EXPORT_VPTR*, EXPORT_MEMINT, EXPORT_MEMINT);
 void IDL_Deltmp(EXPORT_VPTR);
+EXPORT_VPTR IDL_Gettmp();
 EXPORT_StructDefPtr IDL_MakeStruct(char*, EXPORT_STRUCT_TAG_DEF*);
 char* IDL_MakeTempStructVector(EXPORT_StructDefPtr, EXPORT_MEMINT, EXPORT_VPTR*, int);
 EXPORT_MEMINT IDL_StructTagInfoByName(EXPORT_StructDefPtr, char*, int, EXPORT_VPTR*);
@@ -176,6 +177,46 @@ extern "C" EXPORT_VPTR check_dlm_named(int, EXPORT_VPTR args[], char*) {
 
 extern "C" EXPORT_LONG check_external_noargs(int argc, void*[]) {
   return argc == 0 && cleaned == 2;
+}
+
+extern "C" EXPORT_VPTR check_dlm_varcopy(int argc, EXPORT_VPTR args[], char*) {
+  if (argc != 6) return IDL_GettmpLong(0);
+
+  // Check independence before the interpreter copies the results back.
+  auto tmp = IDL_Gettmp();
+  IDL_VarCopy(args[3], tmp);
+  tmp->value.str.s[0] = 'X';
+  if (args[3]->value.str.s[0] != 't') return IDL_GettmpLong(0);
+
+  // Move an imported temporary into a named variable and copy it to a temporary.
+  const int before = cleaned;
+  EXPORT_MEMINT count = 2;
+  auto data = new UCHAR[count]{7, 8};
+  auto imported = IDL_ImportArray(1, &count, GDL_TYP_BYTE, data, release_array, nullptr);
+  IDL_VarCopy(imported, args[5]);
+  if (cleaned != before || (args[5]->flags & GDL_V_TEMP) || args[5]->value.arr->data != data)
+    return IDL_GettmpLong(0);
+  IDL_VarCopy(args[5], tmp);
+  if (!(tmp->flags & GDL_V_TEMP) || tmp->value.arr->free_cb == release_array || tmp->value.arr->data == data)
+    return IDL_GettmpLong(0);
+
+  // The copied structure must survive replacement of its source on writeback.
+  if (args[4]->flags & GDL_V_TEMP) return IDL_GettmpLong(0);
+  IDL_VarCopy(args[4], args[5]);
+  if (cleaned != before + 1 || tmp->value.arr->data[1] != 8) return IDL_GettmpLong(0);
+  IDL_Deltmp(tmp);
+  if (!(args[5]->flags & GDL_V_STRUCT) || args[5]->value.s.sdef != args[4]->value.s.sdef)
+    return IDL_GettmpLong(0);
+  // The nested string array is the first field of both structures.
+  reinterpret_cast<EXPORT_STRING*>(args[5]->value.s.arr->data)[1].s[0] = 'X';
+  if (reinterpret_cast<EXPORT_STRING*>(args[4]->value.s.arr->data)[1].s[0] != 't')
+    return IDL_GettmpLong(0);
+
+  // Replace an array, a scalar, a string and a structure.
+  IDL_VarCopy(args[0], args[0]);
+  for (int i = 1; i <= 4; ++i) IDL_VarCopy(args[0], args[i]);
+  reinterpret_cast<EXPORT_INT*>(args[1]->value.arr->data)[0] = 99;
+  return IDL_GettmpLong(cleaned == before + 1);
 }
 
 extern "C" EXPORT_VPTR check_mem_realloc(int, EXPORT_VPTR*, char*) {
