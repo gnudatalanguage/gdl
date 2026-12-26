@@ -98,6 +98,19 @@ public:
   // used by InsAt functions
   virtual const dimension GetDimIx0( SizeT& destStart) = 0;
   virtual SizeT NDim() = 0;
+
+protected:
+  // A !NULL subscript skips this assignment, even if the index list is
+  // reused with a different subscript on the next loop iteration.
+  bool IgnoreAssignment()
+  {
+    if( !ignoreMe) return false;
+    ignoreMe = false;
+    return true;
+  }
+
+  // used by AssignAt after SetVariable: var[ this] = right, with conversion
+  void AssignElements( BaseGDL* var, BaseGDL* right); // code in arrayindex.cpp
 };
 
 
@@ -311,7 +324,7 @@ public:
 
   void AssignAt( BaseGDL* var, BaseGDL* right)
 {
-    if (ignoreMe) return; //signals a !NULL argument for indexlist (a[!NULL]=33)
+    if( IgnoreAssignment()) return;
     // scalar case
     if( right->N_Elements() == 1 && !var->IsAssoc() &&
 	ix->NIter( var->N_Elements()/*var->Size()*/) == 1)// && var->Type() != GDL_STRUCT) 
@@ -322,17 +335,7 @@ public:
     
     SetVariable( var);
     
-    if( var->EqType( right))
-      {
-	var->AssignAt( right, this); // assigns inplace
-      }
-    else
-      {
-	BaseGDL* rConv = right->Convert2( var->Type(), BaseGDL::COPY);
-	Guard<BaseGDL> conv_guard( rConv);
-	
-	var->AssignAt( rConv, this); // assigns inplace
-      }
+    AssignElements( var, right);
   }
 
   // optimized for one dimensional access
@@ -621,17 +624,7 @@ public:
       }
     
     SetVariable( var);
-    if( var->EqType( right))
-      {
-	var->AssignAt( right, this); // assigns inplace
-      }
-    else
-      {
-	BaseGDL* rConv = right->Convert2( var->Type(), BaseGDL::COPY);
-	Guard<BaseGDL> conv_guard( rConv);
-	
-	var->AssignAt( rConv, this); // assigns inplace
-      }
+    AssignElements( var, right);
   }
 
   // optimized for one dimensional access
@@ -775,17 +768,7 @@ public:
       }
     
     SetVariable( var);
-    if( var->EqType( right))
-      {
-		var->AssignAt( right, this); // assigns inplace
-      }
-    else
-      {
-		BaseGDL* rConv = right->Convert2( var->Type(), BaseGDL::COPY);
-		Guard<BaseGDL> conv_guard( rConv);
-	
-		var->AssignAt( rConv, this); // assigns inplace
-      }
+    AssignElements( var, right);
   }
 
   // optimized for one dimensional access
@@ -1055,17 +1038,7 @@ public:
     // var->N_Elements() > 1
     SetVariable( var);
     assert( nIx == 1);    
-    if( var->EqType( right))
-      {
-	var->AssignAt( right, this); // assigns inplace (not only scalar)
-      }
-    else
-      {
-	BaseGDL* rConv = right->Convert2( var->Type(), BaseGDL::COPY);
-	Guard<BaseGDL> conv_guard( rConv);
-	
-	var->AssignAt( rConv, this); // assigns inplace (not only scalar)
-      }
+    AssignElements( var, right);
   }
 
   // optimized for one dimensional access
@@ -1675,19 +1648,9 @@ public:
 
   void AssignAt( BaseGDL* var, BaseGDL* right)
   {
-    if (ignoreMe) return; //there was a !NULL argument for indexlist (a[!NULL]=33)    SetVariable( var);
+    if( IgnoreAssignment()) return;
     SetVariable( var);
-    if( var->EqType( right))
-      {
-	var->AssignAt( right, this); // assigns inplace
-      }
-    else
-      {
-	BaseGDL* rConv = right->Convert2( var->Type(), BaseGDL::COPY);
-	Guard<BaseGDL> conv_guard( rConv);
-	
-	var->AssignAt( rConv, this); // assigns inplace
-      }
+    AssignElements( var, right);
   }
 
   // optimized for one dimensional access
