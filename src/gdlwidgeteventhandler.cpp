@@ -1416,7 +1416,6 @@ void gdlwxGraphicsPanel::OnPaint(wxPaintEvent& event)
 //  dc.SetDeviceClippingRegion(GetUpdateRegion());
   wxRect r=this->GetUpdateClientRect();
   dc.Blit(r.x, r.y, r.width, r.height, wx_dc, r.x, r.y);
-  Refresh(); //absolutely necessary to get a REAL screen update showing the last graphic modifications.
   event.Skip();
 }
 

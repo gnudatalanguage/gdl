@@ -9,6 +9,18 @@
 
 cmake_minimum_required(VERSION 3.13.3 FATAL_ERROR)
 
+# Let CMake account for linkers that do not need repeated archive searches.
+if(POLICY CMP0156)
+  cmake_policy(SET CMP0156 NEW)
+endif()
+if(POLICY CMP0179)
+  cmake_policy(SET CMP0179 NEW)
+endif()
+# GDL_DATA_DIR may start with '/', producing redundant path separators.
+if(POLICY CMP0177)
+  cmake_policy(SET CMP0177 NEW)
+endif()
+
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_BINARY_DIR)
   message(WARNING "In-source builds are supported for compatibility, but a separate build directory is recommended. Use cmake -S . -B build (or another build directory) for independent configurations.")
 endif()
@@ -269,7 +281,7 @@ set(CMAKE_PREFIX_PATH ${ZLIBDIR})
 find_package(ZLIB QUIET)
 set(HAVE_LIBZ ${ZLIB_FOUND})
 if(ZLIB_FOUND)
-    set(LIBRARIES ${LIBRARIES} ${ZLIB_LIBRARIES})
+    list(APPEND LIBRARIES ZLIB::ZLIB)
     include_directories(${ZLIB_INCLUDE_DIR})
 else(ZLIB_FOUND)
     message(FATAL_ERROR "ZLib library is required but was not found.\n"
@@ -351,8 +363,7 @@ if(PNGLIB)
     find_package(PNG QUIET)
     set(USE_PNGLIB ${PNG_FOUND})
     if(PNG_FOUND)
-        set(LIBRARIES ${LIBRARIES} ${PNG_LIBRARIES})
-        set(LINK_DIRECTORIES ${LINK_DIRECTORIES} ${PNG_LIBRARY_DIRS})
+        list(APPEND LIBRARIES PNG::PNG)
         include_directories(${PNG_INCLUDE_DIRS})
     else(PNG_FOUND)
         message(FATAL_ERROR "libpng is required but was not found.\n"
@@ -366,6 +377,32 @@ endif(PNGLIB)
 # openmp
 # -DOPENMP=ON|OFF
 if(OPENMP)
+  # macOS: Apple clang has no OpenMP runtime, and Homebrew's LLVM clang links its own copy.
+  # Homebrew's OpenBLAS (also loaded by FlexiBLAS) links the libomp formula, and a second
+  # OpenMP runtime in the process makes GDL abort ("OMP: Error #15"). Use the libomp formula
+  # by default; OpenMP_* values given with -D or already in the cache take precedence.
+  set(GDL_LIBOMP_PREFIX "")
+  if(APPLE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    foreach(prefix "$ENV{HOMEBREW_PREFIX}" /opt/homebrew /usr/local)
+      if(prefix AND EXISTS "${prefix}/opt/libomp/lib/libomp.dylib"
+         AND EXISTS "${prefix}/opt/libomp/include/omp.h")
+        set(GDL_LIBOMP_PREFIX "${prefix}/opt/libomp")
+        break()
+      endif()
+    endforeach()
+  endif()
+  if(GDL_LIBOMP_PREFIX)
+    foreach(lang C CXX)
+      set(OpenMP_${lang}_FLAGS "-Xpreprocessor -fopenmp" CACHE STRING
+          "${lang} compiler flags for OpenMP parallelization")
+      set(OpenMP_${lang}_LIB_NAMES omp CACHE STRING
+          "${lang} compiler libraries for OpenMP parallelization")
+      set(OpenMP_${lang}_INCLUDE_DIR "${GDL_LIBOMP_PREFIX}/include" CACHE PATH
+          "Directory of omp.h for ${lang}")
+    endforeach()
+    set(OpenMP_omp_LIBRARY "${GDL_LIBOMP_PREFIX}/lib/libomp.dylib" CACHE FILEPATH
+        "Path to the omp library for OpenMP")
+  endif()
   find_package(OpenMP QUIET)
   set(USE_OPENMP ${OPENMP_FOUND})
   if(OPENMP_FOUND)
@@ -374,11 +411,26 @@ if(OPENMP)
       set(LIBRARIES ${LIBRARIES} vcomp)
     elseif(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
       set(LIBRARIES ${LIBRARIES} gomp pthread)
-    else()
+    elseif(NOT OpenMP_CXX_LIBRARIES)
+      # No runtime library found: let the compiler driver add it at link time. When there is
+      # one, OpenMP::OpenMP_CXX links it, and the flags would make clang link its own copy too.
       set(LIBRARIES ${LIBRARIES} ${OpenMP_CXX_FLAGS})
     endif()
-    if(APPLE)
-      link_directories(/usr/local/lib)
+    if(GDL_LIBOMP_PREFIX)
+      get_filename_component(GDL_LIBOMP_REAL "${GDL_LIBOMP_PREFIX}/lib/libomp.dylib" REALPATH)
+      set(GDL_LIBOMP_USED OFF)
+      foreach(lib IN LISTS OpenMP_CXX_LIBRARIES)
+        get_filename_component(lib "${lib}" REALPATH)
+        if(lib STREQUAL GDL_LIBOMP_REAL)
+          set(GDL_LIBOMP_USED ON)
+        endif()
+      endforeach()
+      if(NOT GDL_LIBOMP_USED)
+        message(WARNING "GDL links the OpenMP runtime '${OpenMP_CXX_LIBRARIES}', but Homebrew's "
+                "OpenBLAS and FlexiBLAS use '${GDL_LIBOMP_PREFIX}/lib/libomp.dylib'. Two OpenMP "
+                "runtimes in one process make GDL abort (OMP: Error #15). To use the libomp "
+                "formula, reconfigure with: cmake -U 'OpenMP_*' <build directory>")
+      endif()
     endif()
   else(OPENMP_FOUND)
     message(FATAL_ERROR "Your compiler does not support OpenMP or OpenMP was not found"
@@ -662,11 +714,12 @@ if(HDF5)
     if(HDF5_FOUND)
         set(LIBRARIES ${LIBRARIES} ${HDF5_LIBRARIES})
         include_directories(${HDF5_INCLUDE_DIRS})
-        find_package(MPI QUIET)
-        if(MPI_FOUND)
-            include_directories(${MPI_INCLUDE_PATH})
-            set(LIBRARIES ${LIBRARIES} ${MPI_LIBRARIES})
-        endif(MPI_FOUND)
+        # Serial HDF5 does not require MPI. Keep support for parallel HDF5
+        # even when GDL's separate MPI option is disabled.
+        if(HDF5_IS_PARALLEL)
+            find_package(MPI REQUIRED COMPONENTS C)
+            list(APPEND LIBRARIES MPI::MPI_C)
+        endif()
     else(HDF5_FOUND)
         message(FATAL_ERROR "HDF version 5 is required but was not found.\n"
         "Use -DHDF5DIR=DIR to specify the HDF5 directory tree.\n"
@@ -704,7 +757,7 @@ if(LIBPROJ)
     set(USE_LIBPROJ ${LIBPROJ_FOUND})
 
     if(LIBPROJ_FOUND)
-        set(LIBRARIES ${LIBRARIES} ${LIBPROJ_LIBRARIES})
+        list(APPEND LIBRARIES LIBPROJ::LIBPROJ)
         include_directories(${LIBPROJ_INCLUDE_DIR})
         set(LIBPROJ_MAJOR_VERSION ${LIBPROJ_MAJOR_VERSION})
     else(LIBPROJ_FOUND)
@@ -721,11 +774,10 @@ endif(LIBPROJ)
 # -DMPIDIR=DIR
 if(MPI)
 	set(CMAKE_PREFIX_PATH ${MPIDIR})
-	find_package(MPI QUIET)
+	find_package(MPI QUIET COMPONENTS CXX)
 	set(USE_MPI ${MPI_FOUND})
 	if(MPI_FOUND)
-		include_directories(${MPI_INCLUDE_PATH})
-		set(LIBRARIES ${LIBRARIES} ${MPI_LIBRARIES})
+		list(APPEND LIBRARIES MPI::MPI_CXX)
 	else(MPI_FOUND)
 		message(FATAL_ERROR "MPI is required but was not found.\n"
 		"(on Fedora, running `module load mpi` is required prior to run CMake)\n"

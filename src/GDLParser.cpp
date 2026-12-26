@@ -1151,7 +1151,7 @@ void GDLParser::procedure_def() {
 					recovery=false;
 		//        	std::cerr<<"end pro "<<name<<" at "<<LastGoodPosition<<std::endl;
 					fussy=1; //set recoverable fussy mode
-		if( subName == name && searchForPro == true) SearchedRoutineFound=true;
+		if( subName == name && (searchForPro || searchForEither)) SearchedRoutineFound=true;
 		p_AST->SetCompileOpt( compileOpt); 
 		p_AST->MemorizeUncompiledPro(name); //in case the Parser has to know that a procedure thus named exists. 
 				    allowInteractiveSyntax=true;
@@ -1277,7 +1277,7 @@ void GDLParser::function_def() {
 	match(END);
 	if ( inputState->guessing==0 ) {
 		
-		if( subName == name && searchForPro == false) SearchedRoutineFound=true;
+		if( subName == name && (!searchForPro || searchForEither)) SearchedRoutineFound=true;
 					LastGoodPosition=mark();
 					recovery=false;
 		//        	std::cerr<<"end fun "<<name<<" at "<<LastGoodPosition<<std::endl;

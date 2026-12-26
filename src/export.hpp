@@ -33,7 +33,9 @@
 #include "GDLInterpreter.hpp"
 #include "terminfo.hpp"
 #include <algorithm>
+#include <limits>
 #include <memory>
+#include <unordered_map>
 #include <setjmp.h>
 #if !defined(_WIN32) || defined(__CYGWIN__)
 #include <execinfo.h>
@@ -74,55 +76,53 @@ static std::vector<EXPORT_VPTR> GlobalVPTRKwList;
 static std::vector<std::unique_ptr<EXPORT_ARRAY>> ExportArrays;
 static std::vector<std::unique_ptr<EXPORT_VARIABLE>> ExportVariables;
 
-// list of memory (strings...) to be released when GDL_FreeResources() is called.
-// If each call is ended by freeing the resources, this list does not need to be private to each CallDllFunc/CallDllpro I guess.
-static std::vector<void*> FreeAtEnd;
+// Memory allocated during a DLM call, with its size; freed when the call returns.
+static std::unordered_map<void*, std::size_t> dlmAllocations;
 static jmp_buf callerEnv;
 
 #define ISSCALAR(me) ((me->flags & GDL_V_ARR)==0)
 #define ISARRAY(me) (me->flags & GDL_V_ARR)
 #define ISTEMP(me) (me->flags & (GDL_V_TEMP|GDL_V_CONST))
-inline void* MyMallocDestroyedOnExit(size_t size) {
-	//BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	void* ret =  gdlAlignedMalloc(size);
-//	memset(ret, 0, size);
-	FreeAtEnd.push_back(ret);
-	return ret;
+inline void* MyMallocDestroyedOnExit(std::size_t size) {
+  // Keep ownership until registration succeeds.
+  std::unique_ptr<void, decltype(&gdlAlignedFree)> data(gdlAlignedMalloc(size), &gdlAlignedFree);
+  if (data) dlmAllocations[data.get()] = size;
+  return data.release();
 }
 
-inline void* MyCallocDestroyedOnExit(size_t nmemb, size_t size) {
-	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	void* ret = gdlAlignedMalloc(nmemb*size);
-	memset(ret,0,nmemb*size);
-	FreeAtEnd.push_back(ret);
-	return ret;
-}
-inline void MyFree(void* p) {//BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	gdlAlignedFree(p);
-}
-void FreeIntermediateMemory(){	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-for (auto it = FreeAtEnd.begin(); it != FreeAtEnd.end(); ++it) {
-#ifdef GDL_DEBUG
-	std::cerr<<std::hex<<"freeing #"<<(*it)<<std::endl;
-#endif  
-	MyFree(*it);
-}
-	FreeAtEnd.clear();
+inline void* MyCallocDestroyedOnExit(std::size_t nmemb, std::size_t size) {
+  BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
+  const std::size_t bytes = nmemb * size;
+  void* ptr = MyMallocDestroyedOnExit(bytes);
+  if (ptr) std::memset(ptr, 0, bytes);
+  return ptr;
 }
 
-void FreeThisInIntermediateMemory(void* p) {
-	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-	for (auto it = FreeAtEnd.begin(); it != FreeAtEnd.end(); ++it) {
-#ifdef GDL_DEBUG
-		std::cerr << std::hex << "immediate freeing of #" << p << std::endl;
-#endif  
-		if ((*it) == p) {
-			MyFree(*it);
-			FreeAtEnd.erase(it); //very unefficient but probably never occuring.
-			break;
-		}
-	}
+inline void MyFree(void* ptr) {
+  dlmAllocations.erase(ptr);
+  gdlAlignedFree(ptr);
 }
+
+void FreeIntermediateMemory() {
+  BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
+  for (const auto& allocation : dlmAllocations) {
+#ifdef GDL_DEBUG
+    std::cerr << std::hex << "freeing #" << allocation.first << std::endl;
+#endif
+    gdlAlignedFree(allocation.first);
+  }
+  dlmAllocations.clear();
+}
+
+void FreeThisInIntermediateMemory(void* ptr) {
+  if (dlmAllocations.erase(ptr) != 0) {
+#ifdef GDL_DEBUG
+    std::cerr << std::hex << "immediate freeing of #" << ptr << std::endl;
+#endif
+    gdlAlignedFree(ptr);
+  }
+}
+
 typedef struct {
   const char* name;
   BaseGDL* gdlVarPtr; // pointer to some externally produced var if out=true
@@ -131,12 +131,15 @@ typedef struct {
   UCHAR type;
   bool global; // associated variable
   std::string varname; 
+  bool fromDlm; // keyword passed by a DLM calling one of its own routines
 } GDL_KEYWORDS_LIST;
 
-typedef struct {
-  int npassed;
-  GDL_KEYWORDS_LIST* passed;
-} GDL_PASS_KEYWORDS_LIST;
+#define GDL_KEYWORDS_MAGIC "\001GDLKW"
+struct GDL_PASS_KEYWORDS_LIST {
+  char magic[8] = GDL_KEYWORDS_MAGIC; // must be first, see GdlDlmKeywords
+  int npassed = 0;
+  GDL_KEYWORDS_LIST* passed = nullptr;
+};
 
 extern "C" {  
   DLL_PUBLIC char * GDL_CDECL IDL_VarName(EXPORT_VPTR v);
@@ -305,40 +308,77 @@ void GDL_FreeResources() {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
 #include <dlfcn.h>     // for dladdr
 #include <cxxabi.h>    // for __cxa_demangle
 
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <string>
 #include <sstream>
-// backtrace from https://gist.github.com/fmela/stacktrace.cxx
+// Backtrace() is derived from stacktrace.cxx by Farooq Mela,
+// https://gist.github.com/fmela/591333 (modified for GDL), under this license
+// (shipped with binaries as resource/licenses/stacktrace.txt; keep both in sync):
+/*
+ * Copyright (c) 2009-2017, Farooq Mela
+ * All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *
+ * 1. Redistributions of source code must retain the above copyright
+ *    notice, this list of conditions and the following disclaimer.
+ * 2. Redistributions in binary form must reproduce the above copyright
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ * ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE LIABLE FOR
+ * ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
 // This function produces a stack backtrace with demangled function & method names.
 std::string Backtrace(int skip = 1)
 {
-	void *callstack[128];
-	const int nMaxFrames = sizeof(callstack) / sizeof(callstack[0]);
-	char buf[1024];
-	int nFrames = backtrace(callstack, nMaxFrames);
-	char **symbols = backtrace_symbols(callstack, nFrames);
+	// backtrace_symbols() and abi::__cxa_demangle() return malloc()ed memory.
+	struct MallocFree {
+		void operator()(void *p) const noexcept { std::free(p); }
+	};
+	constexpr int nMaxFrames = 128;
+	void *callstack[nMaxFrames];
+	const int nFrames = backtrace(callstack, nMaxFrames);
+	const std::unique_ptr<char *[], MallocFree> symbols{backtrace_symbols(callstack, nFrames)};
 
 	std::ostringstream trace_buf;
 	for (int i = skip; i < nFrames; i++) {
-		Dl_info info;
-		if (dladdr(callstack[i], &info)) {
-			char *demangled = NULL;
-			int status;
-			demangled = abi::__cxa_demangle(info.dli_sname, NULL, 0, &status);
-			snprintf(buf, sizeof(buf), "%-3d %0*llx %s + %zd\n",
-					 i, 2 + sizeof(void*) * 2, callstack[i],
-					 status == 0 ? demangled : info.dli_sname,
-					 (char *)callstack[i] - (char *)info.dli_saddr);
-			free(demangled);
-		} else {
-			snprintf(buf, sizeof(buf), "%-3d %0*llx\n",
-					 i, 2 + sizeof(void*) * 2, callstack[i]);
+		char head[48]; // fixed-width part only, names are streamed
+		std::snprintf(head, sizeof(head), "%-3d %p", i, callstack[i]);
+		trace_buf << head;
+		Dl_info info{};
+		// dladdr() succeeds without a symbol for addresses in stripped
+		// code (e.g. inside libc): dli_sname and dli_saddr are then NULL.
+		if (dladdr(callstack[i], &info) && info.dli_sname != nullptr) {
+			// Demangle only C++ symbols ("_Z" prefix): __cxa_demangle() also
+			// decodes types, so a C function named "f" would print as "float".
+			int status = 0;
+			const std::unique_ptr<char, MallocFree> demangled{
+				std::strncmp(info.dli_sname, "_Z", 2) == 0
+					? abi::__cxa_demangle(info.dli_sname, nullptr, nullptr, &status)
+					: nullptr};
+			// return address offset into the symbol; dladdr() gives the
+			// nearest symbol at or below the address, so it is >= 0
+			const std::uintptr_t offset = reinterpret_cast<std::uintptr_t>(callstack[i])
+				- reinterpret_cast<std::uintptr_t>(info.dli_saddr);
+			trace_buf << ' ' << (demangled ? demangled.get() : info.dli_sname)
+				<< " + " << offset;
 		}
-		trace_buf << buf;
-
-		snprintf(buf, sizeof(buf), "%s\n", symbols[i]);
-		trace_buf << buf;
+		trace_buf << '\n';
+		if (symbols) trace_buf << symbols[i] << '\n';
 	}
-	free(symbols);
 	if (nFrames == nMaxFrames)
 		trace_buf << "[truncated]\n";
 	return trace_buf.str();
@@ -350,9 +390,6 @@ void ExitDlmFunctionAndThrow(const char *f, const std::string &s) {
 #if !defined(_WIN32) || defined(__CYGWIN__)
 	//backtrace is not present under windows. If you need a backtrace, please provide patch for windows.
     std::cerr<<"backtrace:\n"<<Backtrace()<<std::endl;
-//int nptrs = backtrace(backtrace_buf, BT_BUF_SIZE);
-//	fprintf(stderr, "backtrace:\n");
-//	backtrace_symbols_fd(backtrace_buf, nptrs, STDERR_FILENO);
 #endif
 	longjmp(callerEnv, JUMP_THROW);
 }
@@ -544,7 +581,11 @@ EXPORT_VPTR GDL_ToVPTR(BaseGDL* var, bool global = false, bool is_kw = false, EX
 		SizeT nelts = (newArrayDescr == NULL) ? gdlstruct->N_Elements() : newArrayDescr->n_elts;
 		SizeT arr = 0;
 		SizeT ret = GdlStructDump(gdlstruct, arr, s);
-		v = IDL_ImportArray(1, &nelts, GDL_TYP_STRUCT, (UCHAR*) ret, 0, s);
+		EXPORT_VPTR data = IDL_ImportArray(1, &nelts, GDL_TYP_STRUCT, (UCHAR*) ret, 0, s);
+		if (!global) return data;
+		v = NewTMPVPTRFromGDL(is_kw, global); // a named variable is not temporary
+		*v = *data;
+		v->flags &= ~GDL_V_TEMP;
 		return v;
 	}
 	v = NewTMPVPTRFromGDL(is_kw, global);
@@ -1516,7 +1557,9 @@ DLL_PUBLIC void  GDL_CDECL IDL_VarCopy(GDL_REGISTER EXPORT_VPTR src, GDL_REGISTE
 	// Old array descriptors and their data are released at the end of the call.
 	if (ISARRAY(src)) dst->value = EXPORT_ALLTYPES{};
 	if (src->flags & GDL_V_TEMP) {
+		UCHAR temp = dst->flags & GDL_V_TEMP; //dst takes the value but does not become temporary itself
 		*dst = *src;
+		dst->flags = (dst->flags & ~GDL_V_TEMP) | temp;
 		return;
 	}
 	if (src->flags & GDL_V_STRUCT) { //must copy
@@ -1746,6 +1789,7 @@ if (dim) for (auto i=0; i< n_dim; ++i) {
 	v->value.arr->dim[i] = dim[i];
 }
 v->value.arr->n_elts=l;
+while (dim && n_dim > 1 && dim[n_dim-1] == 1) --n_dim; //no trailing dimensions of 1, as IDL
 v->value.arr->n_dim = n_dim;
 EXPORT_LONG64 sz=IDL_TypeSizeFunc(type);
 v->value.arr->elt_len = sz;
@@ -2265,7 +2309,7 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtULng64(int argc, EXPORT_VPTR argv[]) {B
 
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtMEMINT(int argc, EXPORT_VPTR argv[]) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) 
 	EXPORT_VPTR v;
-	static const bool arch64= (sizeof(EXPORT_VPTR) == 64);
+	static const bool arch64= (sizeof(EXPORT_VPTR) == 8); //in bytes
 	if (arch64) v=IDL_CvtULng64(argc, argv); else v=IDL_CvtULng(argc, argv);
 	v->type=GDL_TYP_MEMINT;
 	return v;
@@ -2273,8 +2317,8 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtMEMINT(int argc, EXPORT_VPTR argv[]) {B
 
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtFILEINT(int argc, EXPORT_VPTR argv[]) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) 
 	EXPORT_VPTR v;
-	static const bool arch64= (sizeof(EXPORT_VPTR) == 64);
-	if (arch64) v=IDL_CvtULng64(argc, argv); else v=IDL_CvtULng(argc, argv);
+	static const bool arch64= (sizeof(EXPORT_VPTR) == 8); //in bytes
+	if (arch64) v=IDL_CvtLng64(argc, argv); else v=IDL_CvtLng(argc, argv);
 	v->type=GDL_TYP_FILEINT;
 	return v;
 }
@@ -2437,7 +2481,7 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtString(int argc, EXPORT_VPTR argv[], ch
 		if (argv[0]->value.arr->n_dim == 1) {
 			char *dstval = (char*) MyMallocDestroyedOnExit(argv[0]->value.arr->n_elts);
 			ret->value.str.s=dstval;
-			ret->value.str.slen=argv[0]->value.arr->n_elts;
+			ret->value.str.slen=strnlen((char*)argv[0]->value.arr->data, argv[0]->value.arr->n_elts); //stop at the first null, as IDL
 			memcpy(dstval,argv[0]->value.arr->data,ret->value.str.slen);
 			return ret;
 		}
@@ -2464,8 +2508,8 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtString(int argc, EXPORT_VPTR argv[], ch
 		EXPORT_STRING* p=(EXPORT_STRING*)dstval;
 		for (auto i = 0, k = 0; i < dstArrayDescr->n_elts; ++i, k+=sz) { //for each dest string
 			p[i].s=(char*) MyMallocDestroyedOnExit(sz);
-			p[i].slen=sz;
-			memcpy(p[i].s,(srcArrayDescr->data+k),sz);
+			p[i].slen=strnlen((char*)srcArrayDescr->data+k, sz); //stop at the first null, as IDL
+			memcpy(p[i].s,(srcArrayDescr->data+k),p[i].slen);
 		}
 		return ret;
 
@@ -2482,6 +2526,8 @@ int l=IDL_TypeSizeFunc(type);
 memset((void*) (address), 0, l);
 }
 
+
+void GdlExportAbsentKeyword(GDL_KW_PAR requested, void* kw_result);
 
 //works for OLD an NEW API, by checking if kw_result is NULL.
 EXPORT_VPTR GdlExportPresentKeyword(GDL_KW_PAR requested, GDL_KEYWORDS_LIST passed, void* kw_result) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
@@ -2500,6 +2546,11 @@ bool inputByReference = ((requested.flags & GDL_KW_VIN) == GDL_KW_VIN); // input
 bool isoutput = ((requested.flags & GDL_KW_OUT) == GDL_KW_OUT);
 bool isarray = ((requested.flags & GDL_KW_ARRAY) == GDL_KW_ARRAY); //var must be an array, field is a GDL_KW_ARR_DESC_R*
 bool byMask = ((requested.flags & GDL_KW_VALUE) == GDL_KW_VALUE);
+// as IDL, an undefined variable passed to an input keyword is the same as no keyword
+if (passed.gdlVarPtr == NULL && !isoutput) {
+	GdlExportAbsentKeyword(requested, kw_result);
+	return NULL;
+}
 // tag 'out' those that will get a return value
 if (requested.specified != NULL) { // need write 0 or 1 in a special int in KW structure
 	size_t global_address = (size_t) (kw_result)+(size_t) (requested.specified);
@@ -2510,7 +2561,6 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 	//if (isoutput && !global) ExitDlmFunctionAndWarn("Keyword " + std::string(requested.keyword) + " must be a named variable.");
 	BaseGDL* var = passed.gdlVarPtr;
 	//if requested var is NULL here, it is an undefined var, which MAY be returned as good value.
-	if (var == NULL && !isoutput) ExitDlmFunctionAndWarn("GDLExportKeyword: variable " + std::string(requested.keyword) + " is not defined.");
 	if (iszero) {
 		if (isoutput) {
 			memset((void*) (global_address), 0, sizeof(EXPORT_VPTR*)); /* Special hint:
@@ -2543,7 +2593,8 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 			*passedArraySize = var->N_Elements();
 			size_t data_address = (size_t) (kw_result)+(size_t) ((*arr_desc).data); //address where to pass elements
 			EXPORT_VPTR v=IDL_BasicTypeConversion(1,&passed.convertedVPTR,requested.type);
-			memcpy((void*) data_address, v->value.arr->data, v->value.arr->arr_len);
+			if (ISARRAY(v)) memcpy((void*) data_address, v->value.arr->data, v->value.arr->arr_len);
+			else memcpy((void*) data_address, &v->value, IDL_TypeSize[v->type]); //a scalar is accepted, as IDL
 			if (kw_result) memcpy(kw_result, &cleanMem, sizeof (int)); //make GDL_KW_FREE in called program call GDL_KWFree();
 			return NULL;
 		} else {
@@ -2567,7 +2618,8 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 			return NULL;
 		}
 	} else if (isoutput) {
-				toBeReturned = NewNAMEDVPTR(); //create a global EXPORT_VPTR that will return a real variable
+				if (passed.fromDlm) toBeReturned = passed.convertedVPTR; //the caller's own variable
+				else toBeReturned = NewNAMEDVPTR(); //create a global EXPORT_VPTR that will return a real variable
 				memcpy((void*) global_address, (void*) (&toBeReturned), sizeof (EXPORT_VPTR)); //pass address of a EXPORT_VAR that will contain the result.
                 return toBeReturned;
 	}
@@ -2618,6 +2670,41 @@ void dumpkw(GDL_KW_PAR kw){
 	std::cerr<<" type: "<<(int) kw.type<<std::endl;
 	std::cerr<<" value: 0x"<<std::hex<<(size_t)kw.value<<std::endl;
 }
+// A DLM may call one of its own routines directly, with keywords. It then passes the IDL form of argk:
+// one null-terminated string per argument, empty for a plain argument, e.g. "\0\0ZVARIABLE\0" for 2 plain
+// arguments and one keyword. This converts it to our GDL_PASS_KEYWORDS_LIST, plain arguments first.
+class GdlDlmKeywords {
+	std::vector<GDL_KEYWORDS_LIST> keywords;
+	std::vector<EXPORT_VPTR> args;
+	GDL_PASS_KEYWORDS_LIST list;
+public:
+	GDL_PASS_KEYWORDS_LIST* Get(int argc, EXPORT_VPTR*& argv, char* argk) {
+		if (argk == NULL || strncmp(argk, GDL_KEYWORDS_MAGIC, sizeof(GDL_KEYWORDS_MAGIC)) == 0) return (GDL_PASS_KEYWORDS_LIST*) argk;
+		for (int i = 0; i < argc; ++i) {
+			size_t l = strlen(argk);
+			if (l == 0) args.push_back(argv[i]);
+			else {
+				GDL_KEYWORDS_LIST kw = GDL_KEYWORDS_LIST();
+				kw.name = argk;
+				kw.convertedVPTR = argv[i];
+				kw.fromDlm = true;
+				if (argv[i]->type != GDL_TYP_UNDEF) kw.gdlVarPtr = VPTR_ToGDL(argv[i]);
+				keywords.push_back(kw);
+			}
+			argk += l + 1;
+		}
+		for (auto& kw : keywords) args.push_back(kw.convertedVPTR);
+		list.npassed = keywords.size();
+		list.passed = keywords.data();
+		argv = args.data();
+		return &list;
+	}
+	~GdlDlmKeywords() {
+		// VPTR_ToGDL made copies, except for objects
+		for (auto& kw : keywords) if (kw.gdlVarPtr != NULL && kw.gdlVarPtr->Type() != GDL_OBJ) GDLDelete(kw.gdlVarPtr);
+	}
+};
+
 #define KEYWORD_ACCEPT -1
 #define KEYWORD_IGNORE -2
 DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *argk_passed, GDL_KW_PAR *kw_requested, EXPORT_VPTR *plain_args, int mask) {BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
@@ -2625,7 +2712,8 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *arg
         
 //		if (hasplain) std::cerr << "IDL_KWGetParams: HAS PLAIN ARGS" << std::endl;
 
-		GDL_PASS_KEYWORDS_LIST* container = (GDL_PASS_KEYWORDS_LIST*) argk_passed;
+		GdlDlmKeywords dlmKeywords;
+		GDL_PASS_KEYWORDS_LIST* container = dlmKeywords.Get(argc, argv, argk_passed);
 		int npassed = 0;
 		int nplain=argc;
 		GDL_KEYWORDS_LIST* argk;
@@ -2704,7 +2792,7 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *arg
 				if (ret != NULL) {
 					argk[ipassed].out = true;
 					argk[ipassed].convertedVPTR = ret; //pass vptr back
-					PassedVariablesNames[ret] = argk[ipassed].varname; //memorize GDL varname
+					if (!argk[ipassed].fromDlm) PassedVariablesNames[ret] = argk[ipassed].varname; //memorize GDL varname
 				}
 			}
 			irequested++;
@@ -2719,7 +2807,8 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWProcessByOffset(int argc, EXPORT_VPTR *argv, cha
 //		if (hasplain) std::cerr << "IDL_KWGetParams: HAS PLAIN ARGS" << std::endl;
 
 		//argk is a pointer to a  GDL_PASS_KEYWORDS_LIST struct
-		GDL_PASS_KEYWORDS_LIST* container = (GDL_PASS_KEYWORDS_LIST*) argk_passed;
+		GdlDlmKeywords dlmKeywords;
+		GDL_PASS_KEYWORDS_LIST* container = dlmKeywords.Get(argc, argv, argk_passed);
 		int npassed = 0;
 		int nplain=argc;
 		GDL_KEYWORDS_LIST* argk;
@@ -2800,7 +2889,7 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWProcessByOffset(int argc, EXPORT_VPTR *argv, cha
 			    if (ret != NULL) {
 					argk[ipassed].out=true;
 					argk[ipassed].convertedVPTR=ret; //pass vptr back
-					PassedVariablesNames[ret]=argk[ipassed].varname; //memorize GDL varname
+					if (!argk[ipassed].fromDlm) PassedVariablesNames[ret]=argk[ipassed].varname; //memorize GDL varname
 				}
 			}
 		}
@@ -2829,7 +2918,34 @@ DLL_PUBLIC void  GDL_CDECL IDL_KWFreeAll(void) {BACKTRACE_ROUTINE(__FUNCTION__, 
 	}
 
 	DLL_PUBLIC void * GDL_CDECL IDL_MemRealloc(void *ptr, EXPORT_MEMINT n, const char *err_str, int action) {
-		BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) return gdlAlignedRealloc(ptr, n); //could be NOT ALIGNED!
+		BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
+		if (n > std::numeric_limits<std::ptrdiff_t>::max()) return nullptr;
+		void* resized = nullptr;
+		try {
+			if (!ptr) return n == 0 ? nullptr : MyMallocDestroyedOnExit(n);
+			const auto it = dlmAllocations.find(ptr);
+			if (it == dlmAllocations.end()) return nullptr; // Unknown allocation size.
+			if (n == 0) {
+				dlmAllocations.erase(it);
+				gdlAlignedFree(ptr);
+				return nullptr;
+			}
+			resized = gdlAlignedRealloc(ptr, n, it->second);
+			if (!resized) return nullptr; // The caller still owns the original allocation.
+			if (resized == ptr) {
+				it->second = n;
+				return resized;
+			}
+			dlmAllocations.erase(it);
+		} catch (const std::bad_alloc&) {
+			return nullptr; // The caller still owns the original allocation.
+		}
+		try {
+			dlmAllocations[resized] = n;
+		} catch (const std::bad_alloc&) {
+			// The moved block is still valid, but it is no longer freed when the call returns.
+		}
+		return resized;
 	}
 
 	DLL_PUBLIC void GDL_CDECL IDL_MemFree(GDL_REGISTER void *m, const char *err_str, int msg_action) {
@@ -2930,7 +3046,11 @@ DLL_PUBLIC EXPORT_LONG  GDL_CDECL IDL_SysvOrderValue(void){BACKTRACE_ROUTINE(__F
 DLL_PUBLIC float  GDL_CDECL IDL_SysvValuesGetFloat(int type){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) return 0;}
 
 DLL_PUBLIC int  GDL_CDECL IDL_MessageNameToCode(EXPORT_MSG_BLOCK block, const char *name){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) return 3333;} //a random (!) value
-DLL_PUBLIC EXPORT_MSG_BLOCK  GDL_CDECL IDL_MessageDefineBlock(char *block_name, int n, EXPORT_MSG_DEF *defs){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)  return MyMallocDestroyedOnExit(1);} //do nothing but returns an "address"
+// messages of a DLM: code 0 is the first one, code -1 the second...
+struct GdlMessageBlock { int n; EXPORT_MSG_DEF* defs; };
+DLL_PUBLIC EXPORT_MSG_BLOCK  GDL_CDECL IDL_MessageDefineBlock(char *block_name, int n, EXPORT_MSG_DEF *defs){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
+	return new GdlMessageBlock{n, defs}; //used as long as the DLM is loaded
+}
 DLL_PUBLIC void  GDL_CDECL IDL_MessageErrno(int code, ...){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) } //do nothing. obsoleted.
 DLL_PUBLIC void  GDL_CDECL IDL_MessageErrnoFromBlock(EXPORT_MSG_BLOCK block, int code, ...){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) } //do nothing. obsoleted.
 DLL_PUBLIC void  GDL_CDECL IDL_Message(int code, int action, ...) {	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
@@ -2952,21 +3072,26 @@ DLL_PUBLIC void  GDL_CDECL IDL_Message(int code, int action, ...) {	BACKTRACE_RO
 			ExitDlmFunctionAndWarn("IDL_MSG_EXIT forbidden for user-written routines.");
 		}
 	}
-//JUST IGNORE BLOCK for the moment
 DLL_PUBLIC void  GDL_CDECL IDL_MessageFromBlock(EXPORT_MSG_BLOCK block, int code, int action,...){
 	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-		std::string finalMessage = "";
-		char* s;
-			va_list args;
+		std::string finalMessage = "Error code " + i2s(code);
+		GdlMessageBlock* messages = (GdlMessageBlock*) block;
+		if (messages != NULL && code <= 0 && -code < messages->n && messages->defs[-code].format != NULL) {
+			std::string format = messages->defs[-code].format;
+			size_t pos = format.find("%N"); //the prefix of the message, not a printf format
+			if (pos != std::string::npos) format.erase(pos, 2);
+			va_list args, args2;
 			va_start(args, action);
-			s=va_arg(args,char*);
-			if ((size_t) s < 32768) { //not a string, more probably an integer code
-				int i=(size_t) s;
-				finalMessage += " Error code "+i2s(i);
-			} else {
-				finalMessage += std::string(s);
-			}
+			va_copy(args2, args);
+			int l = vsnprintf(NULL, 0, format.c_str(), args);
 			va_end(args);
+			if (l >= 0) {
+				std::vector<char> text(l + 1);
+				vsnprintf(text.data(), text.size(), format.c_str(), args2);
+				finalMessage = text.data();
+			}
+			va_end(args2);
+		}
 		if (action == EXPORT_MSG_INFO || action == EXPORT_MSG_RET)  {Warning(finalMessage); return;}
 		if (action == EXPORT_MSG_LONGJMP ||action == EXPORT_MSG_IO_LONGJMP) ExitDlmFunctionAndWarn(finalMessage);
 		if (action == EXPORT_MSG_EXIT) {

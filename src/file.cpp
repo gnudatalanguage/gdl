@@ -110,6 +110,10 @@
 #include <algorithm>
 #include <iterator>
 #include <sstream>
+#include <cerrno>
+#include <cstring> // strerror
+#include <memory>
+#include <vector>
 
 inline std::string replaceAllOccurencesOfDefaultTokens(const std::string& s, const std::string& f, const std::string& r) {
   if (s.empty() || f.empty() || f == r || f.size() > s.size() || s.find(f) == std::string::npos) {
@@ -2170,9 +2174,26 @@ static void PathSearch( FileListT& fileList,  const DString& pathSpec,
     return res;
   }
 
+  namespace {
+    // Counts lines across the buffers of one file: LF, CR and CR LF each end a line,
+    // and a last line without an end counts too. An empty file has no lines.
+    class LineCounter {
+      DLong64 lines = 0;
+      char last = '\n';
+    public:
+      void Add(const char* buf, int n) {
+        for (int i = 0; i < n; ++i) {
+          if (buf[i] == '\r' || (buf[i] == '\n' && last != '\r')) ++lines;
+          last = buf[i];
+        }
+      }
+      DLong64 Lines() const { return (last == '\n' || last == '\r') ? lines : lines + 1; }
+    };
+  }
+
   BaseGDL* file_lines( EnvT* e) {
-    SizeT nParam = e->NParam(1); //, "FILE_LINES");
-    DStringGDL* p0S = e->GetParAs<DStringGDL>(0); //, "FILE_LINES");
+    e->NParam(1);
+    DStringGDL* p0S = e->GetParAs<DStringGDL>(0);
 
     SizeT nEl = p0S->N_Elements();
     if (nEl == 0)
@@ -2183,72 +2204,69 @@ static void PathSearch( FileListT& fileList,  const DString& pathSpec,
     static int noExpIx = e->KeywordIx("NOEXPAND_PATH");
     bool noExp = e->KeywordSet(noExpIx);
     
-    DLongGDL* res = new DLongGDL( p0S->Dim(), BaseGDL::NOZERO);
+    auto res = std::make_unique<DLong64GDL>(p0S->Dim(), BaseGDL::NOZERO);
+    std::vector<char> buffer(64 * 1024);
+    int openFlags = O_RDONLY;
+#ifdef O_BINARY
+    openFlags |= O_BINARY;
+#endif
 
+    for (SizeT i = 0; i < nEl; ++i) {
+      std::string fname = (*p0S)[i];
+      if (!noExp) WordExp(fname);
 
-
-    if (compressed) {
-      char newinput, lastchar = 0;
-      SizeT lines;
-              gzFile gfd = NULL;
-        for (SizeT i = 0; i < nEl; ++i) {
-        std::string fname = (*p0S)[i];
-
-        if (!noExp) WordExp(fname);
-
-        if ((gfd = gzopen(fname.c_str(), "r")) == NULL) {
-          e->Throw("Could not open file for reading "); // + p0[i]);
-        }
-        lines = 0;
-        while (gzread(gfd, &newinput, 1) == 1) {
-          if (newinput == '\n') {
-            lines++;
-            if (lastchar == '\r') lines--;
-          } else if (newinput == '\r') lines++;
-          lastchar = newinput;
-        }
-        gzclose(gfd);
-        if (lastchar != '\n' && lastchar != '\r') lines++;
-
-        (*res)[ i] = lines;
+      auto readError = [&](const char* reason) {
+        e->Throw("Error reading file: " + fname + ", " + reason);
+      };
+      int fd = open(fname.c_str(), openFlags);
+      if (fd == -1) {
+        int err = errno;
+        e->Throw("Could not open file for reading: " + fname + ", " + std::strerror(err));
       }
-    } else { //
-      char* newinput=(char*) malloc(BUFSIZ);
-      char lastchar = 0;
-      SizeT lines;
-        int fd = 0;
-        for (SizeT i = 0; i < nEl; ++i) {
-        std::string fname = (*p0S)[i];
-
-        if (!noExp) WordExp(fname);
-
-        if ((fd = open(fname.c_str(), O_RDONLY)) == -1) {
-          e->Throw("Could not open file for reading "); // + p0[i]);
-        }
-        lines = 0;
-        int count=0;
-        count=read(fd, newinput, BUFSIZ);
-        while (count > 0) {
-          for (int i = 0; i < count; ++i) {
-            if (newinput[i] == '\n') {
-              lines++;
-              if (lastchar == '\r') lines--;
-            } else if (newinput[i] == '\r') lines++;
-
-            lastchar = newinput[i];
-          }
-          count=read(fd, newinput, BUFSIZ);
-        }
-
+      struct stat st;
+      if (fstat(fd, &st) < 0) {
+        int err = errno;
         close(fd);
-        if (lastchar != '\n' && lastchar != '\r') lines++;
-
-        (*res)[ i] = lines;
+        readError(std::strerror(err));
       }
-      free(newinput);
-    }
+      if (S_ISDIR(st.st_mode)) {
+        close(fd);
+        readError(std::strerror(EISDIR));
+      }
 
-    return res;
+      LineCounter counter;
+      if (compressed) {
+        std::unique_ptr<gzFile_s, decltype(&gzclose)> stream(gzdopen(fd, "rb"), &gzclose);
+        if (!stream) {
+          close(fd);
+          readError("could not initialize gzip reader");
+        }
+        int count;
+        while ((count = gzread(stream.get(), buffer.data(), buffer.size())) > 0)
+          counter.Add(buffer.data(), count);
+
+        // A truncated stream can return zero from gzread with Z_BUF_ERROR.
+        int status;
+        const char* msg = gzerror(stream.get(), &status);
+        if (status != Z_OK) {
+          // gzdopen prefixes its messages, including strerror() text, with "<fd:N>: ".
+          const char* end = std::strncmp(msg, "<fd:", 4) == 0 ? std::strstr(msg, ">: ") : nullptr;
+          readError(end ? end + 3 : msg);
+        }
+      } else {
+        int count;
+        do {
+          count = read(fd, buffer.data(), buffer.size());
+          if (count > 0) counter.Add(buffer.data(), count);
+        } while (count > 0 || (count < 0 && errno == EINTR));
+        int err = errno;
+        close(fd);
+        if (count < 0) readError(std::strerror(err));
+      }
+
+      (*res)[i] = counter.Lines();
+    }
+    return res.release();
   }
 
 

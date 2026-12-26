@@ -18,9 +18,11 @@
 
 #include "includefirst.hpp"
 
-#include <memory>
-#include <complex>
+#include <cfenv>
 #include <cmath>
+#include <complex>
+#include <memory>
+#include <type_traits>
 
 #include <gsl/gsl_sf.h>
 #include <gsl/gsl_sf_laguerre.h>
@@ -675,143 +677,99 @@ namespace lib {
     }
   }
 
-  //SIN
+  namespace {
 
-  template< typename T>
-  BaseGDL* sin_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = sin((*p0C)[0]);
-      return res;
+  constexpr int mathFlags = FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW | FE_UNDERFLOW;
+
+  // CHECK_MATH reads the caller's sticky flags. Only raise missing ones.
+  void mergeMathFlags(int flags) {
+    if (flags) {
+      const int missing = flags & ~std::fetestexcept(mathFlags);
+      if (missing)
+        std::feraiseexcept(missing);
     }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = sin((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = sin((*p0C)[ i]);
-    }
-    return res;
   }
 
-  template< typename T>
-  BaseGDL* sin_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = sin((*p0C)[0]);
-      return p0;
+  template <typename Array, typename Operation>
+  void transformMath(const Array& input, Array& output, Operation op) {
+    const SizeT n = input.N_Elements();
+    const int threads = n > 1 ? parallelize(n) : 1;
+    if (threads <= 1) {
+      for (SizeT i = 0; i < n; ++i)
+        output[i] = op(input[i]);
+      return;
     }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = sin((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = sin((*p0C)[ i]);
-    }
-    return p0;
-  }
 
-  BaseGDL* sin_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return sin_fun_template< DComplexGDL>(p0);
-      else return sin_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return sin_fun_template< DComplexDblGDL>(p0);
-      else return sin_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return sin_fun_template< DDoubleGDL>(p0);
-      else return sin_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return sin_fun_template< DFloatGDL>(p0);
-      else return sin_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = sin((*res)[ i]);
+    // Balance expensive calls on already populated buffers. Keep contiguous
+    // writes for new results and avoid starving threads on short arrays.
+    constexpr int minChunk = 4096;
+    const bool guided = &input == &output && n / threads >= minChunk;
+    int flags = 0;
+    TRACEOMP(__FILE__, __LINE__)
+#pragma omp parallel num_threads(threads)
+    {
+      // Keep pending caller flags, but ignore stale flags on reused workers.
+      const bool worker = currentThreadNumber() != 0;
+      if (worker)
+        std::feclearexcept(mathFlags);
+
+      if (guided) {
+#pragma omp for schedule(guided, minChunk) nowait
+        for (OMPInt i = 0; i < static_cast<OMPInt>(n); ++i)
+          output[i] = op(input[i]);
       } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = sin((*res)[ i]);
+#pragma omp for nowait
+        for (OMPInt i = 0; i < static_cast<OMPInt>(n); ++i)
+          output[i] = op(input[i]);
       }
-      return res;
-    }
-  }
 
-  //COS
-
-  template< typename T>
-  BaseGDL* cos_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = cos((*p0C)[0]);
-      return res;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = cos((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = cos((*p0C)[ i]);
-    }
-    return res;
-  }
-
-  template< typename T>
-  BaseGDL* cos_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = cos((*p0C)[0]);
-      return p0;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = cos((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = cos((*p0C)[ i]);
-    }
-    return p0;
-  }
-
-  BaseGDL* cos_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return cos_fun_template< DComplexGDL>(p0);
-      else return cos_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return cos_fun_template< DComplexDblGDL>(p0);
-      else return cos_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return cos_fun_template< DDoubleGDL>(p0);
-      else return cos_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return cos_fun_template< DFloatGDL>(p0);
-      else return cos_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = cos((*res)[ i]);
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = cos((*res)[ i]);
+      // Include the primary thread too. Some runtimes restore its floating-
+      // point environment when a parallel region runs with only one thread.
+      const int raised = std::fetestexcept(mathFlags);
+      if (raised) {
+        if (worker)
+          std::feclearexcept(mathFlags);
+#pragma omp atomic
+        flags |= raised;
       }
-      return res;
     }
+    mergeMathFlags(flags);
   }
 
-  //TAN
+  template <typename Operation>
+  BaseGDL* unaryMath(BaseGDL* input, bool isReference, Operation op) {
+    const auto apply = [=](auto* array) -> BaseGDL* {
+      if (!isReference) {
+        transformMath(*array, *array, op);
+        return array;
+      }
+      using Array = std::remove_pointer_t<decltype(array)>;
+      auto result = std::make_unique<Array>(array->Dim(), BaseGDL::NOZERO);
+      transformMath(*array, *result, op);
+      return result.release();
+    };
+
+    switch (input->Type()) {
+    case GDL_UNDEF:
+      throw GDLException("Variable is undefined: !NULL");
+    case GDL_FLOAT:
+      return apply(static_cast<DFloatGDL*>(input));
+    case GDL_DOUBLE:
+      return apply(static_cast<DDoubleGDL*>(input));
+    case GDL_COMPLEX:
+      return apply(static_cast<DComplexGDL*>(input));
+    case GDL_COMPLEXDBL:
+      return apply(static_cast<DComplexDblGDL*>(input));
+    default:
+      // Convert2 can run its own OpenMP region and reset the caller's flags.
+      const int pending = input->N_Elements() > 1 ? std::fetestexcept(mathFlags) : 0;
+      std::unique_ptr<DFloatGDL> result(
+          static_cast<DFloatGDL*>(input->Convert2(GDL_FLOAT, BaseGDL::COPY)));
+      mergeMathFlags(pending);
+      transformMath(*result, *result, op);
+      return result.release();
+    }
+  }
 
   template<typename T>
   static inline T tan_value(const T& value) {
@@ -823,210 +781,6 @@ namespace lib {
     return DComplex(std::tan(DComplexDbl(value)));
   }
 
-  template< typename T>
-  BaseGDL* tan_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = tan_value((*p0C)[0]);
-      return res;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = tan_value((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = tan_value((*p0C)[ i]);
-    }
-    return res;
-  }
-
-  template< typename T>
-  BaseGDL* tan_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = tan_value((*p0C)[0]);
-      return p0;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = tan_value((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = tan_value((*p0C)[ i]);
-    }
-    return p0;
-  }
-
-  BaseGDL* tan_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return tan_fun_template< DComplexGDL>(p0);
-      else return tan_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return tan_fun_template< DComplexDblGDL>(p0);
-      else return tan_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return tan_fun_template< DDoubleGDL>(p0);
-      else return tan_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return tan_fun_template< DFloatGDL>(p0);
-      else return tan_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = tan((*res)[ i]);
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = tan((*res)[ i]);
-      }
-      return res;
-    }
-  }
-
-  //SINH
-
-  template< typename T>
-  BaseGDL* sinh_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = sinh((*p0C)[0]);
-      return res;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = sinh((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = sinh((*p0C)[ i]);
-    }
-    return res;
-  }
-
-  template< typename T>
-  BaseGDL* sinh_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = sinh((*p0C)[0]);
-      return p0;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = sinh((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = sinh((*p0C)[ i]);
-    }
-    return p0;
-  }
-
-  BaseGDL* sinh_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return sinh_fun_template< DComplexGDL>(p0);
-      else return sinh_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return sinh_fun_template< DComplexDblGDL>(p0);
-      else return sinh_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return sinh_fun_template< DDoubleGDL>(p0);
-      else return sinh_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return sinh_fun_template< DFloatGDL>(p0);
-      else return sinh_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = sinh((*res)[ i]);
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = sinh((*res)[ i]);
-      }
-      return res;
-    }
-  }
-
-  //COSH
-
-  template< typename T>
-  BaseGDL* cosh_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = cosh((*p0C)[0]);
-      return res;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = cosh((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = cosh((*p0C)[ i]);
-    }
-    return res;
-  }
-
-  template< typename T>
-  BaseGDL* cosh_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = cosh((*p0C)[0]);
-      return p0;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = cosh((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = cosh((*p0C)[ i]);
-    }
-    return p0;
-  }
-
-  BaseGDL* cosh_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return cosh_fun_template< DComplexGDL>(p0);
-      else return cosh_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return cosh_fun_template< DComplexDblGDL>(p0);
-      else return cosh_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return cosh_fun_template< DDoubleGDL>(p0);
-      else return cosh_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return cosh_fun_template< DFloatGDL>(p0);
-      else return cosh_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = cosh((*res)[ i]);
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = cosh((*res)[ i]);
-      }
-      return res;
-    }
-  }
-
-  //TANH
-
   template<typename T>
   static inline T tanh_value(const T& value) {
     return std::tanh(value);
@@ -1037,272 +791,44 @@ namespace lib {
     return DComplex(std::tanh(DComplexDbl(value)));
   }
 
-  template< typename T>
-  BaseGDL* tanh_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = tanh_value((*p0C)[0]);
-      return res;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = tanh_value((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = tanh_value((*p0C)[ i]);
-    }
-    return res;
+  } // namespace
+
+  BaseGDL* sin_fun(BaseGDL* p0, bool isReference) {
+    return unaryMath(p0, isReference, [](const auto& x) { return std::sin(x); });
   }
 
-  template< typename T>
-  BaseGDL* tanh_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = tanh_value((*p0C)[0]);
-      return p0;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = tanh_value((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = tanh_value((*p0C)[ i]);
-    }
-    return p0;
+  BaseGDL* cos_fun(BaseGDL* p0, bool isReference) {
+    return unaryMath(p0, isReference, [](const auto& x) { return std::cos(x); });
+  }
+
+  BaseGDL* tan_fun(BaseGDL* p0, bool isReference) {
+    return unaryMath(p0, isReference, [](const auto& x) { return tan_value(x); });
+  }
+
+  BaseGDL* sinh_fun(BaseGDL* p0, bool isReference) {
+    return unaryMath(p0, isReference, [](const auto& x) { return std::sinh(x); });
+  }
+
+  BaseGDL* cosh_fun(BaseGDL* p0, bool isReference) {
+    return unaryMath(p0, isReference, [](const auto& x) { return std::cosh(x); });
   }
 
   BaseGDL* tanh_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return tanh_fun_template< DComplexGDL>(p0);
-      else return tanh_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return tanh_fun_template< DComplexDblGDL>(p0);
-      else return tanh_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return tanh_fun_template< DDoubleGDL>(p0);
-      else return tanh_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return tanh_fun_template< DFloatGDL>(p0);
-      else return tanh_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = tanh((*res)[ i]);
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = tanh((*res)[ i]);
-      }
-      return res;
-    }
-  }
-
-  template< typename T>
-  BaseGDL* asin_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = asin((*p0C)[0]);
-      return res;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = asin((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = asin((*p0C)[ i]);
-    }
-    return res;
-  }
-
-  template< typename T>
-  BaseGDL* asin_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = asin((*p0C)[0]);
-      return p0;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = asin((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = asin((*p0C)[ i]);
-    }
-    return p0;
+    return unaryMath(p0, isReference, [](const auto& x) { return tanh_value(x); });
   }
 
   BaseGDL* asin_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return asin_fun_template< DComplexGDL>(p0);
-      else return asin_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return asin_fun_template< DComplexDblGDL>(p0);
-      else return asin_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return asin_fun_template< DDoubleGDL>(p0);
-      else return asin_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return asin_fun_template< DFloatGDL>(p0);
-      else return asin_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = asin((*res)[ i]);
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = asin((*res)[ i]);
-      }
-      return res;
-    }
-  }
-
-  template< typename T>
-  BaseGDL* acos_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = acos((*p0C)[0]);
-      return res;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = acos((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = acos((*p0C)[ i]);
-    }
-    return res;
-  }
-
-  template< typename T>
-  BaseGDL* acos_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = acos((*p0C)[0]);
-      return p0;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = acos((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = acos((*p0C)[ i]);
-    }
-    return p0;
+    return unaryMath(p0, isReference, [](const auto& x) { return std::asin(x); });
   }
 
   BaseGDL* acos_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return acos_fun_template< DComplexGDL>(p0);
-      else return acos_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return acos_fun_template< DComplexDblGDL>(p0);
-      else return acos_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return acos_fun_template< DDoubleGDL>(p0);
-      else return acos_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return acos_fun_template< DFloatGDL>(p0);
-      else return acos_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = acos((*res)[ i]);
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = acos((*res)[ i]);
-      }
-      return res;
-    }
-  }
-
-  //EXP
-
-  template< typename T>
-  BaseGDL* exp_fun_template(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    T* res = new T(p0C->Dim(), BaseGDL::NOZERO);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*res)[0] = exp((*p0C)[0]);
-      return res;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = exp((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = exp((*p0C)[ i]);
-    }
-    return res;
-  }
-
-  template< typename T>
-  BaseGDL* exp_fun_template_grab(BaseGDL* p0) {
-    T* p0C = static_cast<T*> (p0);
-    SizeT nEl = p0->N_Elements();
-    if (nEl == 1) {
-      (*p0C)[0] = exp((*p0C)[0]);
-      return p0;
-    }
-    if ((GDL_NTHREADS=parallelize( nEl))==1) {
-      for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = exp((*p0C)[ i]);
-    } else {
-      TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-        for (SizeT i = 0; i < nEl; ++i) (*p0C)[ i] = exp((*p0C)[ i]);
-    }
-    return p0;
+    return unaryMath(p0, isReference, [](const auto& x) { return std::acos(x); });
   }
 
   BaseGDL* exp_fun(BaseGDL* p0, bool isReference) {
-    SizeT nEl = p0->N_Elements();
-    DType p0Type = p0->Type();
-    if (p0Type == GDL_UNDEF) throw GDLException("Variable is undefined: !NULL");
-    if (p0Type == GDL_COMPLEX)
-      if (isReference) return exp_fun_template< DComplexGDL>(p0);
-      else return exp_fun_template_grab< DComplexGDL>(p0);
-    else if (p0Type == GDL_COMPLEXDBL)
-      if (isReference) return exp_fun_template< DComplexDblGDL>(p0);
-      else return exp_fun_template_grab< DComplexDblGDL>(p0);
-    else if (p0Type == GDL_DOUBLE)
-      if (isReference) return exp_fun_template< DDoubleGDL>(p0);
-      else return exp_fun_template_grab< DDoubleGDL>(p0);
-    else if (p0Type == GDL_FLOAT)
-      if (isReference) return exp_fun_template< DFloatGDL>(p0);
-      else return exp_fun_template_grab< DFloatGDL>(p0);
-    else {
-      DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY));
-      if ((GDL_NTHREADS=parallelize( nEl))==1) {
-        for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = exp((*res)[ i]);
-      } else {
-        TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-          for (SizeT i = 0; i < nEl; ++i)(*res)[ i] = exp((*res)[ i]);
-      }
-      return res;
-    }
+    return unaryMath(p0, isReference, [](const auto& x) { return std::exp(x); });
   }
-  
+
   template< typename T>
   BaseGDL* signum_fun_template(BaseGDL* p0) {
     T* p0C = static_cast<T*> (p0);
@@ -2080,81 +1606,13 @@ namespace lib {
           return res;
         }
       } else {
-        if (p0->Type() == GDL_DOUBLE) {
-          DDoubleGDL* p0D = static_cast<DDoubleGDL*> (p0);
-          DDoubleGDL* res = new DDoubleGDL(p0D->Dim(), BaseGDL::NOZERO);
-          if (nEl == 1) {
-            (*res)[ 0] = atan((*p0D)[ 0]);
-            return res;
-          }
-          if ((GDL_NTHREADS=parallelize( nEl))==1) {
-            for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = atan((*p0D)[i]);
-          } else {
-            TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-              for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = atan((*p0D)[i]);
-          }
-          return res;
-        } else if (p0->Type() == GDL_FLOAT) {
-          DFloatGDL* p0F = static_cast<DFloatGDL*> (p0);
-          DFloatGDL* res = new DFloatGDL(p0F->Dim(), BaseGDL::NOZERO);
-          if (nEl == 1) {
-            (*res)[ 0] = atan((*p0F)[ 0]);
-            return res;
-          }
-          if ((GDL_NTHREADS=parallelize( nEl))==1) {
-            for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = atan((*p0F)[i]);
-          } else {
-            TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-              for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = atan((*p0F)[i]);
-          }
-          return res;
-        } else if (p0->Type() == GDL_COMPLEX) {
-          DComplexGDL* p0C = static_cast<DComplexGDL*> (p0);
-          DComplexGDL* res = new DComplexGDL(p0C->Dim(), BaseGDL::NOZERO);
-          if (nEl == 1) {
-            (*res)[ 0] = std::atan((*p0C)[ 0]);
-            return res;
-          }
-          if ((GDL_NTHREADS=parallelize( nEl))==1) {
-            for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = std::atan((*p0C)[ i]);
-          } else {
-            TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-              for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = std::atan((*p0C)[ i]);
-          }
-          return res;
-        } else if (p0->Type() == GDL_COMPLEXDBL) {
-          DComplexDblGDL* p0C = static_cast<DComplexDblGDL*> (p0);
-          DComplexDblGDL* res = new DComplexDblGDL(p0C->Dim(), BaseGDL::NOZERO);
-          if (nEl == 1) {
-            (*res)[ 0] = std::atan((*p0C)[ 0]);
-            return res;
-          }
-          if ((GDL_NTHREADS=parallelize( nEl))==1) {
-            for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = std::atan((*p0C)[ i]);
-          } else {
-            TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-              for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = std::atan((*p0C)[ i]);
-          }
-          return res;
-        } else {
-          DFloatGDL* res = static_cast<DFloatGDL*> (p0->Convert2(GDL_FLOAT, BaseGDL::COPY)); //use same allocation
-          if (nEl == 1) {
-            (*res)[ 0] = atan((*res)[ 0]);
-            return res;
-          }
-          if ((GDL_NTHREADS=parallelize( nEl))==1) {
-            for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = atan((*res)[i]);
-          } else {
-            TRACEOMP(__FILE__, __LINE__)
-#pragma omp parallel for num_threads(GDL_NTHREADS)
-              for (SizeT i = 0; i < nEl; ++i) (*res)[ i] = atan((*res)[i]);
-          }
-          return res;
-        }
+        // Unlike the direct functions, ATAN's environment owns temporaries
+        // until we return the argument itself as the result.
+        BaseGDL* result = unaryMath(p0, !e->LocalPar(0),
+                                    [](const auto& x) { return std::atan(x); });
+        if (result == p0)
+          e->StealLocalPar(0);
+        return result;
       }
     }
     assert(false);

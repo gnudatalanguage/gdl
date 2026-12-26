@@ -1064,22 +1064,16 @@ early_return:
       throw GDLException(e->CallingNode(),
         "WAIT: Argument must be non-negative"
         + e->GetParString(0));
-    // if large wait, use seconds, else use microseconds
-    if (waittime > 10) {
-      SizeT dur = 1000 * waittime;
-      auto const wait_time = std::chrono::milliseconds(dur);
-      auto const start_time = std::chrono::steady_clock::now();
-      auto next_time = start_time + wait_time; // regularly updated time point
-      GDLEventHandler(); //finish event business
+    // use microseconds precision, cut in 10 ms small sleeps to enable control-c interrupt and eventually wake up the wxWidget eventloop
+    SizeT dur = 1000000 * waittime;
+    auto const wait_time = std::chrono::microseconds(10000); // aka 10 millisecs
+    auto const end_time = std::chrono::steady_clock::now() + std::chrono::microseconds(dur); // fixed end time: no drift, no lost remainder
+    do {
+      GDLWxEventHandler(); //finish event business
+      if (sigControlC) return;
+      auto next_time = std::min(std::chrono::steady_clock::now() + wait_time, end_time); // regularly updated time point
       std::this_thread::sleep_until(next_time);
-    } else {
-      SizeT dur = 1000000 * waittime;
-      auto const wait_time = std::chrono::microseconds(dur);
-      auto const start_time = std::chrono::steady_clock::now();
-      auto next_time = start_time + wait_time; // regularly updated time point
-      GDLEventHandler(); //finish event business
-      std::this_thread::sleep_until(next_time);
-    }
+    } while (std::chrono::steady_clock::now() < end_time);
   }
 
   typedef struct {

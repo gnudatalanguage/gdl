@@ -221,6 +221,19 @@ endif(HAVE_LIBWXWIDGETS AND WIN32)
 set_source_files_properties(magick_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 set_source_files_properties(libinit_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 
+# Keep Horner and interpolation consistent across CPUs with and without FMA.
+# Contracting a multiply and add can move a coordinate across the MISSING
+# boundary or change an integer blend after truncation. See horner() and
+# the LONG bilinear rounding check in test_poly2d_polynomial.pro.
+if(MSVC)
+  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS /fp:strict)
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+  # GCC's LTO step may re-enable contraction at link time.
+  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off -fno-lto)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(Clang|AppleClang)$")
+  set_property(SOURCE poly_2d.cpp APPEND PROPERTY COMPILE_OPTIONS -ffp-contract=off)
+endif()
+
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
   include(GdlCheckComplexConversion)
@@ -315,8 +328,10 @@ endif(PYTHON_MODULE)
 if (NOT APPLE AND NOT OSX AND NOT MINGW)
     set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--export-dynamic") # -fvisibility=hidden 
 endif()
-if (APPLE OR OSX )
-    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fvisibility=protected") #-exported_symbols_list ${EXPORTED_SYMBOLS_LIST}")
+if((APPLE OR OSX) AND NOT PYTHON_MODULE)
+    # DLMs and native LINKIMAGE modules resolve symbols from the executable.
+    # Keep those globals available even with LTO or dead stripping enabled.
+    target_link_options(gdl PRIVATE "LINKER:-export_dynamic")
 endif()
 if (MINGW )
   #set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -Wl,--export-all-symbols")

@@ -5,6 +5,13 @@ The threaded version of the function or procedure is triggered by the size (N_EL
 !CPU.TPOOOL_MIN_ELTS is the minimum number of elements that will trigger parallell processing. Default is 100000.
 !CPU.TPOOOL_MAX_ELTS limits the parallel processing to arrays of size inferior to this value. Defaults to 0, which means: no maximum value.
 
+macOS on Apple silicon with LLVM's libomp: by default libomp puts idle threads to sleep right after each parallel region
+(KMP_BLOCKTIME=0), and waking them often costs more than the parallel part saves. GDL therefore lets idle threads spin
+for 1 ms and allows them to yield the CPU while they spin (KMP_BLOCKTIME=1, KMP_USE_YIELD=1), unless KMP_BLOCKTIME,
+KMP_USE_YIELD, OMP_WAIT_POLICY or KMP_LIBRARY is set in the environment. KMP_BLOCKTIME=0 restores libomp's default
+(least CPU use). Setting a larger KMP_BLOCKTIME without KMP_USE_YIELD=1 is not recommended: once threads have spun and
+fallen asleep, the next parallel region can take several milliseconds to start.
+
 At the moment, operations on objects and pointers are not using OpenMP. Please open an issue (with simple working example) if this seems necessary.
 
 The list of 'thread pool' operations, functions, routines, etc that use it is:
