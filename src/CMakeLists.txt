@@ -221,6 +221,12 @@ endif(HAVE_LIBWXWIDGETS AND WIN32)
 set_source_files_properties(magick_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 set_source_files_properties(libinit_cl.cpp PROPERTIES COMPILE_FLAGS -Wno-deprecated-declarations)
 
+if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
+   CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
+  include(GdlCheckComplexConversion)
+  gdl_check_complex_conversion()
+endif()
+
 # In the reference cases, IDL appears to round i * INCREMENT before adding START.
 # Disable contraction only for the index generation loops.
 if(MSVC)
@@ -233,12 +239,6 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
     # GCC can contract these operations again during link-time optimization.
     set_property(SOURCE indgen.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
   endif()
-endif()
-
-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
-   CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
-  include(GdlCheckComplexConversion)
-  gdl_check_complex_conversion()
 endif()
 
 #whereami
