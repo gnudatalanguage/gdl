@@ -72,7 +72,8 @@
 ;
 ;
 ; OUTPUT:
-;   structure      Structure containing the file columns.
+;   structure      Structure containing the file columns, or 0 if there
+;                  are no data records.
 ;
 ;
 ; KEYED OUTPUTS:
@@ -140,11 +141,8 @@ compile_opt idl2, hidden
 
 ON_ERROR, 2
 ;
-if FILE_TEST(filename, /directory) then $
-   MESSAGE, 'this is not a file but a directory !'
-if not FILE_TEST(filename) then MESSAGE, 'Invalid filename'
-;
-nline = FILE_LINES(filename) 
+nline = FILE_LINES(filename)
+if nline eq 0 then return, !NULL
 text = STRARR(nline)
 OPENR, unit, filename, /GET_LUN
 READF, unit, text
@@ -239,23 +237,21 @@ text=READ_ASCII_READ(filename)
 ; get the header
 ;----------------
 ;
-if ARG_PRESENT(header) then begin
-   if data_start eq 0 then begin
-      if N_ELEMENTS(header) ne 0 then junk = TEMPORARY(header)
-   endif else begin
-      header = text[0:data_start-1]
-      ;; text = text[data_start:*]
-   endelse
-endif
-;
-if data_start ne 0 then begin
-   if data_start gt N_ELEMENTS(text) - 1 then begin
+if data_start eq 0 then begin
+   if ARG_PRESENT(header) && N_ELEMENTS(header) ne 0 then junk = TEMPORARY(header)
+   if N_ELEMENTS(text) eq 0 then begin
+      linecount = 0
+      return, 0
+   endif
+endif else begin
+   if data_start ge N_ELEMENTS(text) then begin
       MESSAGE, 'DATA_START value >= data length (' $
                + STRTRIM(STRING(data_start), 2) + ' >= ' $
-               + STRTRIM(STRING(N_ELEMENTS(text)),2) + ')' 
+               + STRTRIM(STRING(N_ELEMENTS(text)),2) + ')'
    endif
+   if ARG_PRESENT(header) then header = text[0:data_start-1]
    text = text[data_start:*]
-endif
+endelse
 ;
 ;-----------------
 ; remove comments

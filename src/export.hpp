@@ -131,12 +131,15 @@ typedef struct {
   UCHAR type;
   bool global; // associated variable
   std::string varname; 
+  bool fromDlm; // keyword passed by a DLM calling one of its own routines
 } GDL_KEYWORDS_LIST;
 
-typedef struct {
-  int npassed;
-  GDL_KEYWORDS_LIST* passed;
-} GDL_PASS_KEYWORDS_LIST;
+#define GDL_KEYWORDS_MAGIC "\001GDLKW"
+struct GDL_PASS_KEYWORDS_LIST {
+  char magic[8] = GDL_KEYWORDS_MAGIC; // must be first, see GdlDlmKeywords
+  int npassed = 0;
+  GDL_KEYWORDS_LIST* passed = nullptr;
+};
 
 extern "C" {  
   DLL_PUBLIC char * GDL_CDECL IDL_VarName(EXPORT_VPTR v);
@@ -590,10 +593,14 @@ EXPORT_VPTR GDL_ToVPTR(BaseGDL* var, bool global = false, bool is_kw = false, EX
 		for (int i = 0; i < rank; ++i) dims[i] = gdlstruct->Dim(i);
 		SizeT arr = 0;
 		SizeT ret = GdlStructDump(gdlstruct, arr, s);
-		v = IDL_ImportArray(newArrayDescr ? newArrayDescr->n_dim : std::max(1, rank),
-		                    newArrayDescr ? newArrayDescr->dim : dims,
-		                    GDL_TYP_STRUCT, reinterpret_cast<UCHAR*>(ret), nullptr, s);
-		if (global) v->flags &= ~GDL_V_TEMP;
+		EXPORT_VPTR data = IDL_ImportArray(
+		    newArrayDescr ? newArrayDescr->n_dim : std::max(1, rank),
+		    newArrayDescr ? newArrayDescr->dim : dims,
+		    GDL_TYP_STRUCT, reinterpret_cast<UCHAR*>(ret), nullptr, s);
+		if (!global) return data;
+		v = NewTMPVPTRFromGDL(is_kw, global); // a named variable is not temporary
+		*v = *data;
+		v->flags &= ~GDL_V_TEMP;
 		return v;
 	}
 	v = NewTMPVPTRFromGDL(is_kw, global);
@@ -1789,6 +1796,7 @@ if (dim) for (auto i=0; i< n_dim; ++i) {
 	v->value.arr->dim[i] = dim[i];
 }
 v->value.arr->n_elts=l;
+while (dim && n_dim > 1 && dim[n_dim-1] == 1) --n_dim; //no trailing dimensions of 1, as IDL
 v->value.arr->n_dim = n_dim;
 EXPORT_LONG64 sz=IDL_TypeSizeFunc(type);
 v->value.arr->elt_len = sz;
@@ -2308,7 +2316,7 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtULng64(int argc, EXPORT_VPTR argv[]) {B
 
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtMEMINT(int argc, EXPORT_VPTR argv[]) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) 
 	EXPORT_VPTR v;
-	static const bool arch64= (sizeof(EXPORT_VPTR) == 64);
+	static const bool arch64= (sizeof(EXPORT_VPTR) == 8); //in bytes
 	if (arch64) v=IDL_CvtULng64(argc, argv); else v=IDL_CvtULng(argc, argv);
 	v->type=GDL_TYP_MEMINT;
 	return v;
@@ -2316,8 +2324,8 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtMEMINT(int argc, EXPORT_VPTR argv[]) {B
 
 DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtFILEINT(int argc, EXPORT_VPTR argv[]) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) 
 	EXPORT_VPTR v;
-	static const bool arch64= (sizeof(EXPORT_VPTR) == 64);
-	if (arch64) v=IDL_CvtULng64(argc, argv); else v=IDL_CvtULng(argc, argv);
+	static const bool arch64= (sizeof(EXPORT_VPTR) == 8); //in bytes
+	if (arch64) v=IDL_CvtLng64(argc, argv); else v=IDL_CvtLng(argc, argv);
 	v->type=GDL_TYP_FILEINT;
 	return v;
 }
@@ -2480,7 +2488,7 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtString(int argc, EXPORT_VPTR argv[], ch
 		if (argv[0]->value.arr->n_dim == 1) {
 			char *dstval = (char*) MyMallocDestroyedOnExit(argv[0]->value.arr->n_elts);
 			ret->value.str.s=dstval;
-			ret->value.str.slen=argv[0]->value.arr->n_elts;
+			ret->value.str.slen=strnlen((char*)argv[0]->value.arr->data, argv[0]->value.arr->n_elts); //stop at the first null, as IDL
 			memcpy(dstval,argv[0]->value.arr->data,ret->value.str.slen);
 			return ret;
 		}
@@ -2507,8 +2515,8 @@ DLL_PUBLIC EXPORT_VPTR  GDL_CDECL IDL_CvtString(int argc, EXPORT_VPTR argv[], ch
 		EXPORT_STRING* p=(EXPORT_STRING*)dstval;
 		for (auto i = 0, k = 0; i < dstArrayDescr->n_elts; ++i, k+=sz) { //for each dest string
 			p[i].s=(char*) MyMallocDestroyedOnExit(sz);
-			p[i].slen=sz;
-			memcpy(p[i].s,(srcArrayDescr->data+k),sz);
+			p[i].slen=strnlen((char*)srcArrayDescr->data+k, sz); //stop at the first null, as IDL
+			memcpy(p[i].s,(srcArrayDescr->data+k),p[i].slen);
 		}
 		return ret;
 
@@ -2525,6 +2533,8 @@ int l=IDL_TypeSizeFunc(type);
 memset((void*) (address), 0, l);
 }
 
+
+void GdlExportAbsentKeyword(GDL_KW_PAR requested, void* kw_result);
 
 //works for OLD an NEW API, by checking if kw_result is NULL.
 EXPORT_VPTR GdlExportPresentKeyword(GDL_KW_PAR requested, GDL_KEYWORDS_LIST passed, void* kw_result) {BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
@@ -2543,6 +2553,11 @@ bool inputByReference = ((requested.flags & GDL_KW_VIN) == GDL_KW_VIN); // input
 bool isoutput = ((requested.flags & GDL_KW_OUT) == GDL_KW_OUT);
 bool isarray = ((requested.flags & GDL_KW_ARRAY) == GDL_KW_ARRAY); //var must be an array, field is a GDL_KW_ARR_DESC_R*
 bool byMask = ((requested.flags & GDL_KW_VALUE) == GDL_KW_VALUE);
+// as IDL, an undefined variable passed to an input keyword is the same as no keyword
+if (passed.gdlVarPtr == NULL && !isoutput) {
+	GdlExportAbsentKeyword(requested, kw_result);
+	return NULL;
+}
 // tag 'out' those that will get a return value
 if (requested.specified != NULL) { // need write 0 or 1 in a special int in KW structure
 	size_t global_address = (size_t) (kw_result)+(size_t) (requested.specified);
@@ -2553,7 +2568,6 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 	//if (isoutput && !global) ExitDlmFunctionAndWarn("Keyword " + std::string(requested.keyword) + " must be a named variable.");
 	BaseGDL* var = passed.gdlVarPtr;
 	//if requested var is NULL here, it is an undefined var, which MAY be returned as good value.
-	if (var == NULL && !isoutput) ExitDlmFunctionAndWarn("GDLExportKeyword: variable " + std::string(requested.keyword) + " is not defined.");
 	if (iszero) {
 		if (isoutput) {
 			memset((void*) (global_address), 0, sizeof(EXPORT_VPTR*)); /* Special hint:
@@ -2586,7 +2600,8 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 			*passedArraySize = var->N_Elements();
 			size_t data_address = (size_t) (kw_result)+(size_t) ((*arr_desc).data); //address where to pass elements
 			EXPORT_VPTR v=IDL_BasicTypeConversion(1,&passed.convertedVPTR,requested.type);
-			memcpy((void*) data_address, v->value.arr->data, v->value.arr->arr_len);
+			if (ISARRAY(v)) memcpy((void*) data_address, v->value.arr->data, v->value.arr->arr_len);
+			else memcpy((void*) data_address, &v->value, IDL_TypeSize[v->type]); //a scalar is accepted, as IDL
 			if (kw_result) memcpy(kw_result, &cleanMem, sizeof (int)); //make GDL_KW_FREE in called program call GDL_KWFree();
 			return NULL;
 		} else {
@@ -2610,7 +2625,8 @@ if (requested.value != NULL) { // need to pass either an address of a EXPORT_VPT
 			return NULL;
 		}
 	} else if (isoutput) {
-				toBeReturned = NewNAMEDVPTR(); //create a global EXPORT_VPTR that will return a real variable
+				if (passed.fromDlm) toBeReturned = passed.convertedVPTR; //the caller's own variable
+				else toBeReturned = NewNAMEDVPTR(); //create a global EXPORT_VPTR that will return a real variable
 				memcpy((void*) global_address, (void*) (&toBeReturned), sizeof (EXPORT_VPTR)); //pass address of a EXPORT_VAR that will contain the result.
                 return toBeReturned;
 	}
@@ -2661,6 +2677,41 @@ void dumpkw(GDL_KW_PAR kw){
 	std::cerr<<" type: "<<(int) kw.type<<std::endl;
 	std::cerr<<" value: 0x"<<std::hex<<(size_t)kw.value<<std::endl;
 }
+// A DLM may call one of its own routines directly, with keywords. It then passes the IDL form of argk:
+// one null-terminated string per argument, empty for a plain argument, e.g. "\0\0ZVARIABLE\0" for 2 plain
+// arguments and one keyword. This converts it to our GDL_PASS_KEYWORDS_LIST, plain arguments first.
+class GdlDlmKeywords {
+	std::vector<GDL_KEYWORDS_LIST> keywords;
+	std::vector<EXPORT_VPTR> args;
+	GDL_PASS_KEYWORDS_LIST list;
+public:
+	GDL_PASS_KEYWORDS_LIST* Get(int argc, EXPORT_VPTR*& argv, char* argk) {
+		if (argk == NULL || strncmp(argk, GDL_KEYWORDS_MAGIC, sizeof(GDL_KEYWORDS_MAGIC)) == 0) return (GDL_PASS_KEYWORDS_LIST*) argk;
+		for (int i = 0; i < argc; ++i) {
+			size_t l = strlen(argk);
+			if (l == 0) args.push_back(argv[i]);
+			else {
+				GDL_KEYWORDS_LIST kw = GDL_KEYWORDS_LIST();
+				kw.name = argk;
+				kw.convertedVPTR = argv[i];
+				kw.fromDlm = true;
+				if (argv[i]->type != GDL_TYP_UNDEF) kw.gdlVarPtr = VPTR_ToGDL(argv[i]);
+				keywords.push_back(kw);
+			}
+			argk += l + 1;
+		}
+		for (auto& kw : keywords) args.push_back(kw.convertedVPTR);
+		list.npassed = keywords.size();
+		list.passed = keywords.data();
+		argv = args.data();
+		return &list;
+	}
+	~GdlDlmKeywords() {
+		// VPTR_ToGDL made copies, except for objects
+		for (auto& kw : keywords) if (kw.gdlVarPtr != NULL && kw.gdlVarPtr->Type() != GDL_OBJ) GDLDelete(kw.gdlVarPtr);
+	}
+};
+
 #define KEYWORD_ACCEPT -1
 #define KEYWORD_IGNORE -2
 DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *argk_passed, GDL_KW_PAR *kw_requested, EXPORT_VPTR *plain_args, int mask) {BACKTRACE_ROUTINE(__FUNCTION__,__FILE__,__LINE__)
@@ -2668,7 +2719,8 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *arg
         
 //		if (hasplain) std::cerr << "IDL_KWGetParams: HAS PLAIN ARGS" << std::endl;
 
-		GDL_PASS_KEYWORDS_LIST* container = (GDL_PASS_KEYWORDS_LIST*) argk_passed;
+		GdlDlmKeywords dlmKeywords;
+		GDL_PASS_KEYWORDS_LIST* container = dlmKeywords.Get(argc, argv, argk_passed);
 		int npassed = 0;
 		int nplain=argc;
 		GDL_KEYWORDS_LIST* argk;
@@ -2747,7 +2799,7 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWGetParams(int argc, EXPORT_VPTR *argv, char *arg
 				if (ret != NULL) {
 					argk[ipassed].out = true;
 					argk[ipassed].convertedVPTR = ret; //pass vptr back
-					PassedVariablesNames[ret] = argk[ipassed].varname; //memorize GDL varname
+					if (!argk[ipassed].fromDlm) PassedVariablesNames[ret] = argk[ipassed].varname; //memorize GDL varname
 				}
 			}
 			irequested++;
@@ -2762,7 +2814,8 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWProcessByOffset(int argc, EXPORT_VPTR *argv, cha
 //		if (hasplain) std::cerr << "IDL_KWGetParams: HAS PLAIN ARGS" << std::endl;
 
 		//argk is a pointer to a  GDL_PASS_KEYWORDS_LIST struct
-		GDL_PASS_KEYWORDS_LIST* container = (GDL_PASS_KEYWORDS_LIST*) argk_passed;
+		GdlDlmKeywords dlmKeywords;
+		GDL_PASS_KEYWORDS_LIST* container = dlmKeywords.Get(argc, argv, argk_passed);
 		int npassed = 0;
 		int nplain=argc;
 		GDL_KEYWORDS_LIST* argk;
@@ -2843,7 +2896,7 @@ DLL_PUBLIC int  GDL_CDECL IDL_KWProcessByOffset(int argc, EXPORT_VPTR *argv, cha
 			    if (ret != NULL) {
 					argk[ipassed].out=true;
 					argk[ipassed].convertedVPTR=ret; //pass vptr back
-					PassedVariablesNames[ret]=argk[ipassed].varname; //memorize GDL varname
+					if (!argk[ipassed].fromDlm) PassedVariablesNames[ret]=argk[ipassed].varname; //memorize GDL varname
 				}
 			}
 		}
@@ -3000,7 +3053,11 @@ DLL_PUBLIC EXPORT_LONG  GDL_CDECL IDL_SysvOrderValue(void){BACKTRACE_ROUTINE(__F
 DLL_PUBLIC float  GDL_CDECL IDL_SysvValuesGetFloat(int type){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) return 0;}
 
 DLL_PUBLIC int  GDL_CDECL IDL_MessageNameToCode(EXPORT_MSG_BLOCK block, const char *name){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) return 3333;} //a random (!) value
-DLL_PUBLIC EXPORT_MSG_BLOCK  GDL_CDECL IDL_MessageDefineBlock(char *block_name, int n, EXPORT_MSG_DEF *defs){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)  return MyMallocDestroyedOnExit(1);} //do nothing but returns an "address"
+// messages of a DLM: code 0 is the first one, code -1 the second...
+struct GdlMessageBlock { int n; EXPORT_MSG_DEF* defs; };
+DLL_PUBLIC EXPORT_MSG_BLOCK  GDL_CDECL IDL_MessageDefineBlock(char *block_name, int n, EXPORT_MSG_DEF *defs){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
+	return new GdlMessageBlock{n, defs}; //used as long as the DLM is loaded
+}
 DLL_PUBLIC void  GDL_CDECL IDL_MessageErrno(int code, ...){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) } //do nothing. obsoleted.
 DLL_PUBLIC void  GDL_CDECL IDL_MessageErrnoFromBlock(EXPORT_MSG_BLOCK block, int code, ...){BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__) } //do nothing. obsoleted.
 DLL_PUBLIC void  GDL_CDECL IDL_Message(int code, int action, ...) {	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
@@ -3022,21 +3079,26 @@ DLL_PUBLIC void  GDL_CDECL IDL_Message(int code, int action, ...) {	BACKTRACE_RO
 			ExitDlmFunctionAndWarn("IDL_MSG_EXIT forbidden for user-written routines.");
 		}
 	}
-//JUST IGNORE BLOCK for the moment
 DLL_PUBLIC void  GDL_CDECL IDL_MessageFromBlock(EXPORT_MSG_BLOCK block, int code, int action,...){
 	BACKTRACE_ROUTINE(__FUNCTION__, __FILE__, __LINE__)
-		std::string finalMessage = "";
-		char* s;
-			va_list args;
+		std::string finalMessage = "Error code " + i2s(code);
+		GdlMessageBlock* messages = (GdlMessageBlock*) block;
+		if (messages != NULL && code <= 0 && -code < messages->n && messages->defs[-code].format != NULL) {
+			std::string format = messages->defs[-code].format;
+			size_t pos = format.find("%N"); //the prefix of the message, not a printf format
+			if (pos != std::string::npos) format.erase(pos, 2);
+			va_list args, args2;
 			va_start(args, action);
-			s=va_arg(args,char*);
-			if ((size_t) s < 32768) { //not a string, more probably an integer code
-				int i=(size_t) s;
-				finalMessage += " Error code "+i2s(i);
-			} else {
-				finalMessage += std::string(s);
-			}
+			va_copy(args2, args);
+			int l = vsnprintf(NULL, 0, format.c_str(), args);
 			va_end(args);
+			if (l >= 0) {
+				std::vector<char> text(l + 1);
+				vsnprintf(text.data(), text.size(), format.c_str(), args2);
+				finalMessage = text.data();
+			}
+			va_end(args2);
+		}
 		if (action == EXPORT_MSG_INFO || action == EXPORT_MSG_RET)  {Warning(finalMessage); return;}
 		if (action == EXPORT_MSG_LONGJMP ||action == EXPORT_MSG_IO_LONGJMP) ExitDlmFunctionAndWarn(finalMessage);
 		if (action == EXPORT_MSG_EXIT) {

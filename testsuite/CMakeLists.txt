@@ -62,6 +62,14 @@ if(TEST test_cleanup_interactive.pro)
     "GDL_TEST_EXECUTABLE=$<TARGET_FILE:gdl>")
 endif()
 
+add_test(NAME test_interpreter_compilation
+  COMMAND "${CMAKE_COMMAND}"
+    "-DGDL_BINARY=${GDL_BINARY}"
+    "-DTEST_DIR=${BASE_BINARY}/testsuite/interpreter_compilation"
+    -P "${BASE_SOURCE}/testsuite/test_interpreter_compilation.cmake")
+set_tests_properties(test_interpreter_compilation PROPERTIES TIMEOUT 120
+  ENVIRONMENT "GDL_PATH=${BASE_SOURCE}/src/pro/${PATH_SEP}${BASE_SOURCE}/src/pro/utilities/;GDL_STARTUP=;IDL_STARTUP=")
+
 if(UNIX AND USE_EIGEN)
   add_library(test_eigen_maps MODULE EXCLUDE_FROM_ALL eigen_maps.cpp)
   target_compile_definitions(test_eigen_maps PRIVATE "$<TARGET_PROPERTY:gdl,COMPILE_DEFINITIONS>")
@@ -111,10 +119,25 @@ if(UNIX)
   if(APPLE)
     target_link_options(test_dlm_memory PRIVATE "-undefined" "dynamic_lookup")
   endif()
+  string(CONCAT check_dlm_keywords
+    "linkimage, 'CHECK_DLM_KEYWORDS', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_keywords', dlm_info=['memory_api']"
+    " & linkimage, 'CHECK_DLM_NAMED', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_named', dlm_info=['memory_api'], max_args=1"
+    " & s = {a: 1L}"
+    " & if call_function('CHECK_DLM_KEYWORDS') eq 0 && call_function('CHECK_DLM_NAMED', s) then print, 'DLM keywords passed'")
+  add_test(NAME test_dlm_keywords COMMAND ${GDL_BINARY} -quiet -e "${check_dlm_keywords}")
+  set_tests_properties(test_dlm_keywords PROPERTIES FIXTURES_REQUIRED dlm_memory_library
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "% No argument\\.[\r\n]+% Value 5 given\\.[\r\n]+(.*[\r\n])?DLM keywords passed[\r\n]")
   add_test(NAME test_build_dlm_memory COMMAND "${CMAKE_COMMAND}"
     --build "${CMAKE_BINARY_DIR}" --config "$<CONFIG>" --target test_dlm_memory)
   set_tests_properties(test_build_dlm_memory PROPERTIES FIXTURES_SETUP dlm_memory_library
     RESOURCE_LOCK gdl_build_tree)
+  string(CONCAT check_dlm_undefined
+    "linkimage, 'CHECK_DLM_UNDEFINED', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_undefined', dlm_info=['memory_api'], /keywords"
+    " & if call_function('CHECK_DLM_UNDEFINED', value=5) eq 5 && call_function('CHECK_DLM_UNDEFINED') eq -1"
+    " && call_function('CHECK_DLM_UNDEFINED', value=undefined) eq -1 then print, 'DLM undefined keyword passed'")
+  add_test(NAME test_dlm_undefined COMMAND ${GDL_BINARY} -quiet -e "${check_dlm_undefined}")
+  set_tests_properties(test_dlm_undefined PROPERTIES FIXTURES_REQUIRED dlm_memory_library
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])DLM undefined keyword passed[\r\n]")
   string(CONCAT check_dlm_memory
     "linkimage, 'CHECK_DLM_MEMORY', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_memory', dlm_info=['memory_api']"
     " & linkimage, 'CHECK_DLM_TAG_ERROR', '$<TARGET_FILE:test_dlm_memory>', 1, 'check_dlm_tag_error', dlm_info=['memory_api']"

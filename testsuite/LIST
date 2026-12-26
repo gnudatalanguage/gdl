@@ -169,6 +169,7 @@ test_plot_ranges.pro
 test_plot_usersym.pro
 test_pmulti.pro
 test_poly_fit.pro
+test_poly2d_polynomial.pro
 test_postscript.pro
 test_powell.pro
 test_product.pro
@@ -179,6 +180,7 @@ test_qhull.pro
 test_qromb.pro
 test_qromo.pro
 test_r_correlate.pro
+test_read_ascii.pro
 test_readf_with_crlf.pro
 test_readf.pro
 test_reads.pro
