@@ -5,7 +5,7 @@
   SizeT i = 0;
   GDLStartRegisteringFPExceptions();
   if (nEl == 1) {
-    (*this)[0] /= (*right)[0];
+    (*res)[0] = (*this)[0] / (*right)[0];
 	GDLStopRegisteringFPExceptions();
 	return res;
   }
