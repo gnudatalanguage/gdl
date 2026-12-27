@@ -898,6 +898,8 @@ TEST_HDF5_BYTE_ARRAY, cumul_errors
 ;
 TEST_HDF5_STRING, cumul_errors
 ;
+TEST_HDF5_EXTEND, cumul_errors, have_h5diff=have_h5diff
+;
 TEST_HDF5_ATTR, cumul_errors, have_h5diff=have_h5diff
 ;
 TEST_HDF5_DATA, cumul_errors, have_h5diff=have_h5diff
