@@ -19,6 +19,38 @@
 ;
 ; -----------------------------------------------
 ;
+; Pass paths as separate arguments on Unix. Windows SPAWN takes a command string.
+function TEST_HDF5_TOOL_STATUS, args
+   if !version.os_family eq 'Windows' then begin
+      cmd = args[0]+' "'+strjoin(args[1:*], '" "')+'"'
+      spawn, cmd, output, errout, exit_status=status
+   endif else begin
+      spawn, args, output, errout, /noshell, exit_status=status
+   endelse
+   return, status
+end
+;
+; -----------------------------------------------
+;
+function TEST_HDF5_HAS_TOOL, tool
+   available = test_hdf5_tool_status([tool, '-V']) eq 0
+   if ~available then message, /continue, tool+' unavailable, skipping its checks.'
+   return, available
+end
+;
+; -----------------------------------------------
+;
+pro TEST_HDF5_COMPARE, file_name, full_file_name, errors, have_h5diff
+   ; Allow individual subtests to run without the main test driver.
+   if n_elements(have_h5diff) eq 0 then have_h5diff = test_hdf5_has_tool('h5diff')
+   if ~have_h5diff then return
+
+   if test_hdf5_tool_status(['h5diff', 'gdl-'+file_name, full_file_name]) ne 0 then $
+      errors_add, errors, 'h5diff failed for '+file_name
+end
+;
+; -----------------------------------------------
+;
 pro TEST_HDF5_BYTE_ARRAY, cumul_errors, test=test
 ;
 errors=0
@@ -172,7 +204,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_EXTEND, cumul_errors, create=create, test=test
+pro TEST_HDF5_EXTEND, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
 
    errors=0
 
@@ -204,9 +236,8 @@ pro TEST_HDF5_EXTEND, cumul_errors, create=create, test=test
 
    ; --- test the result against HDF5 file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
-   spawn, 'rm -f gdl-'+file_name
+   test_hdf5_compare, file_name, full_file_name, errors, have_h5diff
+   file_delete, 'gdl-'+file_name
 
    ; --- print banner
 
@@ -218,7 +249,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_ATTR, cumul_errors, create=create, test=test
+pro TEST_HDF5_ATTR, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
 
    errors=0
 
@@ -316,22 +347,21 @@ pro TEST_HDF5_ATTR, cumul_errors, create=create, test=test
 
    ; --- test GDL output against reference file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
+   test_hdf5_compare, file_name, full_file_name, errors, have_h5diff
 
    ; --- test 'H5F_OPEN, /write' and 'H5A_DELETE' functionality
 
-   spawn, 'h5dump -a "attr-02" gdl-'+file_name, res, exit_status=exit
-   errors += (exit ne 0)
+   have_h5dump = test_hdf5_has_tool('h5dump')
+   dump_args = ['h5dump', '-a', 'attr-02', 'gdl-'+file_name]
+   if have_h5dump then errors += (test_hdf5_tool_status(dump_args) ne 0)
 
    f_id = h5f_open("gdl-"+file_name, /write)
    h5a_delete, f_id, "attr-02"
    h5f_close, f_id
 
-   spawn, 'h5dump -a "attr-02" gdl-'+file_name, res, exit_status=exit
-   errors += (exit eq 0)
+   if have_h5dump then errors += (test_hdf5_tool_status(dump_args) eq 0)
 
-   spawn, 'rm -f gdl-'+file_name
+   file_delete, 'gdl-'+file_name
 
    ; --- read HDF5 attributes
 
@@ -363,7 +393,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_DATA, cumul_errors, create=create, test=test
+pro TEST_HDF5_DATA, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
 
    errors=0
 
@@ -461,9 +491,8 @@ pro TEST_HDF5_DATA, cumul_errors, create=create, test=test
 
    ; --- test GDL output against reference file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
-   spawn, 'rm -f gdl-'+file_name
+   test_hdf5_compare, file_name, full_file_name, errors, have_h5diff
+   file_delete, 'gdl-'+file_name
 
    ; --- read HDF5 datasets
 
@@ -595,7 +624,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_GROUP, cumul_errors, create=create, test=test
+pro TEST_HDF5_GROUP, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
 
    errors=0
 
@@ -639,9 +668,8 @@ pro TEST_HDF5_GROUP, cumul_errors, create=create, test=test
 
    ; --- test GDL output against reference file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
-   spawn, 'rm -f gdl-'+file_name
+   test_hdf5_compare, file_name, full_file_name, errors, have_h5diff
+   file_delete, 'gdl-'+file_name
 
    ; --- test the 'H5G_GET_COMMENT' function
 
@@ -677,7 +705,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_COMP, cumul_errors, create=create, test=test
+pro TEST_HDF5_COMP, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
   
    errors=0
 
@@ -742,9 +770,8 @@ pro TEST_HDF5_COMP, cumul_errors, create=create, test=test
 
    ; --- test the result against HDF5 file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
-   spawn, 'rm -f gdl-'+file_name
+   test_hdf5_compare, file_name, full_file_name, errors, have_h5diff
+   file_delete, 'gdl-'+file_name
 
    ; --- read HDF5 compound datasets into GDL structures
 
@@ -833,7 +860,7 @@ pro TEST_HDF5_INTER, cumul_errors, test=test
    h5g_close, g_id
    h5f_close, f_id
 
-   spawn, 'rm -f '+file_name
+   file_delete, file_name
 
    BANNER_FOR_TESTSUITE, 'TEST_HDF5_INTER', errors, /short
    ERRORS_CUMUL, cumul_errors, errors
@@ -863,43 +890,27 @@ if (is_it_gdl EQ 1) then begin
    endif
 endif
 ;
-; Do we have h5diff & h5diff (external exe codes)
-; (provided by "hdf5-tools" on Debian/Ubuntu)
-;
-missing_tools=0
-spawn, "h5diff -V", res1
-if STRLEN(res1) EQ 0 then MESSAGE,/con, "Missing third party code >>h5diff<<"
-spawn, "h5dump -V", res2
-if STRLEN(res2) EQ 0 then MESSAGE,/con, "Missing third party code >>h5dump<<"
-if ((STRLEN(res1) EQ 0) or (STRLEN(res2) EQ 0)) then begin
-   MESSAGE,/con, "Limited tests on HDF5"
-   MESSAGE,/con, "Please consider install package : hdf5-tools"
-   missing_tools=1
-endif
-;
+; Only the external comparisons need h5diff (part of hdf5-tools).
+have_h5diff = test_hdf5_has_tool('h5diff')
 cumul_errors=0
 ;
 TEST_HDF5_BYTE_ARRAY, cumul_errors
 ;
 TEST_HDF5_STRING, cumul_errors
 ;
-TEST_HDF5_ATTR, cumul_errors
+TEST_HDF5_ATTR, cumul_errors, have_h5diff=have_h5diff
 ;
-TEST_HDF5_DATA, cumul_errors
+TEST_HDF5_DATA, cumul_errors, have_h5diff=have_h5diff
 ;
-TEST_HDF5_GROUP, cumul_errors
+TEST_HDF5_GROUP, cumul_errors, have_h5diff=have_h5diff
 ;
 TEST_HDF5_OBJ_INFO, cumul_errors
 ;
-TEST_HDF5_COMP, cumul_errors
+TEST_HDF5_COMP, cumul_errors, have_h5diff=have_h5diff
 ;
 TEST_HDF5_INTER, cumul_errors
 ;
 BANNER_FOR_TESTSUITE, 'TEST_HDF5', cumul_errors
-;
-if missing_tools then begin
-   BANNER_FOR_TESTSUITE, 'TEST_HDF5', 'Please re-run after install *hdf5-tools*"
-endif
 ;
 if (cumul_errors GT 0) AND ~KEYWORD_SET(no_exit) then EXIT, status=1
 ;
