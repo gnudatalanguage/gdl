@@ -329,6 +329,234 @@ foreach(argument "rr_saved.sav" "${TEST_DIR}/rr_saved.sav" "${TEST_DIR}/rr_saved
   check_session(rr_save_resolve ".run rr_save_driver" "SAVE_RESOLVED" "")
 endforeach()
 
+# Both loaders restore the file that they have found. Its name is not expanded
+# again: "saved{1}" would become "saved1", which has another file.
+foreach(directory "saved{1}" saved1)
+  set(text "UNEXPECTED_SUCCESS")
+  if(directory STREQUAL "saved{1}")
+    set(text "RIGHT_SAVE_FILE")
+  endif()
+  file(WRITE "${TEST_DIR}/rr_twin_definition.pro" "pro rr_twin\nprint, '${text}'\nend\n")
+  check_session(rr_twin_create
+    ".compile rr_twin_definition\nsave, 'rr_twin', /routines, filename='rr_twin.sav'\nprint, 'SAVE_CREATED'"
+    "SAVE_CREATED" "")
+  file(MAKE_DIRECTORY "${TEST_DIR}/${directory}")
+  file(RENAME "${TEST_DIR}/rr_twin.sav" "${TEST_DIR}/${directory}/rr_twin.sav")
+endforeach()
+foreach(command "rr_twin" "resolve_routine, 'rr_twin'\nrr_twin")
+  check_session(rr_twin "!path = 'saved{1}'\n${command}" "RIGHT_SAVE_FILE" "")
+endforeach()
+
+# An error in a save file is an error of the statement that needs the routine.
+file(WRITE "${TEST_DIR}/rr_broken.sav" "print, 'UNEXPECTED_SUCCESS'\n")
+foreach(command "rr_broken" "resolve_routine, 'rr_broken'")
+  file(WRITE "${TEST_DIR}/rr_broken_caller.pro"
+    "pro rr_broken_caller\ncatch, error\nif error ne 0 then begin\n"
+    "  catch, /cancel\n  print, 'BROKEN_SAVE_CAUGHT'\n  return\nendif\n"
+    "${command}\nprint, 'UNEXPECTED_SUCCESS'\nend\n")
+  check_session(rr_broken "rr_broken_caller" "BROKEN_SAVE_CAUGHT" "")
+endforeach()
+check_session(rr_broken_quiet
+  "resolve_routine, 'rr_broken', /quiet\nprint, 'QUIET_OK'" "QUIET_OK" "")
+
+# !DLM_PATH has already been expanded. In particular, ./~name can become
+# ~name. An error for an unknown user used to skip the command with status 0.
+if(UNIX)
+  file(MAKE_DIRECTORY "${TEST_DIR}/~gdl_no_such_user")
+  foreach(directory "./~gdl_no_such_user" "\${RR_BAD_NAME")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "GDL_DLM_PATH=${directory}"
+      ${GDL_BINARY} -quiet -e "print, 'DLM_STARTUP_OK'"
+      WORKING_DIRECTORY "${TEST_DIR}"
+      OUTPUT_VARIABLE output ERROR_VARIABLE error
+      RESULT_VARIABLE result TIMEOUT 20)
+    if(NOT "${result}" STREQUAL "0" OR NOT "${output}" MATCHES "DLM_STARTUP_OK" OR
+        "${error}" MATCHES "Execution halted")
+      message(FATAL_ERROR "GDL_DLM_PATH=${directory} (${result}):\n${output}\n${error}")
+    endif()
+  endforeach()
+
+  # Plain PATH_SHOW only lists the strings in !PATH.
+  check_session(rr_path_show "!path='\${RR_BAD_NAME:'+!path & path_show" "RR_BAD_NAME" "")
+
+  # Library routines that use the directories in !PATH must not stop at ~name either.
+  # DOC_LIBRARY uses /tmp/<routine>.txt. Give this run its own name and a
+  # noninteractive pager so the test can verify the documentation itself.
+  string(RANDOM LENGTH 12 ALPHABET "abcdef0123456789" id)
+  set(doc "rr_tilde_doc_${id}")
+  set(work "${TEST_DIR}/${doc}")
+  file(MAKE_DIRECTORY "${work}/~gdl_no_such_user" "${work}/lib" "${work}/pager")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E create_symlink /bin/cat "${work}/pager/less")
+  # "~/lib" is found in the home directory, which is ${work} here.
+  foreach(directory "~gdl_no_such_user" "~/lib")
+  string(REPLACE "~/" "" subdirectory "${directory}")
+  file(WRITE "${work}/${subdirectory}/${doc}.pro" ";+\n; RR_TILDE_DOC_OK\n;-\npro ${doc}\nend\n")
+  foreach(command "path_show, /count" "path_show, /full_count" "doc_library, '${doc}'")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "PATH=./pager:$ENV{PATH}" "HOME=${work}"
+      ${GDL_BINARY} -quiet -e "!path='${directory}:'+!path & ${command}"
+      WORKING_DIRECTORY "${work}"
+      OUTPUT_VARIABLE output ERROR_VARIABLE error
+      RESULT_VARIABLE result TIMEOUT 20)
+    if(NOT "${result}" STREQUAL "0" OR "${error}" MATCHES "Unknown user|Execution halted" OR
+        (command MATCHES "doc_library" AND NOT "${output}" MATCHES "RR_TILDE_DOC_OK") OR
+        (command MATCHES "path_show" AND NOT "${output}" MATCHES "${directory} \\(1 files\\)"))
+      message(FATAL_ERROR "${directory}, ${command} (${result}):\n${output}\n${error}")
+    endif()
+  endforeach()
+  endforeach()
+  file(REMOVE_RECURSE "${work}")
+
+  # GDL_PATH is expanded like the argument of EXPAND_PATH. This removes the "./", and "~" is then the
+  # home directory when GDL looks for a routine (IDL 9.0 on Linux). An unknown ~name stays local.
+  file(MAKE_DIRECTORY "${TEST_DIR}/~" "${TEST_DIR}/~gdl_no_such_user" "${TEST_DIR}/rr_home")
+  file(WRITE "${TEST_DIR}/~/rr_tilde_dir.pro" "pro rr_tilde_dir\nprint, 'TILDE_DIRECTORY'\nend\n")
+  file(WRITE "${TEST_DIR}/rr_home/rr_tilde_dir.pro" "pro rr_tilde_dir\nprint, 'HOME_DIRECTORY'\nend\n")
+  file(WRITE "${TEST_DIR}/~gdl_no_such_user/rr_tilde_dir.pro" "pro rr_tilde_dir\nprint, 'LOCAL_DIRECTORY'\nend\n")
+  foreach(case "./~|HOME_DIRECTORY" "~|HOME_DIRECTORY" "./~gdl_no_such_user|LOCAL_DIRECTORY")
+    string(REPLACE "|" ";" case "${case}")
+    list(GET case 0 directory)
+    list(GET case 1 expected)
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "HOME=${TEST_DIR}/rr_home"
+      "GDL_PATH=${directory}:$ENV{GDL_PATH}" ${GDL_BINARY} -quiet -e "rr_tilde_dir"
+      WORKING_DIRECTORY "${TEST_DIR}"
+      OUTPUT_VARIABLE output ERROR_VARIABLE error
+      RESULT_VARIABLE result TIMEOUT 20)
+    if(NOT "${output}" MATCHES "${expected}")
+      message(FATAL_ERROR "GDL_PATH=${directory} (${result}):\n${output}\n${error}")
+    endif()
+  endforeach()
+
+  # In !DLM_PATH the home directory is already there (IDL 9.0 on Linux).
+  foreach(directory "~/dlm" "./~/dlm")
+    execute_process(COMMAND "${CMAKE_COMMAND}" -E env "HOME=${TEST_DIR}/rr_home"
+      "GDL_DLM_PATH=${directory}" ${GDL_BINARY} -quiet -e
+      "print, 'RR_DLM_'+(strpos(!dlm_path, getenv('HOME')+'/dlm') ge 0 ? 'HOME' : !dlm_path)"
+      WORKING_DIRECTORY "${TEST_DIR}"
+      OUTPUT_VARIABLE output ERROR_VARIABLE error
+      RESULT_VARIABLE result TIMEOUT 20)
+    if(NOT "${output}" MATCHES "RR_DLM_HOME")
+      message(FATAL_ERROR "GDL_DLM_PATH=${directory} (${result}):\n${output}\n${error}")
+    endif()
+  endforeach()
+
+  # DLM_REGISTER takes file names literally and reports a missing file (IDL 9.0 on Linux). The libraries
+  # are text files, so GDL reports an error in linking for each module it finds.
+  # Enter the directory after startup, so the implicit scan of "." cannot
+  # supply the diagnostic for rr_dlm_b if the explicit registration misses it.
+  set(work "${TEST_DIR}/rr_modules_${id}")
+  file(MAKE_DIRECTORY "${work}/files/~" "${work}/files/rr_home" "${work}/gone")
+  foreach(name "~/rr_dlm_a" "rr_dlm_b" "rr_home/rr_dlm_c" "rr_home/rr_dlm_d")
+    get_filename_component(module "${name}" NAME)
+    file(WRITE "${work}/files/${name}.dlm" "MODULE ${module}\nPROCEDURE ${module} 0 0\n")
+    file(WRITE "${work}/files/${name}.so" "This is not a library. GDL only tries to load it.\n")
+  endforeach()
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E env "HOME=${work}/files/rr_home" "RR_DLM=rr_home"
+    ${GDL_BINARY} -quiet -e
+    "cd, 'files' & dlm_register, ['~/rr_dlm_a.dlm','rr_dlm_b.dlm','\$RR_DLM/rr_dlm_c.dlm','rr_home/rr_dlm_d*'] & print, 'RR_DLM_DONE'"
+    WORKING_DIRECTORY "${work}"
+    OUTPUT_VARIABLE output ERROR_VARIABLE error
+    RESULT_VARIABLE result TIMEOUT 20)
+  if(NOT "${result}" STREQUAL "0" OR NOT "${output}" MATCHES "RR_DLM_DONE" OR
+      NOT "${error}" MATCHES "linking[^\n]*/~/rr_dlm_a[.]so" OR NOT "${error}" MATCHES "linking[^\n]*/rr_dlm_b[.]so" OR
+      NOT "${error}" MATCHES "Error opening file[^\n]*RR_DLM/rr_dlm_c[.]dlm" OR
+      NOT "${error}" MATCHES "Error opening file[^\n]*rr_dlm_d[*]" OR "${error}" MATCHES "linking[^\n]*rr_dlm_[cd]")
+    message(FATAL_ERROR "DLM_REGISTER (${result}):\n${output}\n${error}")
+  endif()
+  # IDL 9.0 Linux, probes 13 and 14. A first relative component survives.
+  # GDL uses an explicit DLM_REGISTER to scan the assigned directories.
+  file(MAKE_DIRECTORY "${work}/other/deep" "${work}/other/mods" "${work}/mods")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E create_symlink "other/deep" "${work}/link")
+  foreach(directory "other/mods" "mods")
+    string(REPLACE "/" "_" module "rr_${directory}")
+    file(WRITE "${work}/${directory}/${module}.dlm" "MODULE ${module}\nPROCEDURE ${module} 0 0\n")
+    file(WRITE "${work}/${directory}/${module}.so" "This file contains only plain text for the test.\n")
+  endforeach()
+  execute_process(COMMAND ${GDL_BINARY} -quiet -e
+    "!dlm_path='files/sub/../mods:link/../mods:./link/../mods' & print, !dlm_path & !dlm_path='link/../mods' & dlm_register & print, 'RR_SCAN_DONE'"
+    WORKING_DIRECTORY "${work}"
+    OUTPUT_VARIABLE output ERROR_VARIABLE error
+    RESULT_VARIABLE result TIMEOUT 20)
+  if(NOT "${result}" STREQUAL "0" OR NOT "${output}" MATCHES "files/mods:link/[.][.]/mods:mods" OR
+      NOT "${output}" MATCHES "RR_SCAN_DONE" OR NOT "${error}" MATCHES "linking[^\n]*/rr_other_mods[.]so" OR
+      "${error}" MATCHES "linking[^\n]*/rr_mods[.]so")
+    message(FATAL_ERROR "DLM path (${result}):\n${output}\n${error}")
+  endif()
+  # An absolute name also works when the current directory has been removed.
+  execute_process(COMMAND ${GDL_BINARY} -quiet -e
+    "cd, current=here & cd, 'gone' & file_delete, here+'/gone', /noexpand_path & dlm_register, here+'/files/rr_dlm_b.dlm' & print, 'RR_ABS_DONE'"
+    WORKING_DIRECTORY "${work}"
+    OUTPUT_VARIABLE output ERROR_VARIABLE error
+    RESULT_VARIABLE result TIMEOUT 20)
+  if(NOT "${result}" STREQUAL "0" OR NOT "${output}" MATCHES "RR_ABS_DONE" OR
+      NOT "${error}" MATCHES "linking[^\n]*/files/rr_dlm_b[.]so")
+    message(FATAL_ERROR "Absolute DLM_REGISTER (${result}):\n${output}\n${error}")
+  endif()
+  file(REMOVE_RECURSE "${work}")
+endif()
+
+# In the directory "project[1]", GDL finds routines in "project[1]/lib". The library routines that
+# show or change !PATH must use the same directory, not "project1/lib".
+string(RANDOM LENGTH 12 ALPHABET "abcdef0123456789" id)
+set(doc "rr_literal_doc_${id}")
+set(work "${TEST_DIR}/${doc}")
+foreach(directory "project[1]" "project1")
+  file(WRITE "${work}/${directory}/lib/${doc}.pro" ";+\n; RR_DOC ${directory}\n;-\npro ${doc}\nend\n")
+endforeach()
+file(WRITE "${work}/project1/lib/rr_other.pro" "pro rr_other\nend\n")
+set(add_lib "!path='lib'+path_sep(/search)+!path")
+set(print_first "print, 'RR_FIRST '+(strsplit(!path, path_sep(/search), /extract))[0]")
+set(in_project "project\\[1\\]")
+set(checks "${add_lib} & path_show, /count|lib \\(1 files\\)"
+  "${add_lib} & path_show, /full_count|lib \\(1 files\\)"
+  "path_add, 'lib' & ${print_first}|RR_FIRST [^\n]*${in_project}.lib"
+  "path_add, /current, /recursive & ${print_first}|RR_FIRST [^\n]*${in_project}.lib")
+set(saved_path "$ENV{PATH}")
+if(UNIX)
+  file(MAKE_DIRECTORY "${work}/pager")
+  execute_process(COMMAND "${CMAKE_COMMAND}" -E create_symlink /bin/cat "${work}/pager/less")
+  set(ENV{PATH} "${work}/pager:$ENV{PATH}")
+  list(APPEND checks "${add_lib} & doc_library, '${doc}'|RR_DOC ${in_project}"
+    "cd, 'lib' & doc_library, '${doc}'|RR_DOC ${in_project}"
+    "cd, current=here & doc_library, '${doc}', directory=here+'/lib'|RR_DOC ${in_project}"
+    "doc_library, '${doc}', directory='../project?/lib'|RR_DOC project1")
+endif()
+foreach(check IN LISTS checks)
+  string(REPLACE "|" ";" check "${check}")
+  list(GET check 0 command)
+  list(GET check 1 expected)
+  execute_process(COMMAND ${GDL_BINARY} -quiet -e "${command}"
+    WORKING_DIRECTORY "${work}/project[1]"
+    OUTPUT_VARIABLE output ERROR_VARIABLE error
+    RESULT_VARIABLE result TIMEOUT 20)
+  if(NOT "${result}" STREQUAL "0" OR NOT "${output}" MATCHES "${expected}")
+    message(FATAL_ERROR "project[1], ${command} (${result}):\n${output}\n${error}")
+  endif()
+endforeach()
+set(ENV{PATH} "${saved_path}")
+file(REMOVE_RECURSE "${work}")
+
+# A command with an invalid file name must not end the session, also if there
+# is no prompt to return to (-e) and in a batch file.
+if(WIN32)
+  # CMake starts MSYS sh.exe from a native process. Its default globbing
+  # truncates the unquoted @${RR_BAD_NAME argument to @$ before GDL sees it.
+  set(ENV{MSYS} "$ENV{MSYS} noglob")
+endif()
+foreach(command ".run " ".compile " "@")
+  set(line "${command}\${RR_BAD_NAME")
+  file(WRITE "${TEST_DIR}/rr_batch.pro" "${line}\nprint, 'BATCH_CONTINUED'\nexit\n")
+  foreach(arguments "-e|${line}" "rr_batch.pro")
+    string(REPLACE "|" ";" arguments "${arguments}")
+    execute_process(COMMAND ${GDL_BINARY} -quiet ${arguments}
+      WORKING_DIRECTORY "${TEST_DIR}"
+      OUTPUT_VARIABLE output ERROR_VARIABLE error
+      RESULT_VARIABLE result TIMEOUT 20)
+    if(NOT "${result}" STREQUAL "0" OR NOT "${error}" MATCHES "Invalid variable in a file name" OR
+        (arguments STREQUAL "rr_batch.pro" AND NOT "${output}" MATCHES "BATCH_CONTINUED"))
+      message(FATAL_ERROR "${arguments} failed (${result}):\n${output}\n${error}")
+    endif()
+  endforeach()
+endforeach()
+
 # TIC must load both forms of TOC before timing begins.
 file(WRITE "${TEST_DIR}/rr_tic.pro" [=[
 tic

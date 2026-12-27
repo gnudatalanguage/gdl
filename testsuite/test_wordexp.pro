@@ -23,6 +23,9 @@
 ; - 2026-NOV-30 : AC. cleaning ! (/test, /help, /no_exit) and merging
 ; (test_wordexp_null_string.pro merged here) better protection
 ; if the operations cannot be done ...
+; - 2026 : dasergatskov : wildcards on Windows too
+; - 2026 : dasergatskov : the checks of '~' are for GDL only: they set
+;   HOME, and IDL ignores that
 ;
 ; ---------------------------------------
 ;
@@ -126,10 +129,27 @@ CD, old_dir
 return, new_dir
 end
 ;
+; the names that must be expanded to "expected", a file with 5 lines
+;
+pro TEST_WE_NAMES, nb_errors, names, expected, verbose=verbose
+for ii=0, N_ELEMENTS(names)-1 do begin
+   info=FILE_INFO(names[ii])
+   if KEYWORD_SET(verbose) then print, names[ii], ' -> ', info.name
+   if info.name NE expected then $
+      ERRORS_ADD, nb_errors, 'FILE_INFO with : '+names[ii]
+   if TEST_WE_LINES(names[ii]) NE 5 then $
+      ERRORS_ADD, nb_errors, 'FILE_LINES with : '+names[ii]
+   if ~TEST_WE_OPEN(names[ii]) then $
+      ERRORS_ADD, nb_errors, 'OPENR with : '+names[ii]
+endfor
+end
+;
 ; '~', '$HOME' and wildcards must be expanded. They were not on macOS
 ; while GDL ignored SIGCHLD: macOS wordexp() runs a shell and waits
 ; for it (#2022, #2209). HOME is set to "home" so that the files
 ; created there by TEST_WE_CREATE_FILES are in '~'.
+;
+; 2026 : dasergatskov : FILE_INFO gives names with PATH_SEP()
 ;
 pro TEST_WE_EXPANSION, nb_errors, home, test=test, verbose=verbose
 ;
@@ -138,41 +158,35 @@ old_home=GETENV('HOME')
 SETENV, 'HOME='+home
 ;
 ; 'a.5' is the only file matching 'a.?' and 'a.*'
-expected=home+'/a.5'
-names=['~/a.5', '$HOME/a.5', home+'/a.?', '~/a.*']
-; no wildcard expansion in WordExp() on Windows
-if !version.os_family eq 'Windows' then names=names[0:1]
-for ii=0, N_ELEMENTS(names)-1 do begin
-   info=FILE_INFO(names[ii])
-   if KEYWORD_SET(verbose) then print, names[ii], ' -> ', info.name
-   if info.name NE expected then $
-      ERRORS_ADD, errors_exp, 'FILE_INFO with : '+names[ii]
-   if TEST_WE_LINES(names[ii]) NE 5 then $
-      ERRORS_ADD, errors_exp, 'FILE_LINES with : '+names[ii]
-   if ~TEST_WE_OPEN(names[ii]) then $
-      ERRORS_ADD, errors_exp, 'OPENR with : '+names[ii]
-endfor
+expected=home+PATH_SEP()+'a.5'
+TEST_WE_NAMES, errors_exp, ['$HOME/a.5', home+'/a.?', home+'/a.*'], expected, verbose=verbose
 ;
-; CD gives the resolved path, so compare with CD to "home" itself
-if TEST_WE_CD('~') NE TEST_WE_CD(home) then $
-   ERRORS_ADD, errors_exp, 'CD with : ~'
-;
-; '~' must be expanded for a file that does not exist yet
-if ~TEST_WE_OPEN('~/new_file', /write) || ~FILE_TEST(home+'/new_file') then $
-   ERRORS_ADD, errors_exp, 'OPENW with : ~/new_file'
-FILE_DELETE, home+'/new_file', /ALLOW_NONEXISTENT
-;
-; a variable at the very end of the name
+; a variable at the very end of the name; CD gives the resolved path,
+; so compare with CD to "home" itself
 if TEST_WE_CD('$HOME') NE TEST_WE_CD(home) then $
    ERRORS_ADD, errors_exp, 'CD with : $HOME'
 ;
-; Windows without HOME: '~' is USERPROFILE
-if !version.os_family eq 'Windows' && GETENV('USERPROFILE') ne '' then begin
-   SETENV, 'HOME='
-   info=FILE_INFO('~')
-   if KEYWORD_SET(verbose) then print, '~ (no HOME) -> ', info.name
-   if info.name NE GETENV('USERPROFILE') then $
-      ERRORS_ADD, errors_exp, 'FILE_INFO with : ~ (no HOME)'
+; IDL ignores a new value of HOME for '~'
+DEFSYSV, '!GDL', exists=is_gdl
+if is_gdl then begin
+   TEST_WE_NAMES, errors_exp, ['~/a.5', '~/a.*'], expected, verbose=verbose
+   if TEST_WE_CD('~') NE TEST_WE_CD(home) then $
+      ERRORS_ADD, errors_exp, 'CD with : ~'
+   ;
+   ; '~' must be expanded for a file that does not exist yet
+   if ~TEST_WE_OPEN('~/new_file', /write) || ~FILE_TEST(home+'/new_file') then $
+      ERRORS_ADD, errors_exp, 'OPENW with : ~/new_file'
+   FILE_DELETE, home+'/new_file', /ALLOW_NONEXISTENT
+   ;
+   ; Windows without HOME: '~' is USERPROFILE
+   if !version.os_family eq 'Windows' && GETENV('USERPROFILE') ne '' then begin
+      SETENV, 'HOME='
+      info=FILE_INFO('~')
+      if KEYWORD_SET(verbose) then print, '~ (no HOME) -> ', info.name
+      ; not as text, USERPROFILE can contain '/' or '\'
+      if ~FILE_SAME(info.name, GETENV('USERPROFILE'), /NOEXPAND_PATH) then $
+         ERRORS_ADD, errors_exp, 'FILE_INFO with : ~ (no HOME)'
+   endif
 endif
 ;
 SETENV, 'HOME='+old_home
@@ -301,7 +315,7 @@ nb_errors=0
 ;
 if ~FILE_TEST(working_dir) then begin
    ERRORS_ADD, nb_errors, 'No existing working dir. '+working_dir
-   ERRORS_CUMUL, nb_errors, errors_info
+   ERRORS_CUMUL, cumul_errors, nb_errors
    return
 endif
 ;
@@ -480,8 +494,7 @@ ERRORS_CUMUL, nb_errors, errors_info
 ; ----------------- final message ----------
 ;
 BANNER_FOR_TESTSUITE, 'TEST_WORDEXP_FILE', nb_errors, /short
-;
-if (nb_errors GT 0) AND ~KEYWORD_SET(no_exit) then EXIT, status=1
+ERRORS_CUMUL, cumul_errors, nb_errors
 ;
 if KEYWORD_SET(test) then begin
    print, 'Current Dir. : ', GETENV('PWD')
@@ -495,11 +508,11 @@ end
 ; -----------------------------------------------
 ;
 pro TEST_WORDEXP, help=help, test=test, verbose=verbose, $
-                  root_dir=root_dir, no_exit_no_exit
+                  root_dir=root_dir, no_exit=no_exit
 ;
 if KEYWORD_SET(help) then begin
    print, 'pro TEST_WORDEXP, help=help, test=test, verbose=verbose, $'
-   print, '                  rootdir=rootdir, no_exit_no_exit'
+   print, '                  root_dir=root_dir, no_exit=no_exit'
    return
 endif
 ;
@@ -519,7 +532,6 @@ if (STRLEN(working_dir) GT 0) then begin
    TEST_WORDEXP_FILE, cumul_errors, working_dir, test=test, verbose=verbose
    ;;
    ;; testing expansion of '~', '$HOME' and wildcards
-   ;; (the WordExp() used on Windows does not expand wildcards)
    wd=working_dir+PATH_SEP()+'normal'
    TEST_WE_EXPANSION, cumul_errors, wd, test=test, verbose=verbose
    ;;

@@ -613,9 +613,6 @@ void GDLStream::Open(const string& name_,
     bool swapEndian_, bool dOC, bool xdr_,
     SizeT width_,
     bool f77_, bool compress_) {
-  string expName = name_;
-  WordExp(expName);
-
   if (anyStream != NULL && anyStream->IsOpen())
     throw GDLIOException("File unit is already open.");
 
@@ -623,9 +620,9 @@ void GDLStream::Open(const string& name_,
     anyStream = std::make_unique<AnyStream>();
 
   auto xdr = xdr_ ? std::make_unique<XDR>() : nullptr;
-  anyStream->Open(expName, mode_, compress_);
+  anyStream->Open(name_, mode_, compress_);
 
-  name = std::move(expName);
+  name = name_;
   mode = mode_;
   compress = compress_;
   f77 = f77_;

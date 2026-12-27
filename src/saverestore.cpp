@@ -16,6 +16,7 @@
  ***************************************************************************/
 
 #include "dinterpreter.hpp"
+#include "gdlpath.hpp"
 #include <queue>
 #include <algorithm>
 #include <array>
@@ -2026,7 +2027,8 @@ enum {
 
   // new fast restore.
 
-  void gdl_restore(EnvT* e) {
+  // The name of the file is complete, it is not expanded here.
+  static void RestoreFile(EnvT* e, const std::string& name) {
 
     // xdr() is used through all the following. I program here xdr to use the 8, 16, 32 and 64 bits length
     // types of GDL/IDL (BYTE,INT,LONG,LONG64). However, a risk exist in some architectures that the real length
@@ -2041,8 +2043,6 @@ enum {
       safetyTested = true;
     }
     //if testSafety is correct, DLong and int32_t , DInt and int16_t etc have the same meaning.
-
-    static int FILENAME = e->KeywordIx("FILENAME");
 
     static int VERBOSE = e->KeywordIx("VERBOSE");
     bool verbose = e->KeywordSet(VERBOSE);
@@ -2062,19 +2062,6 @@ enum {
     std::vector<std::pair<std::string, RestoredValue>> variableVector;
     std::vector<std::pair<std::string, RestoredValue>> systemVariableVector;
     std::vector<std::pair<std::string, RestoredValue>> systemReadonlyVariableVector; //for readonly variables
-
-    DString name;
-    // IDL allows here also arrays of length 1
-    SizeT nparam = e->NParam();
-    if (nparam > 0)
-    {
-      e->AssureScalarPar<DStringGDL>(0, name);
-    } else if (e->KeywordPresent(FILENAME))
-    {
-      e->AssureScalarKW<DStringGDL>(FILENAME, name);
-    } else name = "idlsave.dat";
-
-    WordExp(name);
 
     bool isCompress = false;
 
@@ -2491,9 +2478,24 @@ endoffile:
       if (verbose) Message("Restored variable: " + (variableVector.back()).first+".");
       variableVector.pop_back();
     }
-
-
   }
+
+  void gdl_restore(EnvT* e) {
+    DString name;
+    // IDL allows here also arrays of length 1
+    static int FILENAME = e->KeywordIx("FILENAME");
+    if (e->NParam() > 0) e->AssureScalarPar<DStringGDL>(0, name);
+    else if (e->KeywordPresent(FILENAME)) e->AssureScalarKW<DStringGDL>(FILENAME, name);
+    else name = "idlsave.dat";
+    RestoreFile(e, gdlpath::Expand(name));
+  }
+
+  void RestoreRoutines(const std::string& name, bool verbose) {
+    EnvT env(nullptr, libProList[LibProIx("RESTORE")]);
+    if (verbose) env.SetKeyword("VERBOSE", new DIntGDL(1));
+    RestoreFile(&env, name);
+  }
+
 // This adds in heaplist map:: all the OBJ or normal HEAP adresses of variables that are part of any named variable that are to be SAVEd.
 // GDL has 2 heaplists, one for OBJ and the other for normal pointers, but I've insured that the index in these maps is common, so
 // it is just as if there was only one heap list, as in IDL.
@@ -2789,7 +2791,7 @@ endoffile:
       e->AssureScalarKW<DStringGDL>(FILENAME, name);
     } else name = "idlsave.dat";
 
-    WordExp(name);
+    name = gdlpath::Expand(name, gdlpath::Access::write);
 
     XdrFile file = fopenLocked(name.c_str(), "wb+");
     save_fid = file.get();

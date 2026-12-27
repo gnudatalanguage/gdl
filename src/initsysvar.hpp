@@ -23,8 +23,8 @@ namespace SysVar
 {
   //  extern unsigned int pathIx, dIx;
   DFloat* GetSC();
-  void SetGDLPath( DString& newPath);
-  void SetDlmPath( DString& newPath);
+  void SetGDLPath( const DString& newPath);
+  void SetDlmPath( const DString& newPath);
 
   // returns !P
   DStructGDL* P();

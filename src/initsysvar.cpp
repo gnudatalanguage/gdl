@@ -35,7 +35,8 @@
 #include "dstructgdl.hpp"
 #include "graphicsdevice.hpp"
 
-#include "file.hpp" //for ExpandPath
+#include "file.hpp" //for ExpandSearchPath
+#include "gdlpath.hpp"
 
 #ifdef _MSC_VER
 #include "gtdhelper.hpp"
@@ -46,13 +47,6 @@
 #ifndef BUILD_DATE
 #define BUILD_DATE __DATE__
 #endif
-
-//GD [] pattern glob does not work well on Windows.
-#ifndef _WIN32
-#define EXPAND_A_ROUTINE_WILDCARD "*.[ps][ra][ov]" //.pro and .sav, char by char. not perfect ( .pav would pass) but ExpandPath uses wildcards.
-#else
-#define EXPAND_A_ROUTINE_WILDCARD "*.pro" //.pro and .sav, char by char. not perfect ( .pav would pass) but ExpandPath uses wildcards.
-#endif 
 
 namespace SysVar
 {
@@ -95,70 +89,25 @@ namespace SysVar
 //    return var == sysVarList[ dIx];
 //  }  
   void CBPath(); //used below
-  void SetGDLPath( DString& newPath)
+  void SetGDLPath( const DString& newPath)
   {
-    FileListT sArr;
-    SizeT d;
-    long   sPos=0;
-    do
-      {
-	d=newPath.find(lib::SearchPathSeparator(),sPos);
-	string act = newPath.substr(sPos,d-sPos);
-    
-    if (newPath.find("<IDL_DEFAULT_PATH", 0) != std::string::npos) newPath = replaceAllOccurencesOfDefaultTokens(newPath, "<IDL_DEFAULT_PATH>", gdl_default_path);	
-    if (newPath.find("<IDL_DEFAULT", 0) != std::string::npos) newPath = replaceAllOccurencesOfDefaultTokens(newPath, "<IDL_DEFAULT>", gdl_default_path);	
-	
-	lib::ExpandPath( sArr, act, EXPAND_A_ROUTINE_WILDCARD); //indeed, !PATH contains only directories where a .pro or a .sav is found
-	
-	sPos=d+1;
-      }
-    while( d != newPath.npos);
-
-    SizeT nArr = sArr.size();
-    if( nArr == 0) return;
-
-    // get the path
-    DVar& pathSysVar=*sysVarList[pathIx];
-    DString& path=static_cast<DStringGDL&>(*pathSysVar.Data())[0];
-
-    // set the path
-    path = sArr[0];
-    for( SizeT i=1; i<nArr; ++i)
-      path += lib::SearchPathSeparator() + sArr[i];
-    // GJ version    path = sArr[nArr-1];
-    // GJ version for( SizeT i=1; i<nArr; ++i)
-    // GJ version  path += pathsep + sArr[nArr-i-1];
+    // !PATH contains only directories where a .pro or a .sav is found.
+    // An error in $GDL_PATH must not keep GDL from starting. As in IDL, the result is the same as
+    // that of EXPAND_PATH: "./~/lib" becomes "~/lib", which is in the home directory.
+    const FileListT directories = lib::ExpandSearchPath(newPath, lib::PathOf::routines, false, true);
+    if (directories.empty()) return;
+    static_cast<DStringGDL&>(*sysVarList[pathIx]->Data())[0] = lib::JoinSearchPath(directories);
     CBPath();
   }
   
-  void SetDlmPath( DString& newPath)
+  void SetDlmPath( const DString& newPath)
   {
-    FileListT sArr;
-    SizeT d;
-    long   sPos=0;
-    do
-      {
-	d=newPath.find(lib::SearchPathSeparator(),sPos);
-	string act = newPath.substr(sPos,d-sPos);
-
-    if (newPath.find("<IDL_DEFAULT_DLM", 0) != std::string::npos) newPath = replaceAllOccurencesOfDefaultTokens(newPath, "<IDL_DEFAULT_DLM>", gdl_default_dlm);	
-	lib::ExpandPath( sArr, act, "*.dlm", true); //ALL_DIRS since DLM_PATH contains all dirs, not only those with a valid .dlm
-	
-	sPos=d+1;
-      }
-    while( d != newPath.npos);
-
-    SizeT nArr = sArr.size();
-    if( nArr == 0) return;
-
-    // get the path
-    DVar& dlmpathSysVar=*sysVarList[dlmpathIx];
-    DString& dlmpath=static_cast<DStringGDL&>(*dlmpathSysVar.Data())[0];
-
-    // set the path
-    dlmpath = sArr[0];
-    for( SizeT i=1; i<nArr; ++i)
-      dlmpath += lib::SearchPathSeparator() + sArr[i];
+    // !DLM_PATH contains all directories, not only those with a valid .dlm
+    FileListT directories = lib::ExpandSearchPath(newPath, lib::PathOf::modules, true, true);
+    if (directories.empty()) return;
+    // "./~/lib" is "~/lib" now, and IDL replaces the '~' here. In !PATH it does so when it looks for a routine.
+    for (DString& directory : directories) directory = gdlpath::ExpandHome(directory);
+    static_cast<DStringGDL&>(*sysVarList[dlmpathIx]->Data())[0] = lib::JoinSearchPath(directories);
   }
   
   // returns !DIR (as a plain DString)
@@ -432,9 +381,17 @@ namespace SysVar
       sPos = d + 1;
     } while (d != path.npos);
   }
-   void CBDlmPath() { //could be interesting to know if path has changed. may be used to speedup procedures fining & compilation?
-//    std::cerr<<"PATH changed.\n";
+
+  void CBDlmPath()
+  {
+    // IDL cleans parent steps on assignment to !DLM_PATH. A leading "link/.."
+    // survives and is resolved by the file system when the modules are read.
+    auto& path = static_cast<DStringGDL&>(*sysVarList[dlmpathIx]->Data())[0];
+    FileListT directories = gdlpath::SplitList(path);
+    for (auto& directory : directories) directory = gdlpath::CleanDirectory(directory);
+    path = lib::JoinSearchPath(directories);
   }
+
   DStructGDL* Mouse()
   {
     DVar& var = *sysVarList[ MouseIx];

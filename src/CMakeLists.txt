@@ -84,6 +84,7 @@ set(SOURCES
 ${SOURCES}
 gdljournal.cpp
 gdlhelp.cpp
+gdlpath.cpp
 gdlpsstream.cpp
 gdlsvgstream.cpp
 gdlwidget.cpp

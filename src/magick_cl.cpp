@@ -32,6 +32,7 @@
 #include <memory>
 
 #include "envt.hpp"
+#include "gdlpath.hpp"
 #include "magick_cl.hpp"
 #include "graphicsdevice.hpp"
 
@@ -102,7 +103,7 @@ namespace lib {
       DString filename;
       e->AssureScalarPar<DStringGDL>(0, filename);
 
-      WordExp(filename);
+      filename = gdlpath::Expand(filename);
 
       if (filename.length() == 0) e->Throw("Void file Name");
 
@@ -137,7 +138,7 @@ namespace lib {
       e->AssureScalarPar<DStringGDL>(0, filename);
       if (filename.length() == 0) return new DLongGDL(0);
 
-      WordExp(filename);
+      filename = gdlpath::Expand(filename);
       
       Image *a = new Image;
       try {
@@ -663,7 +664,7 @@ namespace lib {
 
       DString filename;
       e->AssureScalarPar<DStringGDL>(1, filename);
-      WordExp(filename);
+      filename = gdlpath::Expand(filename, gdlpath::Access::write);
 
       if (nParam == 3) {
         DString imagetype;

@@ -30,6 +30,7 @@
 #include "includefirst.hpp"
 
 #include "hdf5_fun.hpp"
+#include "gdlpath.hpp"
 
 #if defined(H5_USE_16_API) && defined(H5_NO_DEPRECATED_SYMBOLS)
 #error "Can't choose old API versions when deprecated APIs are disabled"
@@ -1042,7 +1043,7 @@ hid_t
   {
     DString h5fFilename;
     e->AssureScalarPar<DStringGDL>( 0, h5fFilename);
-    WordExp( h5fFilename);
+    // IDL takes the name literally here and in H5F_CREATE, but not in H5F_OPEN.
     htri_t code;
     code = H5Fis_hdf5(h5fFilename.c_str());
     if (code <= 0) return new DLongGDL(0); else  return new DLongGDL(1);
@@ -1054,7 +1055,6 @@ hid_t
 
     DString h5fFilename;
     e->AssureScalarPar<DStringGDL>( 0, h5fFilename);
-    WordExp( h5fFilename);
 
     hid_t h5f_id;
     h5f_id = H5Fcreate( h5fFilename.c_str(), H5F_ACC_EXCL, H5P_DEFAULT, H5P_DEFAULT);
@@ -1074,11 +1074,11 @@ hid_t
     /* mandatory 'Filename' paramter */
     DString h5fFilename;
     e->AssureScalarPar<DStringGDL>( 0, h5fFilename);
-    WordExp( h5fFilename);
 
     /* optional keyword 'WRITE' parameter */
     static int writeIx = e->KeywordIx("WRITE");
     hbool_t write = e->KeywordSet(writeIx);
+    h5fFilename = gdlpath::Expand(h5fFilename, write ? gdlpath::Access::write : gdlpath::Access::read);
 
     hid_t h5f_id = H5Fopen( h5fFilename.c_str(),
                             (write) ? H5F_ACC_RDWR

@@ -1,10 +1,10 @@
 function gdl_get_dlm_info, file
 COMPILE_OPT idl2, HIDDEN  
 ;  print,file
-  nlines=FILE_LINES(file)
+  nlines=FILE_LINES(file, /NOEXPAND_PATH)
   if nlines lt 1 then return,""
   lines=strarr(nlines)
-  openr,lun,file,/get
+  openr,lun,file,/get, /NOEXPAND_PATH
   readf,lun,lines
   free_lun,lun
   
@@ -37,15 +37,39 @@ end
   
 
  
-; used either with a single file, a file list (must be fully qualified) or nothing
+; used either with a single file, a file list or nothing
 ; silent is a GDL extension
 pro dlm_register,filein,silent=silent,verbose=verbose
 ;  COMPILE_OPT idl2, HIDDEN
   if n_elements(filein) eq 0 then begin ; default search is also the local directory
      searchpath="."+ PATH_SEP(/SEARCH_PATH) +!DLM_PATH
-     filelist=file_search(STRSPLIT(searchpath, PATH_SEP(/SEARCH_PATH),/extract)+'/*.dlm') 
+     ; !DLM_PATH already contains directory names. Quote them for FILE_SEARCH
+     ; so that only the appended *.dlm is a pattern. Quote backslashes first.
+     foreach c, ['\', '$', '~', '*', '?', '[', '{'] do begin
+        if STRPOS(searchpath, c) ge 0 then $
+           searchpath=STRJOIN(STRSPLIT(searchpath, c, /EXTRACT, /PRESERVE_NULL), '\'+c)
+     endforeach
+     directories=STRSPLIT(searchpath, PATH_SEP(/SEARCH_PATH), /EXTRACT)
+     ; /FULLY_QUALIFY_PATH would cancel a leading link/.. before the search.
+     filelist=FILE_SEARCH(directories+'/*.dlm', /QUOTE)
      if n_elements(filelist) eq 1 and filelist[0] eq "" then return
-  endif else filelist=filein
+  endif else begin
+     ; As in IDL, these names are literal, and a missing file is only reported
+     found=where(file_test(filein, /REGULAR, /NOEXPAND_PATH), count, complement=missing, ncomplement=nmissing)
+     if ~keyword_set(silent) then for i=0,nmissing-1 do $
+        message, /informational, 'Error opening file. File: '+filein[missing[i]]
+     if count eq 0 then return
+     filelist=filein[found]
+  endelse
+
+  ; Prefix relative names literally so link/.. still follows the link.
+  first=strmid(filelist,0,1)
+  relative=where(first ne '/' and first ne PATH_SEP() and $
+                 (!version.os_family ne 'Windows' or strmid(filelist,1,1) ne ':'), count)
+  if count gt 0 then begin
+     CD, current=here
+     filelist[relative]=here+PATH_SEP()+filelist[relative]
+  endif
 
   nfiles=n_elements(filelist)
 
@@ -57,10 +81,9 @@ pro dlm_register,filein,silent=silent,verbose=verbose
 
   for ifile=0,nfiles-1 do begin
      file=filelist[ifile]
-     file=file_expand_path(file)
      sl=strlen(file)-4 ; .dlm
      image=strmid(file,0,sl)+ext
-	 info=file_info(image)
+	 info=file_info(image, /NOEXPAND_PATH)
 	 if info.exists eq 0 or info.size lt 40 then begin 
 		if keyword_set(verbose)  then      print,'image: '+image+" is invalid."
         continue

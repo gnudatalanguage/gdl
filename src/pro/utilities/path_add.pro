@@ -14,6 +14,10 @@
 ; but they are not "inside" the basic code, or do not manage list, 
 ; or don't have prep/app option ...
 ;
+; Modifications history :
+; - 2026 : dasergatskov : expand the given names only once. In the
+;   directory 'project[1]', the paths of 'project1' were added
+;
 pro PATH_ADD, list_of_paths, current=current, recursive=recursive, $ 
               append=append, after=after, $
               prepend=prepend, before=before, $
@@ -36,7 +40,7 @@ endif
 ;
 if KEYWORD_SET(current) then begin
     CD, current=current
-    if (N_PARAMS() EQ 0) then list_of_paths=current else list_of_paths=[current,list_of_paths]
+    if (N_PARAMS() EQ 0) then list_of_paths='.' else list_of_paths=['.',list_of_paths]
 endif
 ;
 ; managing (append, after) versus (prepend, before).
@@ -60,16 +64,17 @@ if KEYWORD_SET(verbose) then begin
 endif
 ;
 path_sep=PATH_SEP(/search)
-if KEYWORD_SET(recursive) then rec='+' else rec=''
 ;
 for ii=0, N_ELEMENTS(list_of_paths)-1 do begin
     path=FILE_SEARCH(list_of_paths[ii], /FULLY_QUALIFY_PATH)
-    if FILE_TEST(path,/dir) then begin
-        if at_begin then begin
-            !path=EXPAND_PATH(rec+path)+path_sep+!path
-        endif else begin
-            !path=!path+path_sep+EXPAND_PATH(rec+path)
-        endelse
+    if FILE_TEST(path,/dir,/noexpand_path) then begin
+        if KEYWORD_SET(recursive) then begin
+            ; look for them with the given name, "path" is not a pattern
+            given=EXPAND_PATH(list_of_paths[ii])
+            path=path[0]+STRMID(EXPAND_PATH('+'+list_of_paths[ii], /array), STRLEN(given))
+            path=STRJOIN(path, path_sep)
+        endif
+        if at_begin then !path=path+path_sep+!path else !path=!path+path_sep+path
     endif else begin
         print, 'SKIPPED bad input path : ', list_of_paths[ii]
     endelse

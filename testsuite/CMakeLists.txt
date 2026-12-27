@@ -62,6 +62,15 @@ if(TEST test_cleanup_interactive.pro)
     "GDL_TEST_EXECUTABLE=$<TARGET_FILE:gdl>")
 endif()
 
+if(WIN32 AND NOT CYGWIN)
+  add_test(NAME test_file_windows
+    COMMAND "${CMAKE_COMMAND}" "-DGDL_BINARY=${GDL_BINARY}"
+      -P "${BASE_SOURCE}/testsuite/test_file_windows.cmake")
+  set_tests_properties(test_file_windows PROPERTIES TIMEOUT 60
+    ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP="
+    SKIP_REGULAR_EXPRESSION "Both names are representable")
+endif()
+
 add_test(NAME test_interpreter_compilation
   COMMAND "${CMAKE_COMMAND}"
     "-DGDL_BINARY=${GDL_BINARY}"

@@ -1169,7 +1169,6 @@ BaseGDL* widget_draw( EnvT* e ) {
         // BITMAP is ignored when invalue is of the correct type. Otherwise if string, the bitmap must be present.
         if (isBitmap) {
           hasImage = false; //image will be ignored.
-          WordExp(strvalue);
           bitmap = new wxBitmap(wxString(strvalue.c_str(), wxConvUTF8), wxBITMAP_TYPE_ANY);
           if (bitmap->IsOk()) {
           strvalue.clear();
@@ -3102,7 +3101,6 @@ void widget_control( EnvT* e ) {
           // BITMAP is ignored when invalue is of the correct type. Otherwise if string, the bitmap must be present.
           if (isBitmap) {
             hasImage = false; //image will be ignored.
-            WordExp(strvalue);
             bitmap = new wxBitmap(wxString(strvalue.c_str(), wxConvUTF8), wxBITMAP_TYPE_ANY);
             if (bitmap->IsOk()) {
               strvalue = " "; //not clear, hurts wxWidgets feelings.

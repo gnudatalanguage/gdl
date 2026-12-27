@@ -20,7 +20,7 @@
 
 #include "envt.hpp"
 #include "dialog.hpp"
-#include "file.hpp"
+#include "gdlpath.hpp"
 #include "gdlwidget.hpp"
 
 using namespace std;
@@ -183,7 +183,7 @@ namespace lib {
     if (ispath) {
       e->AssureStringScalarKW(pathIx, pathstr);
     } else {
-      pathstr = GetCWD();
+      pathstr = gdlpath::CurrentDirectory();
     }
     wxpathstr = wxString(pathstr.c_str(), wxConvUTF8);
 
@@ -268,18 +268,8 @@ namespace lib {
     // Set the given GET_PATH variable
     if (get_pathKW) {
       if (pathcnt > 0) {
-        DStringGDL* pathstrgdl;
-        if (isdirectory) pathstrgdl = new DStringGDL((*res)[0]);
-        else {
-          static int file_dirnameIx = LibFunIx("FILE_DIRNAME");
-          EnvT *newEnv = new EnvT(e, libFunList[file_dirnameIx], NULL);
-          Guard<EnvT> guard(newEnv);
-          newEnv->SetNextPar(new DStringGDL((*res)[0]));
-          pathstrgdl = (DStringGDL *) file_dirname(newEnv);
-          guard.release();
-          (*pathstrgdl)[0].append(PathSeparator());
-        }
-        e->SetKW(get_pathIx, pathstrgdl);
+        const DString& first = (*res)[0];
+        e->SetKW(get_pathIx, new DStringGDL(isdirectory ? first : gdlpath::Join(gdlpath::Dirname(first), "")));
       } else e->SetKW(get_pathIx, new DStringGDL(""));
     }
 
@@ -287,29 +277,12 @@ namespace lib {
     if (isdefault_extension && !isdirectory && pathcnt > 0) {
       DString defaultextstr;
       e->AssureStringScalarKW(default_extensionIx, defaultextstr);
-      bool fileexists;
-      EnvT *newEnv;
-
       // TODO: below is not valid when 'write' and 'filter' keys are simultaneously specified.
       //       See http://www.exelisvis.com/docs/DIALOG_PICKFILE.html
       for (int i = 0; i < pathcnt; i++) {
-        // Check file exists
-        ifstream f((*res)[i].c_str());
-        fileexists = f.good();
-        f.close();
-
-        if (!fileexists) {
-          static int file_basenameIx = LibFunIx("FILE_BASENAME");
-          newEnv = new EnvT(e, libFunList[file_basenameIx], NULL);
-          Guard<EnvT> guard(newEnv);
-          newEnv->SetNextPar(new DStringGDL((*res)[i]));
-          DStringGDL *basenamestrgdl = (DStringGDL *) file_basename(newEnv);
-          guard.release();
-
-          // Add default extention when the file does not have one
-          if ((*basenamestrgdl)[0].find(".") == string::npos)
-            (*res)[i] += "." + defaultextstr;
-        }
+        // Add default extention when the file does not exist and has no extension
+        if (!gdlpath::Exists((*res)[i]) && gdlpath::Basename((*res)[i]).find('.') == string::npos)
+          (*res)[i] += "." + defaultextstr;
 #ifdef _WIN32 // if posixpaths desired, convert them here.
         if (lib::posixpaths) {
           char * ptr = (char *) (*res)[i].c_str();

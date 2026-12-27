@@ -31,6 +31,7 @@
 ;        Mods for win32 2015-May-18 G. Jung
 ;	/NOWAIT keyword for win32 (Windows) and 'X' (unix)
 ;       GD: added Directory, removed first '+' line and return if doc empty.
+;       2026, dasergatskov: read the file that GDL compiles, also in a directory like 'project[1]'
 ; LICENCE:
 ;       This code in under GNU GPL v2 or later
 ;
@@ -68,7 +69,11 @@ endif else begin
    endif
 endelse
 ;
-if n_elements(directory) gt 0 then  proc_path = FILE_WHICH(directory, proc+'.pro') else proc_path = FILE_WHICH(proc+'.pro', /include_current)
+if n_elements(directory) gt 0 then begin
+   proc_path = FILE_WHICH(directory, proc+'.pro', /literal)
+   ; DIRECTORY can also contain a variable or a wildcard
+   if (proc_path eq '') then proc_path = (FILE_INFO(FILE_WHICH(directory, proc+'.pro'))).name
+endif else proc_path = FILE_WHICH(proc+'.pro', /include_current, /literal)
 if (proc_path eq '') then begin
    print, proc, ' not found'
    return
@@ -76,7 +81,7 @@ endif
 
 out_name = tempprefix+proc+'.txt'
 
-OPENR, ipu, proc_path, /get
+OPENR, ipu, proc_path, /get, /NOEXPAND_PATH
 dflag = 0b
 inln = ''
 

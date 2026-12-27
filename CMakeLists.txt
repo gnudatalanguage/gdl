@@ -184,6 +184,16 @@ if(HAVE_DL)
     set(LIBRARIES ${LIBRARIES} dl)
 endif(HAVE_DL)
 
+# std::filesystem is in a separate library before GCC 9
+set(CMAKE_REQUIRED_FLAGS ${CMAKE_CXX17_STANDARD_COMPILE_OPTION})
+check_cxx_source_compiles("
+#include <filesystem>
+int main() { return std::filesystem::exists(std::filesystem::path(\"/\")) ? 0 : 1; }" FILESYSTEM_IN_CXX_LIBRARY)
+set(CMAKE_REQUIRED_FLAGS)
+if(NOT FILESYSTEM_IN_CXX_LIBRARY)
+    set(LIBRARIES ${LIBRARIES} stdc++fs)
+endif()
+
 # malloc stats
 check_function_exists(malloc_zone_statistics HAVE_MALLOC_ZONE_STATISTICS)
 check_function_exists(sbrk HAVE_SBRK)

@@ -27,6 +27,9 @@
 
 namespace lib {
   void gdl_restore(EnvT* e);
+  // Restores the routines of a file found by CompleteFileName(): the name is used as it is.
+  // Throws a GDLException if this fails.
+  void RestoreRoutines(const std::string& name, bool verbose = false);
   void gdl_save(EnvT* e);
   void gdl_savetest(EnvT* e);
 }

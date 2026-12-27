@@ -18,22 +18,24 @@
 #include "includefirst.hpp"
 
 #include <iostream>
+#include <optional>
 #ifdef _MSC_VER
 #include <io.h> // isatty, windows
 #else
 #include <unistd.h> // isatty, usleep
 #endif
 
-//#include <wordexp.h>
 
 #include "dnodefactory.hpp"
 #include "str.hpp"
 #include "envt.hpp"
 #include "dinterpreter.hpp"
+#include "gdlpath.hpp"
 #include "gdljournal.hpp"
 #include "gdleventhandler.hpp"
 #include "gdlfpexceptions.hpp"
 #include "basic_pro_jmg.hpp"
+#include "saverestore.hpp"
 #ifdef USE_SHAPELIB
 #include "Shapefiles.hpp"
 #endif
@@ -387,20 +389,11 @@ int GDLInterpreter::SearchCompilePro(const string& pro, bool searchForPro)
   if (!found && added) {
     proFile = StrLowCase(pro);
     AppendIfNeeded(proFile, ".sav"); //Resolve_routine needs to find .sav also. 
-    found = CompleteFileName(proFile);
-    if (found) { //restore and return. Forget about "openFiles" as the restored routine has no associated file.
-      try {
-        std::string Command("RESTORE, \"" + proFile +"\"");
-        DInterpreter::CallStackBack()->Interpreter()->ExecuteStringLine(Command);
-      } catch (...) {
-        return false;
-      }
+    if (CompleteFileName(proFile)) { //restore and return. Forget about "openFiles" as the restored routine has no associated file.
+      lib::RestoreRoutines(proFile); // an error is an error of the statement that needs the routine
       // routine has been added, is it a pro or not?
-      if (searchForPro) {
-        if (findDProIx(name_in_list) != -1) return 1;
-      } else {
-        if (findDFunIx(name_in_list) != -1) return 2;
-      }
+      if (searchForPro) return findDProIx(name_in_list) != -1 ? 1 : -1;
+      return findDFunIx(name_in_list) != -1 ? 2 : -1;
     }
   }
   if( !found) return -1;
@@ -802,6 +795,23 @@ void AppendExtension( string& argstr)
     }
 }
 
+// Finds the file for .RUN, .COMPILE and @, with or without the extension. Reports why there is none.
+// It does not throw: with gdl -e and in batch files nothing would catch the error of a command.
+static std::optional<string> FindSourceFile(const string& name)
+{
+  try {
+    string file = name;
+    AppendExtension(file);
+    if (CompleteFileName(file)) return file;
+    file = name;
+    if (CompleteFileName(file)) return file;
+    Warning("Error opening file. File: " + name + ".");
+  } catch (const GDLException& e) {
+    Warning(e.getMessage());
+  }
+  return std::nullopt;
+}
+
 struct GDLInterpreter::RetAllException::HeapReferences {
   std::unique_ptr<DPtrGDL> pointers{GetAllHeap()};
   std::unique_ptr<DObjGDL> objects{GetAllObjHeap()};
@@ -1007,19 +1017,14 @@ DInterpreter::CommandCode DInterpreter::CmdCompileOrRun( const string& command, 
   bool retAll = false;
   bool runMain = false;
   for (const auto& name : ReturnListOfFiles(command)) {
-    string file = name;
-    AppendExtension(file);
-    if (!CompleteFileName(file)) {
-      file = name;
-      if (!CompleteFileName(file)) {
-        Message("Error opening file. File: " + name + ".");
-        runMain = false;
-        break;
-      }
+    const auto file = FindSourceFile(name);
+    if (!file) {
+      runMain = false;
+      break;
     }
 
     // An explicit command can replace a stopped main and unwind before resuming.
-    const auto result = CompileSource(file, MainProgram::Compile);
+    const auto result = CompileSource(*file, MainProgram::Compile);
     if (result.activeRoutineReplaced) retAll = true;
     if (result.mainStarted) {
       // Only schedule a main program compiled by this command.
@@ -1387,20 +1392,12 @@ DInterpreter::CommandCode DInterpreter::ExecuteLine( istream* in, SizeT lineOffs
   if( firstChar == "@" && callStack.size() <= 1) 
     {
 	  if (!iAmMaster) return CC_OK;
-      string fileRaw = line.substr(1);
-      StrTrim( fileRaw);
-
-      string file = fileRaw;
-      AppendExtension( file);
-      
-      bool found = CompleteFileName( file);
-      if( !found)
-	{
-	  file = fileRaw;
-	  CompleteFileName( file);
-	}
+      string name = line.substr(1);
+      StrTrim(name);
+      const auto file = FindSourceFile(name);
+      if (!file) return CC_OK;
       InBatchProcedureAtMain=true;
-      ExecuteFile( file);
+      ExecuteFile(*file);
       InBatchProcedureAtMain=false;
       return CC_OK;
     }
@@ -2003,31 +2000,8 @@ RetCode DInterpreter::InterpreterLoop(const string& startup,
   rl_set_keyboard_input_timeout (GDL_INPUT_TIMEOUT);
   rl_event_hook = GDLEventHandler;
   rl_outstream = stderr;
-  // Eventually read back the ".gdl" path in user $HOME
-  // we do not make one commun function with the save side
-  // because on the save side we may need to create the .gdl/ PATH ...
-  int result, debug = 0;
-#ifdef _WIN32
-  char *homeDir = getenv("HOMEPATH");
-#else
-  char *homeDir = getenv("HOME");
-#endif
-  if (homeDir != NULL) {
-    string pathToGDL_history;
-    pathToGDL_history = homeDir;
-    AppendIfNeeded(pathToGDL_history, lib::PathSeparator());
-    pathToGDL_history = pathToGDL_history + ".gdl";
-    string history_filename;
-    AppendIfNeeded(pathToGDL_history, lib::PathSeparator());
-    history_filename = pathToGDL_history + "history";
-    if (debug) cout << "History file name: " << history_filename << endl;
-
-    result = read_history(history_filename.c_str());
-    if (debug) {
-      if (result == 0) cout << "Successfull reading of "<< history_filename << endl;
-      else cout << "Fail to read back "<< history_filename << endl;
-    }
-  }
+  // Eventually read back ~/.gdl/history
+  if (const auto file = gdlpath::HistoryFile()) read_history(gdlpath::ToString(*file).c_str());
 
   historyIntialized = true;
 

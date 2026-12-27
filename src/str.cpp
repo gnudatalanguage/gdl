@@ -18,29 +18,19 @@
 
 #include "includefirst.hpp"
 
+#include <algorithm>
 #include <cstdlib>
 #include <csignal>
-
-// that's enough with Cygwin >= 1.7.1 
-//#ifdef __CYGWIN__
-//extern "C" {
-//#endif
-//
-// GJ 2018 April: I believe accomodating __CYGWIN__ is no longer required.
-// although __OpenBSD__ may be.
-  // quoting http://permalink.gmane.org/gmane.os.openbsd.tech/19860 :
-  // 'wordexp() will never be in OpenBSD's libc' :)
-  // (TODO: perhaps better to implement it using HAVE_WORDEXP_H? + once more below in WordExp())
-#if (!defined(__OpenBSD__) && !defined(_WIN32)) //|| defined(__CYGWIN__)
-#  include <wordexp.h>
+#include <filesystem>
+#ifdef _WIN32
+#  include <io.h>
+#else
+#  include <unistd.h>
 #endif
-
-//#ifdef __CYGWIN__
-//}
-//#endif
 
 #include "str.hpp"
 #include "gdlexception.hpp"
+#include "gdlpath.hpp"
 #include "initsysvar.hpp" // GDLPath();
 
 namespace lib {
@@ -340,213 +330,6 @@ unsigned long int Str2UL( const std::string& s, int base)
   const char* cStart = s.c_str();
   return Str2UL( cStart, base);
 }
-#ifdef _WIN32
-
-void WordExp(std::string& s, bool squash)
-{
-  if (s.length() == 0) return;
-  // if squash (used for EXPAND_PATH but NOT FILE_EXAPND_PATH) :
-  // escape blanks UNLESS those blanks are before a leading ~ issue #2024 problem 1: remove them first
-  // preserve also an initial "+"
-  if (squash) {
-    size_t pos=std::string::npos;
-    bool hasPlus=(s[0]=='+');
-    size_t startOfThings=s.find_first_not_of("+ ~");
-    if (hasPlus) pos=s.find(" ~",1); else if (s[0]==' ') pos=s.find(" ~");
-    if (pos!=std::string::npos && pos < startOfThings) {
-      s=s.substr(pos+1);
-      if (hasPlus) s.insert(0,"+"); 
-    }
-  }
-//note this is NOT as good as the linux version
-  std::string sEsc = "";
-  int ipos = 0;
-  if (s[ipos] == '+') {
-    sEsc.push_back('+');
-    ipos++;
-  }
-  // "~" or "~/...", but not "~name"
-  if (s[ipos] == '~' && (ipos + 1 == s.length() || s[ipos + 1] == '/' || s[ipos + 1] == '\\')) {
-    // HOMEPATH has no drive letter: try USERPROFILE before it
-    const char* homeVars[] = {"HOME", "USERPROFILE", "HOMEPATH"};
-    for (const char* var : homeVars) {
-      char* homeDir = getenv(var);
-      if (homeDir != NULL && homeDir[0] != '\0') {
-        sEsc += std::string(homeDir);
-        ipos++;
-        break;
-      }
-    }
-  }
-  for (int i = ipos; i < s.length(); ++i) {
-    char achar = s[i];
-    if (achar != '$') sEsc.push_back(achar);
-    else { // $
-      std::string name = "";
-      for (int ind = i + 1; ind < s.length(); ++ind) {
-        char tchar = s[ind];
-        if (tchar == ' ' or tchar == '/' or
-          tchar == '\\' or tchar == ':') break;
-        name.push_back(tchar);
-      }
-      char* subst = getenv(name.c_str());
-      if (subst != NULL) {
-        sEsc += std::string(subst);
-        i += name.length();
-      } else sEsc.push_back(achar);
-    }
-  }
-  //std::cout << "WordExp  in: " << s << " -(modified original)- WordExp esc: " << sEsc << std::endl;
-  s = sEsc;
-}
-#endif
-
-#ifndef _WIN32
-
-// this is probably not a polished full expansion of environment variables under unix.
-void ExpandShellVariables(std::string& s)
-{
-  if (s.length() == 0) return;
-
-  std::string sEsc = "";
-  int i = 0;
-  for (; i < s.length(); ++i) {
-    char achar = s[i];
-    if (achar != '$') sEsc.push_back(achar);
-    else { // $
-      std::string name = "";
-	  bool inside=false;
-      for (int ind = i + 1; i < s.length(); ++ind, ++i) {
-        char tchar = s[ind];
-		if (tchar == '{' ) {inside= true; continue;} //ignore {
-		if (inside) {
-		  if (isalnum(tchar) || tchar=='_' ) name.push_back(tchar);
-		  else if (tchar == '}' ) {inside= false; continue;}
-		  else throw GDLException("Bad environment variable substitution syntax.");
-        } else {
-		  if (isalnum(tchar) || tchar=='_' ) name.push_back(tchar);
-		  else break;
-		}
-	  }
-      char* subst = getenv(name.c_str());
-      if (subst != NULL) {
-        sEsc += std::string(subst);
-      } else sEsc.push_back(achar);
-    }
-  }
-  s=std::string(sEsc);
-}
-
-void WordExp(std::string& s, bool squash)
-{
-  //AC 2018-04-25 : because crash of :  // openr, unit, '', ERROR=error,/get_lun
-  if (s.length() == 0) return;
-  
-  // if squash (used for EXPAND_PATH but NOT FILE_EXAPND_PATH) :
-  // escape blanks UNLESS those blanks are before a leading ~ issue #2024 problem 1: remove them first
-  // preserve also an initial "+"
-  if (squash) {
-    size_t pos=std::string::npos;
-    bool hasPlus=(s[0]=='+');
-    size_t startOfThings=s.find_first_not_of("+ ~");
-    if (hasPlus) pos=s.find(" ~",1); else if (s[0]==' ') pos=s.find(" ~");
-    if (pos!=std::string::npos && pos < startOfThings) {
-      s=s.substr(pos+1);
-      if (hasPlus) s.insert(0,"+"); 
-    }
-  }
-  //create a string with escaped blanks
-  std::string sEsc = "";
-  int ipos = 0;
-  for (int i = ipos; i < s.length(); ++i) {
-    char achar = s[i];
-    if (achar == ' ') sEsc += std::string("\\ ");
-    else if (achar == '\\') {
-      if ((i + 1) < s.length()) {
-        if (s[i + 1] == ' ') {
-          sEsc += std::string("\\ ");
-          ++i;
-        }
-      }
-    }
-#ifdef __OpenBSD__
-      //in the case of OpenBSD, try to expand at least simple things like $HOME as we do not have wordexp() available.
-    else if (achar != '$') sEsc.push_back(achar);
-    else { // $
-      std::string name = "";
-      for (int ind = i + 1; i < s.length(); ++ind) {
-        char tchar = s[ind];
-        if (tchar == ' ' or tchar == '/' or tchar == '\\' or tchar == ':') break;
-        name.push_back(tchar);
-      }
-      char* subst = getenv(name.c_str());
-      if (subst != NULL) {
-        sEsc += std::string(subst);
-        i += name.length();
-      } else sEsc.push_back(achar);
-    }
-  }
-#else 
-    else sEsc.push_back(achar);
-  }
-  //after blank escaping we refer to wordexp to manage the (eventually complicated) expansions.    
-  wordexp_t p;
-// std::cerr<<sEsc<<std::endl;
-  // gdl.cpp ignores SIGCHLD; macOS wordexp() runs a shell and fails when it cannot wait for it.
-  auto oldsig = signal(SIGCHLD, SIG_DFL);
-  int ok0 = wordexp(sEsc.c_str(), &p, WRDE_NOCMD);
-  signal(SIGCHLD, oldsig);
-  if (ok0 == 0) {
-    if (p.we_wordv[0] !=NULL) s=std::string(p.we_wordv[0]);
-#if defined(__APPLE__)
-    p.we_offs = 0;
-#endif
-    wordfree(&p);
-  }
-#endif
-  // std::cout << "WordExp  in: " << s << " -(modified original)- WordExp esc: " << sEsc << std::endl;
-}
-
-#endif //not def WIN32
-
-#if defined (_WIN32)
-#define realpath(N,R) _fullpath((R),(N),_MAX_PATH) 
-// ref:http://sourceforge.net/p/mingw/patches/256/ Keith Marshall 2005-12-02
-#endif
-
-#include <climits> // PATH_MAX
-
-#ifdef _MSC_VER
-#define PATH_MAX _MAX_PATH
-#endif
-//patch #90
-#ifndef PATH_MAX
-#define PATH_MAX 4096
-#endif
-std::string FullPathFileName(std::string in_file)
-{
-  
-  std::string AbsolutePath;
-
-  char *symlinkpath =const_cast<char*> (in_file.c_str());
-  char actualpath [PATH_MAX+1];
-  char *ptr;
-
-  ptr = realpath(symlinkpath, actualpath);
-  if( ptr != NULL ){
-    AbsolutePath =std::string(ptr);
-  }else {
-    AbsolutePath = in_file;
-  }
- 
-#ifdef GDL_DEBUG
-    std::cout << in_file << std::endl;
-    std::cout << AbsolutePath << std::endl;
-#endif
-  return AbsolutePath;
-
-}
-
 // Tries to find file "fn" along GDLPATH.
 // If found, sets fn to the full pathname.
 // and returns true, else false
@@ -559,57 +342,23 @@ std::string FullPathFileName(std::string in_file)
 
 bool CompleteFileName(std::string& fn)
 {
-  WordExp( fn);
+  namespace fs = std::filesystem;
+  fn = gdlpath::Expand(fn);
+
+  const auto found = [&fn](const std::string& name) {
+    if (access(name.c_str(), R_OK) != 0 || gdlpath::IsDirectory(name)) return false;
+    std::error_code error;
+    const fs::path absolute = fs::canonical(gdlpath::ToPath(name), error);
+    fn = error ? name : gdlpath::ToString(absolute);
+    return true;
+  };
 
   // try actual directory (or given path)
-  FILE *fp = fopen(fn.c_str(),"r");
-  if(fp)
-    {
-      fclose(fp);
-      fn=FullPathFileName(fn);
-      return true;
-    }
+  if (found(fn)) return true;
+  const fs::path path = gdlpath::ToPath(fn);
+  if (path.is_absolute() || (!path.empty() && (*path.begin() == "." || *path.begin() == ".."))) return false;
 
-  if( PathGiven(fn)) return false;
-
-  if( CurrentPathList.size() == 0) 
-  {
-    std::string act = "./pro/"; // default path if no path is given
-
-#ifdef GDL_DEBUG
-    std::cout << "Looking in:" << std::endl;
-    std::cout << act << std::endl;
-#endif
-
-    act = act + fn;
-    fp = fopen(act.c_str(), "r");
-    if (fp) {
-      fclose(fp);
-      fn = act;
-      fn = FullPathFileName(fn);
-      return true;
-    }
-  }
-  else
-    for(unsigned p=0; p<CurrentPathList.size(); p++)
-      {
-	std::string act=CurrentPathList[p];
-	
-	AppendIfNeeded(act,lib::PathSeparator());
-	
-#ifdef GDL_DEBUG
-	if( p == 0) std::cout << "Looking in:" << std::endl;
-	std::cout << act << std::endl;
-#endif
-
-	act=act+fn;
-	fp = fopen(act.c_str(),"r");
-	if(fp) {
-	  fclose(fp);
-	  fn=act;
-	  fn=FullPathFileName(fn);
-	  return true;
-	}
-      }
-  return false;
+  if (CurrentPathList.empty()) return found("./pro/" + fn); // default path if no path is given
+  return std::any_of(CurrentPathList.begin(), CurrentPathList.end(),
+                     [&](const std::string& directory) { return found(gdlpath::Join(gdlpath::ExpandHome(directory), fn)); });
 }

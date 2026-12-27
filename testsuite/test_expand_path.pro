@@ -50,9 +50,11 @@ pro TEST_EXPAND_PATH_REC, cumul_errors, test=test, verbose=verbose
 ;
 nb_errors=0
 ;
-val1=EXPAND_PATH(GETENV('HOME'))
-val2=EXPAND_PATH(GETENV('HOME')+PATH_SEP()+'..'+PATH_SEP()+GETENV('USER'))
+base=GETENV('HOME')+PATH_SEP()
+val1=EXPAND_PATH(base+'lib')
+val2=EXPAND_PATH(base+STRJOIN(['dir','..','lib'],PATH_SEP()))
 ;
+; 2026 : dasergatskov : an absolute path loses the parent step, as in IDL
 if val1 NE val2 then ERRORS_ADD, nb_errors, 'recursive test failed'
 ;
 if KEYWORD_SET(verbose) then begin
@@ -73,8 +75,9 @@ pro TEST_EXPAND_PATH_DUPLICATE, cumul_errors, test=test, verbose=verbose
 ;
 nb_errors=0
 ;
-val1='a:b:a:b:a:c:a:d:a:d:a:e:a'
-expected='a:b:c:d:e'
+; 2026 : dasergatskov : the separator is ';' on Windows
+val1=STRJOIN(['a','b','a','b','a','c','a','d','a','d','a','e','a'], PATH_SEP(/SEARCH_PATH))
+expected=STRJOIN(['a','b','c','d','e'], PATH_SEP(/SEARCH_PATH))
 ;
 if EXPAND_PATH(val1) NE expected then $
    ERRORS_ADD, nb_errors, 'bad duplicate removal'
@@ -88,6 +91,24 @@ endif
 ; ----- final ----
 ;
 BANNER_FOR_TESTSUITE, 'TEST_EXPAND_PATH_DUPLICATE', nb_errors, /short
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_set(test) then STOP
+;
+end
+; ----------------------------------------------------
+; Quotes are ordinary characters (#1049)
+;
+pro TEST_EXPAND_PATH_QUOTES, cumul_errors, test=test, verbose=verbose
+;
+nb_errors=0
+;
+names=["'a'", '"a"', "a 'b' "+'"c"', "it's"]
+for ii=0, N_ELEMENTS(names)-1 do begin
+   if KEYWORD_SET(verbose) then print, names[ii], ' -> ', EXPAND_PATH(names[ii])
+   if EXPAND_PATH(names[ii]) NE names[ii] then ERRORS_ADD, nb_errors, 'quotes : '+names[ii]
+endfor
+;
+BANNER_FOR_TESTSUITE, 'TEST_EXPAND_PATH_QUOTES', nb_errors, /short
 ERRORS_CUMUL, cumul_errors, nb_errors
 if KEYWORD_set(test) then STOP
 ;
@@ -109,6 +130,8 @@ TEST_EXPAND_PATH_TILDE, cumul_errors, verbose=verbose
 TEST_EXPAND_PATH_REC, cumul_errors, verbose=verbose
 ;
 TEST_EXPAND_PATH_DUPLICATE, cumul_errors, verbose=verbose
+;
+TEST_EXPAND_PATH_QUOTES, cumul_errors, verbose=verbose
 ;
 ; ----- final ----
 ;

@@ -7,7 +7,7 @@
 ;
 ; SYNTAX:
 ; 
-; result = FILE_WHICH( [path, ] file [, /INCLUDE_CURRENT_DIR] ) 
+; result = FILE_WHICH( [path, ] file [, /INCLUDE_CURRENT_DIR] [, /LITERAL] )
 ;
 ; RETURN VALUE:
 ;
@@ -25,6 +25,9 @@
 ; - INCLUDE_CURRENT_DIR:  If set, FILE_WHICH function will search current directory for the file before
 ; searching the directories in the "path" argument. If not set, current
 ; directory will not be searched.
+; - LITERAL:  (GDL only) If set, the directories are used as in a call of a routine, see
+; PATH_DIRECTORIES. The result is an absolute name that must not be expanded again. If not set,
+; FILE_TEST expands variables and wildcards, and the result is the name before this expansion.
 ;
 ; EXAMPLES:
 ;
@@ -35,6 +38,7 @@
 ; MODIFICATION HISTORY:
 ;   30-Mar-2011 : written by H. Xu (xuhdev), initial import by Sylwester
 ;   19-Aug-2010 : Alain Coulais : small bug (double last "/")
+;   2026 : dasergatskov : keyword LITERAL
 ;
 ; LICENCE:
 ; Copyright (C) 2011, H. Xu
@@ -46,13 +50,13 @@
 ;-
 ;
 function FILE_WHICH, path, file, include_current_dir=include_current_dir, $
-                     help=help, test=test, debug=debug
+                     literal=literal, help=help, test=test, debug=debug
 ;
 ON_ERROR, 2
 ;
 if KEYWORD_SET(help) then begin
     print, 'function FILE_WHICH, path, file, include_current_dir=include_current_dir, $'
-    print, '                     help=help, test=test, debug=debug'
+    print, '                     literal=literal, help=help, test=test, debug=debug'
     return, -1
 endif
 ;
@@ -81,7 +85,8 @@ if (the_file eq '') then begin
 endif
 ;
 ; split the_path into a list
-paths = STRSPLIT(the_path, PATH_SEP(/SEARCH_PATH), /EXTRACT )
+if KEYWORD_SET(literal) then paths = PATH_DIRECTORIES(the_path) $
+else paths = STRSPLIT(the_path, PATH_SEP(/SEARCH_PATH), /EXTRACT )
 ;
 ; if keyword INCLUDE_CURRENT_DIR is set, then add current path in front of the paths
 if (KEYWORD_SET(include_current_dir)) then begin
@@ -109,7 +114,7 @@ for i = 0, n_paths - 1 do begin
     apath = apath + path_seper + the_file
     ;;
     ; apath exists means it's what we want
-    if (FILE_TEST(apath)) then begin
+    if (FILE_TEST(apath, NOEXPAND_PATH=KEYWORD_SET(literal))) then begin
         return, apath
     endif
 endfor

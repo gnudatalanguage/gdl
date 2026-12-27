@@ -25,6 +25,7 @@
 
 #include "tiff.hxx"
 #include "dstructfactory.hxx"
+#include "gdlpath.hpp"
 #include <fstream>
 #include <new>
 #include <type_traits>
@@ -437,7 +438,7 @@ namespace lib
 
         DString filename;
         e->AssureScalarPar<DStringGDL>(0, filename);
-        if(filename.length()) WordExp(filename);
+        if(filename.length()) filename = gdlpath::Expand(filename);
         else return new DLongGDL(0);
 
         DLong imageIndex = 0;
@@ -511,7 +512,7 @@ namespace lib
 
         DString filename;
         e->AssureScalarPar<DStringGDL>(0, filename);
-        if(filename.length()) WordExp(filename);
+        if(filename.length()) filename = gdlpath::Expand(filename);
         else e->Throw("Zero-length filename");
 
         DLong imageIndex = 0;

@@ -43,7 +43,9 @@
 #endif
 
 #include "dinterpreter.hpp"
+#include "gdlpath.hpp"
 #include "basic_pro.hpp"
+#include "saverestore.hpp"
 #include "semshm.hpp"
 
 #include <signal.h>
@@ -52,7 +54,6 @@ static bool trace_me(false);
 namespace lib {
 
   using namespace std;
-  DString GetCWD(); // From file.cpp
 
   // control !CPU settings
   void cpu_pro(EnvT* e) {
@@ -171,36 +172,12 @@ namespace lib {
 	std::feclearexcept(FE_ALL_EXCEPT);
 	
     if (historyIntialized) {
-      // Create eventually the ".gdl" path in user $HOME
-      int result, debug = 0;
-      char *homeDir = getenv("HOME");
-      if( homeDir == NULL) homeDir = getenv("HOMEPATH"); 
-
-      if (homeDir != NULL) {
-        string pathToGDL_history = homeDir;
-        AppendIfNeeded(pathToGDL_history,lib::PathSeparator());
-        pathToGDL_history += ".gdl";
-        // Create eventially the ".gdl" path in Home
-#ifdef _WIN32
-        result = mkdir(pathToGDL_history.c_str());
-#else
-        result = mkdir(pathToGDL_history.c_str(), 0700);
-#endif
-        if (debug) {
-          if (result == 0) cout << "Creation of ~/.gdl PATH " << endl;
-          else cout << "~/.gdl PATH was still here " << endl;
-        }
-
-        // (over)write the history file in ~/.gdl PATH
-
-        AppendIfNeeded(pathToGDL_history, lib::PathSeparator());
-        string history_filename = pathToGDL_history + "history";
-        if (debug) cout << "History file name: " << history_filename << endl;
-        result = write_history(history_filename.c_str());
-        if (debug) {
-          if (result == 0) cout << "Successfull writing of ~/.gdl/history" << endl;
-          else cout << "Fail to write ~/.gdl/history" << endl;
-        }
+      // (Over)write ~/.gdl/history
+      if (const auto file = gdlpath::HistoryFile()) {
+        std::error_code ignored;
+        if (std::filesystem::create_directory(file->parent_path(), ignored))
+          std::filesystem::permissions(file->parent_path(), std::filesystem::perms::owner_all, ignored);
+        write_history(gdlpath::ToString(*file).c_str());
       }
     }
 #endif
@@ -475,16 +452,33 @@ namespace lib {
       compress = true;
     }
 
+    static int errorIx = e->KeywordIx("ERROR");
+    const bool errorKeyword = e->WriteableKeywordPresent(errorIx);
+    const auto setError = [&](DLong code) {
+      BaseGDL** err = &e->GetTheKW(errorIx);
+      GDLDelete(*err);
+      *err = new DLongGDL(code);
+    };
+
     DString name;
     // IDL allows here also arrays of length 1
     e->AssureScalarPar<DStringGDL>(1, name);
 
-    // Change leading "~" to home directory
-    //     if (name.substr(0,2) == "~/")
-    //       name = getenv("HOME") + name.substr(1,name.size()-1);
-
     // AC 2018-mars-22 : at the end, correcting bug 720
-    WordExp(name);
+    // From here on only the expanded name is used.
+    static int delIx = e->KeywordIx("DELETE");
+    const bool deleteKey = e->KeywordSet(delIx);
+    static int noexpand_pathIx = e->KeywordIx("NOEXPAND_PATH");
+    if (!e->KeywordSet(noexpand_pathIx)) {
+      try {
+        const bool writing = (mode & fstream::out) || deleteKey;
+        name = gdlpath::Expand(name, writing ? gdlpath::Access::write : gdlpath::Access::read);
+      } catch (const GDLException& ex) {
+        if (!errorKeyword) e->Throw(ex.getMessage());
+        setError(ex.ErrorCode());
+        return;
+      }
+    }
 
     // endian
     bool swapEndian = false;
@@ -535,12 +529,6 @@ namespace lib {
 
     static int f77Ix = e->KeywordIx("F77_UNFORMATTED");
     bool f77 = e->KeywordSet(f77Ix);
-
-    static int delIx = e->KeywordIx("DELETE");
-    bool deleteKey = e->KeywordSet(delIx);
-
-    static int errorIx = e->KeywordIx("ERROR");
-    bool errorKeyword = e->WriteableKeywordPresent(errorIx);
 
     DLong width = defaultStreamWidth;
     static int widthIx = e->KeywordIx("WIDTH");
@@ -602,12 +590,7 @@ namespace lib {
         throw GDLIOException(ex.ErrorCode(), e->CallingNode(), errorMsg); //go above and be catched
       }
 
-      BaseGDL** err = &e->GetTheKW(errorIx);
-
-      GDLDelete(*err);
-      //    if( *err != e->Caller()->Object()) delete (*err);
-
-      *err = new DLongGDL(ex.ErrorCode());
+      setError(ex.ErrorCode());
       return;
     } catch (GDLException& ex) {
       if (getlunIsSet) {
@@ -620,23 +603,11 @@ namespace lib {
       if (!errorKeyword) e->Throw(errorMsg);
       //				throw GDLIOException(ex.ErrorCode(), e->CallingNode(), errorMsg);
 
-      BaseGDL** err = &e->GetTheKW(errorIx);
-
-      GDLDelete(*err);
-      //    if( *err != e->Caller()->Object()) delete (*err);
-
-      *err = new DLongGDL(ex.ErrorCode());
+      setError(ex.ErrorCode());
       return;
     }
 
-    if (errorKeyword) {
-      BaseGDL** err = &e->GetTheKW(errorIx);
-
-      // 	if( *err != e->Caller()->Object()) delete (*err);
-      GDLDelete((*err));
-
-      *err = new DLongGDL(0);
-    }
+    if (errorKeyword) setError(0);
 
   }
 
@@ -1724,9 +1695,6 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
       WCHAR w_title[100];
       if( title != NULL)
               MultiByteToWideChar(CP_UTF8, 0, title, -1, w_title, 100);
-      WCHAR w_cwd[MAX_PATH];
-	DString cwd = lib::GetCWD();
-             MultiByteToWideChar(CP_UTF8, 0, cwd.c_str(), -1, w_cwd, MAX_PATH);
 	
     SECURITY_ATTRIBUTES saAttr;
 
@@ -1766,7 +1734,7 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
       si.dwFlags |= STARTF_USESTDHANDLES;
       if (debug) std::printf(" CreateProcess: ");
         CreateProcessW(NULL, w_cmd, NULL, NULL, TRUE,
-						 0, NULL, w_cwd,	// start from wherever we happen to be 
+						 0, NULL, NULL,	// start from wherever we happen to be
 								&si, &pi);
       if (pid != NULL) *pid = pi.dwProcessId;
       DWORD progress;
@@ -1814,7 +1782,7 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
 	{
           CreateProcessW(NULL, w_cmd, NULL, NULL, FALSE,
                         CREATE_NEW_CONSOLE, 
-                        NULL, w_cwd,	// start from wherever we happen to be 
+                        NULL, NULL,	// start from wherever we happen to be
 								&si, &pi);
       if (pid != NULL) *pid = pi.dwProcessId;
       if (!nowait) WaitForSingleObject(pi.hProcess, INFINITE);
@@ -2366,11 +2334,9 @@ static DWORD launch_cmd(BOOL hide, BOOL nowait,
       if (norecompileKeyword && ResolvedRoutineExists(routine_name, acceptPro, acceptFun)) continue;
       if (isAsave) { //unless no_recompile is set, we restore again a .sav just as we will recompile a .pro
         try {
-          std::string Command("RESTORE, \"" + filename +"\", /VERB");
-          DInterpreter::CallStackBack()->Interpreter()->ExecuteStringLine(Command);
-        } catch (...) {
-          if (!quiet) e->Throw("Failed to restore file: " + filename); //please check this is the good behaviour
-          return;
+          RestoreRoutines(filename, true);
+        } catch (const GDLException&) {
+          if (!quiet) throw;
         }
         return;
       }
