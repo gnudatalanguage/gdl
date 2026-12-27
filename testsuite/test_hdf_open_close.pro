@@ -1,8 +1,8 @@
 ; Copyright (C) 2026 by Dmitri A. Sergatskov (GitHub: dasergatskov)
 ; GNU GPL version 2 or later
 ;
-; Checks that HDF_ISHDF closes the file again, and that HDF_CLOSE
-; stops for the ID -1, as in IDL, and for the ID of a closed file.
+; Checks that HDF_ISHDF releases the file and that HDF_CLOSE matches
+; IDL's error messages for a failed open and a second close.
 ;
 ; Each test uses a separate temporary file.
 ;
@@ -73,11 +73,11 @@ if id NE -1 then ERRORS_ADD, errors, 'missing file opened' else TEST_HDF_INVALID
 ;
 id=HDF_OPEN(file, /CREATE)
 msg=TEST_HDF_CLOSE_MESSAGE(id)
-if msg NE '' then ERRORS_ADD, errors, 'error for an open file: '+msg
-;
-; The diagnostic for a closed ID was only checked in GDL.
-DEFSYSV, '!GDL', EXISTS=is_gdl
-if is_gdl AND (msg EQ '') then TEST_HDF_INVALID_CLOSE, errors, id
+if msg NE '' then begin
+   ERRORS_ADD, errors, 'error for an open file: '+msg
+endif else begin
+   TEST_HDF_INVALID_CLOSE, errors, id
+endelse
 FILE_DELETE, file
 ;
 BANNER_FOR_TESTSUITE, 'TEST_HDF_CLOSE', errors, /short
@@ -94,7 +94,8 @@ if KEYWORD_SET(help) then begin
    return
 endif
 ;
-if ~HDF_EXISTS() then begin
+DEFSYSV, '!GDL', EXISTS=is_gdl
+if is_gdl && ~HDF_EXISTS() then begin
    MESSAGE, /continue, "GDL was compiled without HDF4 support."
    EXIT, status=77
 endif
