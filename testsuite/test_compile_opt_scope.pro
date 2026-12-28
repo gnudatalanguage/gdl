@@ -87,7 +87,8 @@ default_src=['pro opt_default_2261, kind', 'a=[10,20]', 'a(0)=30', $
              'kind=SIZE(1, /TYPE)', 'end']
 ;
 files=['opt_pro_2261.pro', 'opt_fun_2261.pro', 'opt_hidden_2261.pro', $
-       'opt_multiple_2261.pro', 'opt_main_2261.pro', 'opt_mixed_2261.pro']
+       'opt_multiple_2261.pro', 'opt_main_2261.pro', 'opt_mixed_2261.pro', $
+       'opt_default_2261.pro', 'opt_before_2261.pro']
 TEST_COMPILE_OPT_SCOPE_WRITE, files[0], pro_src
 TEST_COMPILE_OPT_SCOPE_WRITE, files[1], fun_src
 TEST_COMPILE_OPT_SCOPE_WRITE, files[2], hidden_src
@@ -95,6 +96,10 @@ TEST_COMPILE_OPT_SCOPE_WRITE, files[3], [hidden_src, pro_src, fun_src, default_s
 TEST_COMPILE_OPT_SCOPE_WRITE, files[4], ['compile_opt IDL2', $
                                          'main_kind=SIZE(1, /TYPE)', 'end']
 TEST_COMPILE_OPT_SCOPE_WRITE, files[5], [pro_src, 'compile_opt DEFINT32', $
+                                         'main_kind=SIZE(1, /TYPE)', 'end']
+TEST_COMPILE_OPT_SCOPE_WRITE, files[6], ['compile_opt IDL2', default_src]
+TEST_COMPILE_OPT_SCOPE_WRITE, files[7], ['compile_opt DEFINT32', default_src, $
+                                         'compile_opt STRICTARR', $
                                          'main_kind=SIZE(1, /TYPE)', 'end']
 ;
 pro_checks=['opt_pro_2261, kind, strict', $
@@ -160,6 +165,18 @@ TEST_COMPILE_OPT_SCOPE_CHECK, '.run main program after routine', $
 TEST_COMPILE_OPT_SCOPE_CHECK, '.run typed main program', $
    ['.run', 'compile_opt IDL2', 'main_kind=SIZE(1, /TYPE)', 'end', $
     'if main_kind ne 3 then EXIT, STATUS=12'], nb_errors, kind=3, /strict
+;
+; options given before a routine are for $MAIN$, not for the routine
+; (checked with IDL 9.1)
+default_checks=['opt_default_2261, kind', 'if kind ne 2 then EXIT, STATUS=13']
+TEST_COMPILE_OPT_SCOPE_CHECK, 'autoload, option before routine', $
+   default_checks, nb_errors, kind=3, /strict
+foreach cmd, ['.compile', '.run'] do $
+   TEST_COMPILE_OPT_SCOPE_CHECK, cmd+' option before routine', $
+      [cmd+' '+files[6], default_checks], nb_errors, kind=3, /strict
+TEST_COMPILE_OPT_SCOPE_CHECK, '.run options around routine and main program', $
+   ['.run '+files[7], default_checks, $
+    'if main_kind ne 3 then EXIT, STATUS=14'], nb_errors, kind=3, /strict
 ;
 FILE_DELETE, [files, 'opt_commands_2261.pro'], /ALLOW_NONEXISTENT
 ;

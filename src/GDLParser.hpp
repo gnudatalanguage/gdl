@@ -144,6 +144,7 @@ public:
 	public: void procedure_def();
 	public: void function_def();
 	public: void common_block();
+	public: void compile_opt();
 	public: void statement_list();
 	public: void interactive_compile();
 	public: void parameter_declaration();
@@ -164,7 +165,6 @@ public:
 	public: void forward_identifier_list();
 	public: void keyword_declaration();
 	protected: std::string  object_name();
-	public: void compile_opt();
 	public: void identifier_list();
 	public: void endforeach_mark();
 	public: void endfor_mark();

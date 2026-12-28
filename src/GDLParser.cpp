@@ -753,6 +753,7 @@ void GDLParser::translation_unit() {
 		unknownFunList.clear(); //clear previously used list of functions defined in a previous translation_unit
 	SearchedRoutineFound=false;
 	compileOpt=NONE; // reset compileOpt  
+	unsigned int mainOpt=NONE; // options given outside of the routines, only for $MAIN$ as in IDL
 	retry:; 
 	if (fussy<2) { //STRICTARR not given in the current PRO/FUN
 	fussy=recovery?0:1;
@@ -821,6 +822,21 @@ void GDLParser::translation_unit() {
 						astFactory->addASTChild(currentAST, antlr::RefAST(returnAST));
 					}
 				}
+				else if ((LA(1) == COMPILE_OPT) && (LA(2) == IDENTIFIER)) {
+					if ( inputState->guessing==0 ) {
+						compileOpt=mainOpt;
+					}
+					compile_opt();
+					if (inputState->guessing==0) {
+						astFactory->addASTChild(currentAST, antlr::RefAST(returnAST));
+					}
+					if ( inputState->guessing==0 ) {
+						
+						mainOpt=compileOpt;
+						compileOpt=NONE; // not for the next routine
+						
+					}
+				}
 			else {
 				goto _loop4;
 			}
@@ -852,6 +868,12 @@ void GDLParser::translation_unit() {
 		case SYSVARNAME:
 		case ASTERIX:
 		{
+			if ( inputState->guessing==0 ) {
+				
+				compileOpt=mainOpt;
+				if( mainOpt & STRICTARR) {fussy=2; relaxed=false;}
+				
+			}
 			statement_list();
 			if (inputState->guessing==0) {
 				astFactory->addASTChild(currentAST, antlr::RefAST(returnAST));
@@ -1378,6 +1400,59 @@ void GDLParser::common_block() {
 	returnAST = common_block_AST;
 }
 
+void GDLParser::compile_opt() {
+	returnAST = RefDNode(antlr::nullAST);
+	antlr::ASTPair currentAST;
+	RefDNode compile_opt_AST = RefDNode(antlr::nullAST);
+	antlr::RefToken  i = antlr::nullToken;
+	RefDNode i_AST = RefDNode(antlr::nullAST);
+	antlr::RefToken  ii = antlr::nullToken;
+	RefDNode ii_AST = RefDNode(antlr::nullAST);
+	
+	RefDNode tmp13_AST = RefDNode(antlr::nullAST);
+	if ( inputState->guessing == 0 ) {
+		tmp13_AST = astFactory->create(LT(1));
+	}
+	match(COMPILE_OPT);
+	i = LT(1);
+	if ( inputState->guessing == 0 ) {
+		i_AST = astFactory->create(i);
+	}
+	match(IDENTIFIER);
+	if ( inputState->guessing==0 ) {
+		
+		AddCompileOpt( i->getText());
+		
+	}
+	{ // ( ... )*
+	for (;;) {
+		if ((LA(1) == COMMA)) {
+			RefDNode tmp14_AST = RefDNode(antlr::nullAST);
+			if ( inputState->guessing == 0 ) {
+				tmp14_AST = astFactory->create(LT(1));
+			}
+			match(COMMA);
+			ii = LT(1);
+			if ( inputState->guessing == 0 ) {
+				ii_AST = astFactory->create(ii);
+			}
+			match(IDENTIFIER);
+			if ( inputState->guessing==0 ) {
+				
+				AddCompileOpt( ii->getText());
+				
+			}
+		}
+		else {
+			goto _loop61;
+		}
+		
+	}
+	_loop61:;
+	} // ( ... )*
+	returnAST = compile_opt_AST;
+}
+
 void GDLParser::statement_list() {
 	returnAST = RefDNode(antlr::nullAST);
 	antlr::ASTPair currentAST;
@@ -1433,18 +1508,18 @@ void GDLParser::interactive_compile() {
 	switch ( LA(1)) {
 	case FUNCTION:
 	{
-		RefDNode tmp13_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp15_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp13_AST = astFactory->create(LT(1));
+			tmp15_AST = astFactory->create(LT(1));
 		}
 		match(FUNCTION);
 		break;
 	}
 	case PRO:
 	{
-		RefDNode tmp14_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp16_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp14_AST = astFactory->create(LT(1));
+			tmp16_AST = astFactory->create(LT(1));
 		}
 		match(PRO);
 		break;
@@ -1455,9 +1530,9 @@ void GDLParser::interactive_compile() {
 	}
 	}
 	}
-	RefDNode tmp15_AST = RefDNode(antlr::nullAST);
+	RefDNode tmp17_AST = RefDNode(antlr::nullAST);
 	if ( inputState->guessing == 0 ) {
-		tmp15_AST = astFactory->create(LT(1));
+		tmp17_AST = astFactory->create(LT(1));
 	}
 	match(IDENTIFIER);
 	if ( inputState->guessing==0 ) {
@@ -1470,14 +1545,14 @@ void GDLParser::interactive_compile() {
 	switch ( LA(1)) {
 	case METHOD:
 	{
-		RefDNode tmp16_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp18_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp16_AST = astFactory->create(LT(1));
+			tmp18_AST = astFactory->create(LT(1));
 		}
 		match(METHOD);
-		RefDNode tmp17_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp19_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp17_AST = astFactory->create(LT(1));
+			tmp19_AST = astFactory->create(LT(1));
 		}
 		match(IDENTIFIER);
 		break;
@@ -1497,9 +1572,9 @@ void GDLParser::interactive_compile() {
 	switch ( LA(1)) {
 	case COMMA:
 	{
-		RefDNode tmp18_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp20_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp18_AST = astFactory->create(LT(1));
+			tmp20_AST = astFactory->create(LT(1));
 		}
 		match(COMMA);
 		parameter_declaration();
@@ -1526,10 +1601,10 @@ void GDLParser::parameter_declaration() {
 	
 	{
 	if ((LA(1) == IDENTIFIER) && (_tokenSet_4.member(LA(2)))) {
-		RefDNode tmp19_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp21_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp19_AST = astFactory->create(LT(1));
-			astFactory->addASTChild(currentAST, antlr::RefAST(tmp19_AST));
+			tmp21_AST = astFactory->create(LT(1));
+			astFactory->addASTChild(currentAST, antlr::RefAST(tmp21_AST));
 		}
 		match(IDENTIFIER);
 	}
@@ -1550,10 +1625,10 @@ void GDLParser::parameter_declaration() {
 			match(COMMA);
 			{
 			if ((LA(1) == IDENTIFIER) && (_tokenSet_4.member(LA(2)))) {
-				RefDNode tmp21_AST = RefDNode(antlr::nullAST);
+				RefDNode tmp23_AST = RefDNode(antlr::nullAST);
 				if ( inputState->guessing == 0 ) {
-					tmp21_AST = astFactory->create(LT(1));
-					astFactory->addASTChild(currentAST, antlr::RefAST(tmp21_AST));
+					tmp23_AST = astFactory->create(LT(1));
+					astFactory->addASTChild(currentAST, antlr::RefAST(tmp23_AST));
 				}
 				match(IDENTIFIER);
 			}
@@ -1719,20 +1794,20 @@ void GDLParser::interactive_run() {
 					switch ( LA(1)) {
 					case FUNCTION:
 					{
-						RefDNode tmp31_AST = RefDNode(antlr::nullAST);
+						RefDNode tmp33_AST = RefDNode(antlr::nullAST);
 						if ( inputState->guessing == 0 ) {
-							tmp31_AST = astFactory->create(LT(1));
-							astFactory->addASTChild(currentAST, antlr::RefAST(tmp31_AST));
+							tmp33_AST = astFactory->create(LT(1));
+							astFactory->addASTChild(currentAST, antlr::RefAST(tmp33_AST));
 						}
 						match(FUNCTION);
 						break;
 					}
 					case PRO:
 					{
-						RefDNode tmp32_AST = RefDNode(antlr::nullAST);
+						RefDNode tmp34_AST = RefDNode(antlr::nullAST);
 						if ( inputState->guessing == 0 ) {
-							tmp32_AST = astFactory->create(LT(1));
-							astFactory->addASTChild(currentAST, antlr::RefAST(tmp32_AST));
+							tmp34_AST = astFactory->create(LT(1));
+							astFactory->addASTChild(currentAST, antlr::RefAST(tmp34_AST));
 						}
 						match(PRO);
 						break;
@@ -1743,26 +1818,26 @@ void GDLParser::interactive_run() {
 					}
 					}
 					}
-					RefDNode tmp33_AST = RefDNode(antlr::nullAST);
+					RefDNode tmp35_AST = RefDNode(antlr::nullAST);
 					if ( inputState->guessing == 0 ) {
-						tmp33_AST = astFactory->create(LT(1));
-						astFactory->addASTChild(currentAST, antlr::RefAST(tmp33_AST));
+						tmp35_AST = astFactory->create(LT(1));
+						astFactory->addASTChild(currentAST, antlr::RefAST(tmp35_AST));
 					}
 					match(IDENTIFIER);
 					{
 					switch ( LA(1)) {
 					case METHOD:
 					{
-						RefDNode tmp34_AST = RefDNode(antlr::nullAST);
+						RefDNode tmp36_AST = RefDNode(antlr::nullAST);
 						if ( inputState->guessing == 0 ) {
-							tmp34_AST = astFactory->create(LT(1));
-							astFactory->addASTChild(currentAST, antlr::RefAST(tmp34_AST));
+							tmp36_AST = astFactory->create(LT(1));
+							astFactory->addASTChild(currentAST, antlr::RefAST(tmp36_AST));
 						}
 						match(METHOD);
-						RefDNode tmp35_AST = RefDNode(antlr::nullAST);
+						RefDNode tmp37_AST = RefDNode(antlr::nullAST);
 						if ( inputState->guessing == 0 ) {
-							tmp35_AST = astFactory->create(LT(1));
-							astFactory->addASTChild(currentAST, antlr::RefAST(tmp35_AST));
+							tmp37_AST = astFactory->create(LT(1));
+							astFactory->addASTChild(currentAST, antlr::RefAST(tmp37_AST));
 						}
 						match(IDENTIFIER);
 						break;
@@ -1814,10 +1889,10 @@ void GDLParser::interactive_run() {
 					switch ( LA(1)) {
 					case COMMA:
 					{
-						RefDNode tmp36_AST = RefDNode(antlr::nullAST);
+						RefDNode tmp38_AST = RefDNode(antlr::nullAST);
 						if ( inputState->guessing == 0 ) {
-							tmp36_AST = astFactory->create(LT(1));
-							astFactory->addASTChild(currentAST, antlr::RefAST(tmp36_AST));
+							tmp38_AST = astFactory->create(LT(1));
+							astFactory->addASTChild(currentAST, antlr::RefAST(tmp38_AST));
 						}
 						match(COMMA);
 						parameter_declaration();
@@ -2178,81 +2253,81 @@ void GDLParser::end_mark() {
 	switch ( LA(1)) {
 	case END:
 	{
-		RefDNode tmp40_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp42_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp40_AST = astFactory->create(LT(1));
+			tmp42_AST = astFactory->create(LT(1));
 		}
 		match(END);
 		break;
 	}
 	case ENDIF:
 	{
-		RefDNode tmp41_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp43_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp41_AST = astFactory->create(LT(1));
+			tmp43_AST = astFactory->create(LT(1));
 		}
 		match(ENDIF);
 		break;
 	}
 	case ENDELSE:
 	{
-		RefDNode tmp42_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp44_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp42_AST = astFactory->create(LT(1));
+			tmp44_AST = astFactory->create(LT(1));
 		}
 		match(ENDELSE);
 		break;
 	}
 	case ENDCASE:
 	{
-		RefDNode tmp43_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp45_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp43_AST = astFactory->create(LT(1));
+			tmp45_AST = astFactory->create(LT(1));
 		}
 		match(ENDCASE);
 		break;
 	}
 	case ENDSWITCH:
 	{
-		RefDNode tmp44_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp46_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp44_AST = astFactory->create(LT(1));
+			tmp46_AST = astFactory->create(LT(1));
 		}
 		match(ENDSWITCH);
 		break;
 	}
 	case ENDFOR:
 	{
-		RefDNode tmp45_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp47_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp45_AST = astFactory->create(LT(1));
+			tmp47_AST = astFactory->create(LT(1));
 		}
 		match(ENDFOR);
 		break;
 	}
 	case ENDFOREACH:
 	{
-		RefDNode tmp46_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp48_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp46_AST = astFactory->create(LT(1));
+			tmp48_AST = astFactory->create(LT(1));
 		}
 		match(ENDFOREACH);
 		break;
 	}
 	case ENDWHILE:
 	{
-		RefDNode tmp47_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp49_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp47_AST = astFactory->create(LT(1));
+			tmp49_AST = astFactory->create(LT(1));
 		}
 		match(ENDWHILE);
 		break;
 	}
 	case ENDREP:
 	{
-		RefDNode tmp48_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp50_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp48_AST = astFactory->create(LT(1));
+			tmp50_AST = astFactory->create(LT(1));
 		}
 		match(ENDREP);
 		break;
@@ -2284,20 +2359,20 @@ void GDLParser::statement() {
 		switch ( LA(1)) {
 		case DEC:
 		{
-			RefDNode tmp49_AST = RefDNode(antlr::nullAST);
+			RefDNode tmp51_AST = RefDNode(antlr::nullAST);
 			if ( inputState->guessing == 0 ) {
-				tmp49_AST = astFactory->create(LT(1));
-				astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp49_AST));
+				tmp51_AST = astFactory->create(LT(1));
+				astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp51_AST));
 			}
 			match(DEC);
 			break;
 		}
 		case INC:
 		{
-			RefDNode tmp50_AST = RefDNode(antlr::nullAST);
+			RefDNode tmp52_AST = RefDNode(antlr::nullAST);
 			if ( inputState->guessing == 0 ) {
-				tmp50_AST = astFactory->create(LT(1));
-				astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp50_AST));
+				tmp52_AST = astFactory->create(LT(1));
+				astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp52_AST));
 			}
 			match(INC);
 			break;
@@ -2441,20 +2516,20 @@ void GDLParser::statement() {
 			switch ( LA(1)) {
 			case DEC:
 			{
-				RefDNode tmp51_AST = RefDNode(antlr::nullAST);
+				RefDNode tmp53_AST = RefDNode(antlr::nullAST);
 				if ( inputState->guessing == 0 ) {
-					tmp51_AST = astFactory->create(LT(1));
-					astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp51_AST));
+					tmp53_AST = astFactory->create(LT(1));
+					astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp53_AST));
 				}
 				match(DEC);
 				break;
 			}
 			case INC:
 			{
-				RefDNode tmp52_AST = RefDNode(antlr::nullAST);
+				RefDNode tmp54_AST = RefDNode(antlr::nullAST);
 				if ( inputState->guessing == 0 ) {
-					tmp52_AST = astFactory->create(LT(1));
-					astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp52_AST));
+					tmp54_AST = astFactory->create(LT(1));
+					astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp54_AST));
 				}
 				match(INC);
 				break;
@@ -2757,190 +2832,190 @@ void GDLParser::statement() {
 							switch ( LA(1)) {
 							case AND_OP_EQ:
 							{
-								RefDNode tmp54_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp56_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp54_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp54_AST));
+									tmp56_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp56_AST));
 								}
 								match(AND_OP_EQ);
 								break;
 							}
 							case ASTERIX_EQ:
 							{
-								RefDNode tmp55_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp57_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp55_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp55_AST));
+									tmp57_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp57_AST));
 								}
 								match(ASTERIX_EQ);
 								break;
 							}
 							case EQ_OP_EQ:
 							{
-								RefDNode tmp56_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp58_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp56_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp56_AST));
+									tmp58_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp58_AST));
 								}
 								match(EQ_OP_EQ);
 								break;
 							}
 							case GE_OP_EQ:
 							{
-								RefDNode tmp57_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp59_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp57_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp57_AST));
+									tmp59_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp59_AST));
 								}
 								match(GE_OP_EQ);
 								break;
 							}
 							case GTMARK_EQ:
 							{
-								RefDNode tmp58_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp60_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp58_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp58_AST));
+									tmp60_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp60_AST));
 								}
 								match(GTMARK_EQ);
 								break;
 							}
 							case GT_OP_EQ:
 							{
-								RefDNode tmp59_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp61_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp59_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp59_AST));
+									tmp61_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp61_AST));
 								}
 								match(GT_OP_EQ);
 								break;
 							}
 							case LE_OP_EQ:
 							{
-								RefDNode tmp60_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp62_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp60_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp60_AST));
+									tmp62_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp62_AST));
 								}
 								match(LE_OP_EQ);
 								break;
 							}
 							case LTMARK_EQ:
 							{
-								RefDNode tmp61_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp63_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp61_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp61_AST));
+									tmp63_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp63_AST));
 								}
 								match(LTMARK_EQ);
 								break;
 							}
 							case LT_OP_EQ:
 							{
-								RefDNode tmp62_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp64_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp62_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp62_AST));
+									tmp64_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp64_AST));
 								}
 								match(LT_OP_EQ);
 								break;
 							}
 							case MATRIX_OP1_EQ:
 							{
-								RefDNode tmp63_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp65_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp63_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp63_AST));
+									tmp65_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp65_AST));
 								}
 								match(MATRIX_OP1_EQ);
 								break;
 							}
 							case MATRIX_OP2_EQ:
 							{
-								RefDNode tmp64_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp66_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp64_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp64_AST));
+									tmp66_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp66_AST));
 								}
 								match(MATRIX_OP2_EQ);
 								break;
 							}
 							case MINUS_EQ:
 							{
-								RefDNode tmp65_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp67_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp65_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp65_AST));
+									tmp67_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp67_AST));
 								}
 								match(MINUS_EQ);
 								break;
 							}
 							case MOD_OP_EQ:
 							{
-								RefDNode tmp66_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp68_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp66_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp66_AST));
+									tmp68_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp68_AST));
 								}
 								match(MOD_OP_EQ);
 								break;
 							}
 							case NE_OP_EQ:
 							{
-								RefDNode tmp67_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp69_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp67_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp67_AST));
+									tmp69_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp69_AST));
 								}
 								match(NE_OP_EQ);
 								break;
 							}
 							case OR_OP_EQ:
 							{
-								RefDNode tmp68_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp70_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp68_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp68_AST));
+									tmp70_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp70_AST));
 								}
 								match(OR_OP_EQ);
 								break;
 							}
 							case PLUS_EQ:
 							{
-								RefDNode tmp69_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp71_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp69_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp69_AST));
+									tmp71_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp71_AST));
 								}
 								match(PLUS_EQ);
 								break;
 							}
 							case POW_EQ:
 							{
-								RefDNode tmp70_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp72_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp70_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp70_AST));
+									tmp72_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp72_AST));
 								}
 								match(POW_EQ);
 								break;
 							}
 							case SLASH_EQ:
 							{
-								RefDNode tmp71_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp73_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp71_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp71_AST));
+									tmp73_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp73_AST));
 								}
 								match(SLASH_EQ);
 								break;
 							}
 							case XOR_OP_EQ:
 							{
-								RefDNode tmp72_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp74_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp72_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp72_AST));
+									tmp74_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp74_AST));
 								}
 								match(XOR_OP_EQ);
 								break;
@@ -2964,20 +3039,20 @@ void GDLParser::statement() {
 							switch ( LA(1)) {
 							case DEC:
 							{
-								RefDNode tmp73_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp75_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp73_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp73_AST));
+									tmp75_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp75_AST));
 								}
 								match(DEC);
 								break;
 							}
 							case INC:
 							{
-								RefDNode tmp74_AST = RefDNode(antlr::nullAST);
+								RefDNode tmp76_AST = RefDNode(antlr::nullAST);
 								if ( inputState->guessing == 0 ) {
-									tmp74_AST = astFactory->create(LT(1));
-									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp74_AST));
+									tmp76_AST = astFactory->create(LT(1));
+									astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp76_AST));
 								}
 								match(INC);
 								break;
@@ -3088,10 +3163,10 @@ void GDLParser::switch_statement() {
 	int numBranch=0;
 	
 	
-	RefDNode tmp76_AST = RefDNode(antlr::nullAST);
+	RefDNode tmp78_AST = RefDNode(antlr::nullAST);
 	if ( inputState->guessing == 0 ) {
-		tmp76_AST = astFactory->create(LT(1));
-		astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp76_AST));
+		tmp78_AST = astFactory->create(LT(1));
+		astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp78_AST));
 	}
 	match(SWITCH);
 	expr();
@@ -3201,7 +3276,7 @@ void GDLParser::switch_statement() {
 	}
 	if ( inputState->guessing==0 ) {
 		
-		tmp76_AST->SetNumBranch(numBranch);
+		tmp78_AST->SetNumBranch(numBranch);
 		
 	}
 	switch_statement_AST = RefDNode(currentAST.root);
@@ -3221,10 +3296,10 @@ void GDLParser::expr() {
 	switch ( LA(1)) {
 	case QUESTION:
 	{
-		RefDNode tmp78_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp80_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp78_AST = astFactory->create(LT(1));
-			astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp78_AST));
+			tmp80_AST = astFactory->create(LT(1));
+			astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp80_AST));
 		}
 		match(QUESTION);
 		expr();
@@ -3487,18 +3562,18 @@ void GDLParser::endswitch_mark() {
 	switch ( LA(1)) {
 	case ENDSWITCH:
 	{
-		RefDNode tmp85_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp87_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp85_AST = astFactory->create(LT(1));
+			tmp87_AST = astFactory->create(LT(1));
 		}
 		match(ENDSWITCH);
 		break;
 	}
 	case END:
 	{
-		RefDNode tmp86_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp88_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp86_AST = astFactory->create(LT(1));
+			tmp88_AST = astFactory->create(LT(1));
 		}
 		match(END);
 		break;
@@ -3525,9 +3600,9 @@ void GDLParser::endswitchelse_mark() {
 	}
 	case ENDELSE:
 	{
-		RefDNode tmp87_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp89_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp87_AST = astFactory->create(LT(1));
+			tmp89_AST = astFactory->create(LT(1));
 		}
 		match(ENDELSE);
 		break;
@@ -3548,10 +3623,10 @@ void GDLParser::case_statement() {
 	int numBranch=0;
 	
 	
-	RefDNode tmp88_AST = RefDNode(antlr::nullAST);
+	RefDNode tmp90_AST = RefDNode(antlr::nullAST);
 	if ( inputState->guessing == 0 ) {
-		tmp88_AST = astFactory->create(LT(1));
-		astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp88_AST));
+		tmp90_AST = astFactory->create(LT(1));
+		astFactory->makeASTRoot(currentAST, antlr::RefAST(tmp90_AST));
 	}
 	match(CASE);
 	expr();
@@ -3661,7 +3736,7 @@ void GDLParser::case_statement() {
 	}
 	if ( inputState->guessing==0 ) {
 		
-		tmp88_AST->SetNumBranch(numBranch); 
+		tmp90_AST->SetNumBranch(numBranch); 
 		
 	}
 	case_statement_AST = RefDNode(currentAST.root);
@@ -3892,18 +3967,18 @@ void GDLParser::endcase_mark() {
 	switch ( LA(1)) {
 	case ENDCASE:
 	{
-		RefDNode tmp95_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp97_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp95_AST = astFactory->create(LT(1));
+			tmp97_AST = astFactory->create(LT(1));
 		}
 		match(ENDCASE);
 		break;
 	}
 	case END:
 	{
-		RefDNode tmp96_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp98_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp96_AST = astFactory->create(LT(1));
+			tmp98_AST = astFactory->create(LT(1));
 		}
 		match(END);
 		break;
@@ -3930,9 +4005,9 @@ void GDLParser::endcaseelse_mark() {
 	}
 	case ENDELSE:
 	{
-		RefDNode tmp97_AST = RefDNode(antlr::nullAST);
+		RefDNode tmp99_AST = RefDNode(antlr::nullAST);
 		if ( inputState->guessing == 0 ) {
-			tmp97_AST = astFactory->create(LT(1));
+			tmp99_AST = astFactory->create(LT(1));
 		}
 		match(ENDELSE);
 		break;
@@ -3991,17 +4066,17 @@ void GDLParser::keyword_declaration() {
 	antlr::ASTPair currentAST;
 	RefDNode keyword_declaration_AST = RefDNode(antlr::nullAST);
 	
-	RefDNode tmp99_AST = RefDNode(antlr::nullAST);
-	if ( inputState->guessing == 0 ) {
-		tmp99_AST = astFactory->create(LT(1));
-		astFactory->addASTChild(currentAST, antlr::RefAST(tmp99_AST));
-	}
-	match(IDENTIFIER);
-	match(EQUAL);
 	RefDNode tmp101_AST = RefDNode(antlr::nullAST);
 	if ( inputState->guessing == 0 ) {
 		tmp101_AST = astFactory->create(LT(1));
 		astFactory->addASTChild(currentAST, antlr::RefAST(tmp101_AST));
+	}
+	match(IDENTIFIER);
+	match(EQUAL);
+	RefDNode tmp103_AST = RefDNode(antlr::nullAST);
+	if ( inputState->guessing == 0 ) {
+		tmp103_AST = astFactory->create(LT(1));
+		astFactory->addASTChild(currentAST, antlr::RefAST(tmp103_AST));
 	}
 	match(IDENTIFIER);
 	if ( inputState->guessing==0 ) {
@@ -4071,59 +4146,6 @@ std::string  GDLParser::object_name() {
 	}
 	returnAST = object_name_AST;
 	return name;
-}
-
-void GDLParser::compile_opt() {
-	returnAST = RefDNode(antlr::nullAST);
-	antlr::ASTPair currentAST;
-	RefDNode compile_opt_AST = RefDNode(antlr::nullAST);
-	antlr::RefToken  i = antlr::nullToken;
-	RefDNode i_AST = RefDNode(antlr::nullAST);
-	antlr::RefToken  ii = antlr::nullToken;
-	RefDNode ii_AST = RefDNode(antlr::nullAST);
-	
-	RefDNode tmp102_AST = RefDNode(antlr::nullAST);
-	if ( inputState->guessing == 0 ) {
-		tmp102_AST = astFactory->create(LT(1));
-	}
-	match(COMPILE_OPT);
-	i = LT(1);
-	if ( inputState->guessing == 0 ) {
-		i_AST = astFactory->create(i);
-	}
-	match(IDENTIFIER);
-	if ( inputState->guessing==0 ) {
-		
-		AddCompileOpt( i->getText());
-		
-	}
-	{ // ( ... )*
-	for (;;) {
-		if ((LA(1) == COMMA)) {
-			RefDNode tmp103_AST = RefDNode(antlr::nullAST);
-			if ( inputState->guessing == 0 ) {
-				tmp103_AST = astFactory->create(LT(1));
-			}
-			match(COMMA);
-			ii = LT(1);
-			if ( inputState->guessing == 0 ) {
-				ii_AST = astFactory->create(ii);
-			}
-			match(IDENTIFIER);
-			if ( inputState->guessing==0 ) {
-				
-				AddCompileOpt( ii->getText());
-				
-			}
-		}
-		else {
-			goto _loop61;
-		}
-		
-	}
-	_loop61:;
-	} // ( ... )*
-	returnAST = compile_opt_AST;
 }
 
 void GDLParser::identifier_list() {
