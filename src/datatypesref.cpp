@@ -61,51 +61,31 @@ Data_<SpDObj>* Data_<SpDObj>::New( const dimension& dim_, BaseGDL::InitType noZe
 }
 
 template<>
-void Data_<SpDPtr>::InsAt( Data_* srcIn, ArrayIndexListT* ixList, SizeT offset)
+void Data_<SpDPtr>::InsAt( Data_* srcIn, ArrayIndexListT* ixList)
 {
   // max. number of dimensions to copy
   SizeT nDim = ixList->NDim();
 
   if( nDim == 1)
     {
-      SizeT destStart = ixList->LongIx();
+      const SizeT destStart = ixList->LongIx();
+      // as in IDL: all of srcIn has to fit, but only its first row is inserted
+      // TODO: IDL reports here (and probably in the insert-dimension case below as well)
+      //       the name of a variable, e.g.:
+      //       IDL> a=[0,0,0] & a[2]=[2,2,2]
+      //       % Out of range subscript encountered: A.
+      if( srcIn->N_Elements() > this->N_Elements() - destStart)
+	throw GDLException("Out of range subscript encountered (length of insert exceeds array boundaries).");
 
-      //SizeT len;
-      if( this->N_Elements() == 1)
+      const SizeT len = srcIn->Dim( 0); // length of segment to copy
+      for( SizeT c=0; c<len; ++c)
 	{
-	  //	  len = 1;
-	  SizeT rStride = srcIn->Stride(this->Rank());
-	  Ty& a = (*this)[ destStart];
-	  Ty b = (*srcIn)[ offset/rStride];
+	  Ty& a = (*this)[ destStart + c];
+	  Ty b = (*srcIn)[ c];
 	  GDLInterpreter::IncRef( b);
 	  GDLInterpreter::DecRef( a);
-	  a = b;//(*this)[ destStart] = (*srcIn)[ offset/rStride];
+	  a = b;
 	}
-      else
-	{
-	  SizeT len = srcIn->Dim( 0); // length of segment to copy
-	  // TODO: IDL reports here (and probably in the insert-dimension case below as well)
-	  //       the name of a variable, e.g.:
-	  //       IDL> a=[0,0,0] & a[2]=[2,2,2]
-	  //       % Out of range subscript encountered: A.
-	  if( (destStart+len) > this->N_Elements()) //dim[0])
-	    throw GDLException("Out of range subscript encountered (length of insert exceeds array boundaries).");
-
-	  // DataT& srcIn_dd = srcIn->dd;
-	  SizeT srcIx = 0; // this one simply runs from 0 to N_Elements(srcIn)
-
-	  SizeT destEnd = destStart + len;
-	  for( SizeT destIx = destStart; destIx < destEnd; ++destIx)
-	    {
-	      Ty& a = (*this)[ destIx];
-	      Ty b = (*srcIn)[ srcIx++];
-	      GDLInterpreter::IncRef( b);
-	      GDLInterpreter::DecRef( a);
-
-	      a = b;//	(*this)[ destIx] = (*srcIn)[ srcIx++];
-	    }
-	}
-
       return;
     }
 
@@ -177,51 +157,31 @@ void Data_<SpDPtr>::InsAt( Data_* srcIn, ArrayIndexListT* ixList, SizeT offset)
 }
 
 template<>
-void Data_<SpDObj>::InsAt( Data_* srcIn, ArrayIndexListT* ixList, SizeT offset)
+void Data_<SpDObj>::InsAt( Data_* srcIn, ArrayIndexListT* ixList)
 {
   // max. number of dimensions to copy
   SizeT nDim = ixList->NDim();
 
   if( nDim == 1)
     {
-      SizeT destStart = ixList->LongIx();
+      const SizeT destStart = ixList->LongIx();
+      // as in IDL: all of srcIn has to fit, but only its first row is inserted
+      // TODO: IDL reports here (and probably in the insert-dimension case below as well)
+      //       the name of a variable, e.g.:
+      //       IDL> a=[0,0,0] & a[2]=[2,2,2]
+      //       % Out of range subscript encountered: A.
+      if( srcIn->N_Elements() > this->N_Elements() - destStart)
+	throw GDLException("Out of range subscript encountered (length of insert exceeds array boundaries).");
 
-      //SizeT len;
-      if( this->N_Elements() == 1)
+      const SizeT len = srcIn->Dim( 0); // length of segment to copy
+      for( SizeT c=0; c<len; ++c)
 	{
-	  //	  len = 1;
-	  SizeT rStride = srcIn->Stride(this->Rank());
-	  Ty& a = (*this)[ destStart];
-	  Ty b = (*srcIn)[ offset/rStride];
+	  Ty& a = (*this)[ destStart + c];
+	  Ty b = (*srcIn)[ c];
 	  GDLInterpreter::IncRefObj( b);
 	  GDLInterpreter::DecRefObj( a);
-	  a = b;//(*this)[ destStart] = (*srcIn)[ offset/rStride];
+	  a = b;
 	}
-      else
-	{
-	  SizeT len = srcIn->Dim( 0); // length of segment to copy
-	  // TODO: IDL reports here (and probably in the insert-dimension case below as well)
-	  //       the name of a variable, e.g.:
-	  //       IDL> a=[0,0,0] & a[2]=[2,2,2]
-	  //       % Out of range subscript encountered: A.
-	  if( (destStart+len) > this->N_Elements()) //dim[0])
-	    throw GDLException("Out of range subscript encountered (length of insert exceeds array boundaries).");
-
-	  // DataT& srcIn_dd = srcIn->dd;
-	  SizeT srcIx = 0; // this one simply runs from 0 to N_Elements(srcIn)
-
-	  SizeT destEnd = destStart + len;
-	  for( SizeT destIx = destStart; destIx < destEnd; ++destIx)
-	    {
-	      Ty& a = (*this)[ destIx];
-	      Ty b = (*srcIn)[ srcIx++];
-	      GDLInterpreter::IncRefObj( b);
-	      GDLInterpreter::DecRefObj( a);
-
-	      a = b;//	(*this)[ destIx] = (*srcIn)[ srcIx++];
-	    }
-	}
-
       return;
     }
 

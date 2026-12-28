@@ -21,9 +21,12 @@
 #include <iostream>     // std::cout, std::ostream, std::ios
 #include "shm_utils.hpp"
 #ifndef _WIN32
+#include <sys/types.h>
 
-typedef struct {
+struct SHMAP_STRUCT {
   void* mapped_address;
+  dev_t device = 0;
+  ino_t inode = 0; // zero when the backing file cannot be identified
   std::string osHandle;
   size_t length;
   off_t offset;
@@ -31,7 +34,7 @@ typedef struct {
   dimension dim;
   int type;
   int flags;
-} SHMAP_STRUCT;
+};
 
 enum Shmap_flags {
   DELETE_PENDING=1,

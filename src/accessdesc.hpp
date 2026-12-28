@@ -305,6 +305,10 @@ private:
   else 
   {
     ix[d]->SetVariable(top);
+    // In s.a[2:2], a single selected structure contributes no dimension
+    // to the array of parent structures. The same shape is used for writes.
+    if (top->Type() == GDL_STRUCT && dim.Rank() > 0 &&
+        ix[d]->N_Elements() == 1 && ix[d]->GetDim().Rank() == 1) return;
 // Following code was causing problem #10 in test_bug_709.
 //    dimension addVarDim = ix[d]->GetDim();
 //    addVarDim.Purge();

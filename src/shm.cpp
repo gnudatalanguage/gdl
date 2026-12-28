@@ -206,6 +206,7 @@ namespace lib {
 	if (destroy_segment) AddToAtexit();
 	//now, exist or not, we define only the requested memory mapping size "length".
 	void* mapAddress=NULL;
+	SHMAP_STRUCT s;
 	if (sysv) {
 	  int shmflg=0;
 	  mapAddress=shmat(sysv_hdle,NULL,shmflg);
@@ -215,10 +216,15 @@ namespace lib {
 	  int mmap_flags = (mappedfile && open_private) ? MAP_PRIVATE : MAP_SHARED;
 	  int mmap_prot = PROT_READ | PROT_WRITE;
 	  mapAddress = mmap(NULL, requested_length, mmap_prot, mmap_flags, shm_fd, offset);
+	  // Reuse the fstat result for an existing segment. Record the identity
+	  // before closing the descriptor, since a file may have several names.
+	  if ((exist || fstat(shm_fd, &filestat) == 0) && S_ISREG(filestat.st_mode)) {
+		s.device = filestat.st_dev;
+		s.inode = filestat.st_ino;
+	  }
 	  close(shm_fd); //"After a call to mmap(2) the file descriptor may be closed without affecting the memory mapping."
 	  if (mapAddress == MAP_FAILED) e->Throw("shmmap failed, please report.");
 	}
-	SHMAP_STRUCT s;
 	  //need to initialize all elements
     s.mapped_address=mapAddress;
 	s.osHandle=osHandle;
@@ -402,6 +408,25 @@ namespace lib {
 	}
 	return;
   }
+  // SHMVAR variables start at the mapping's base address. Two mappings
+  // can refer to the same storage even when their addresses differ.
+  bool shm_may_alias(const void* left, const void* right) {
+    if (left == right) return true;
+    const SHMAP_STRUCT* a = nullptr;
+    const SHMAP_STRUCT* b = nullptr;
+    for (const auto& entry : shmList) {
+      const auto& segment = entry.second;
+      if (segment.mapped_address == left) a = &segment;
+      if (segment.mapped_address == right) b = &segment;
+      if (a && b) break;
+    }
+    if (!a || !b) return true;
+    if ((a->flags & USE_SYSV) && (b->flags & USE_SYSV))
+      return a->osHandle == b->osHandle;
+    if (!a->inode || !b->inode) return true;
+    return a->device == b->device && a->inode == b->inode;
+  }
+
   //called from system when deleting a mapped variable.
   void shm_unreference(BaseGDL* var){
 	void* pointer=var->DataAddr(); //the mapped address

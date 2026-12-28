@@ -17,6 +17,8 @@
 
 #include "includefirst.hpp"
 
+#include <memory>
+
 #include "GDLInterpreter.hpp"
 #include "arrayindex.hpp"
 
@@ -338,17 +340,7 @@ void ArrayIndexListOneScalarT::AssignAt( BaseGDL* var, BaseGDL* right)
       }
     
     SetVariable( var);
-    if( var->EqType( right))
-      {
-	var->AssignAt( right, this); // assigns inplace
-      }
-    else
-      {
-	BaseGDL* rConv = right->Convert2( var->Type(), BaseGDL::COPY);
-	Guard<BaseGDL> conv_guard( rConv);
-	
-	var->AssignAt( rConv, this); // assigns inplace
-      }
+    AssignElements( var, right);
   }
 void ArrayIndexListOneScalarNoAssocT::AssignAt( BaseGDL* var, BaseGDL* right)
   {
@@ -370,18 +362,41 @@ void ArrayIndexListOneScalarNoAssocT::AssignAt( BaseGDL* var, BaseGDL* right)
       }
     
     SetVariable( var);
-    if( var->EqType( right))
-      {
-	var->AssignAt( right, this); // assigns inplace
-      }
-    else
-      {
-	BaseGDL* rConv = right->Convert2( var->Type(), BaseGDL::COPY);
-	Guard<BaseGDL> conv_guard( rConv);
-	
-	var->AssignAt( rConv, this); // assigns inplace
-      }
+    AssignElements( var, right);
   }
+
+
+void ArrayIndexListT::AssignElements( BaseGDL* var, BaseGDL* right)
+{
+  if( var == right)
+    {
+      // the elements of an ASSOC variable are those of the last record that was read
+      if( var->IsAssoc())
+	throw GDLException("File expression not allowed in this context.");
+      // v[0]=v: nothing to do. At any other position v does not fit, InsAt() throws.
+      if( N_Elements() == 1 && LongIx() == 0) return;
+    }
+  std::unique_ptr<BaseGDL> converted;
+  if( !var->EqType( right))
+    {
+      converted.reset( right->Convert2( var->Type(), BaseGDL::COPY));
+      right = converted.get();
+    }
+  // A regular range must consume the whole source. A single position
+  // starts an insert, and explicit index arrays retain their own rules.
+  // ASSOC removes its record subscript before checking the selection.
+  if( !var->IsAssoc() && right->N_Elements() > 1)
+    {
+      const SizeT count = N_Elements();
+      if( count > 1 && right->N_Elements() > count)
+        {
+          AllIxStridedT range;
+          if( BuildIx()->GetStrided( range))
+            throw GDLException("Array subscript must have same size as source expression.");
+        }
+    }
+  var->AssignAt( right, this);
+}
 
 
 // vtable
