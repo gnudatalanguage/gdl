@@ -572,8 +572,7 @@ namespace lib {
 				// last values of the last histogram. Last histogram because that's the one for the Most Significant Byte,
 				// responsible for the sign. 128 last values because the 128 first ones are related to positive numbers.
 				// ### is that ok on Apple ?!
-				const T* h7 = &Histogram[H7_OFFSET8];
-				for(int i=128;i<256;++i)	NbNegativeValues += h7[i];	// 768 for last histogram, 128 for negative part
+				for(int i=128;i<256;++i)	NbNegativeValues += CurCount[i];
 
 				// Create biased offsets, in order for negative numbers to be sorted as well
 				Link[0] = &mRanks2[NbNegativeValues];										// First positive number takes place after the negative ones
@@ -713,8 +712,7 @@ template<typename T>
 				// last values of the last histogram. Last histogram because that's the one for the Most Significant Byte,
 				// responsible for the sign. 128 last values because the 128 first ones are related to positive numbers.
 				// ### is that ok on Apple ?!
-				const T* h3 = &Histogram[H3_OFFSET4];
-				for(int i=128;i<256;++i)	NbNegativeValues += h3[i];	// 768 for last histogram, 128 for negative part
+				for(int i=128;i<256;++i)	NbNegativeValues += CurCount[i];
 
 				// Create biased offsets, in order for negative numbers to be sorted as well
 				Link[0] = &mRanks2[NbNegativeValues];										// First positive number takes place after the negative ones
@@ -819,8 +817,7 @@ template<typename T>
                 // An efficient way to compute the number of negatives values we'll have to deal with is simply to sum the 128
                 // last values of the last histogram. Last histogram because that's the one for the Most Significant Byte,
                 // responsible for the sign. 128 last values because the 128 first ones are related to positive numbers.
-                const T* h7 = &Histogram[H7_OFFSET8];
-                for(int i=128;i<256;++i)	NbNegativeValues += h7[i];	// 768 for last histogram, 128 for negative part
+                for(int i=128;i<256;++i)	NbNegativeValues += CurCount[i];
 
 				// Create biased offsets, in order for negative numbers to be sorted as well
 				Link[0] = &mRanks2[NbNegativeValues];										// First positive number takes place after the negative ones
@@ -961,8 +958,7 @@ template<typename T>
                 // An efficient way to compute the number of negatives values we'll have to deal with is simply to sum the 128
                 // last values of the last histogram. Last histogram because that's the one for the Most Significant Byte,
                 // responsible for the sign. 128 last values because the 128 first ones are related to positive numbers.
-                const T* h3 = &Histogram[H3_OFFSET4];
-                for(int i=128;i<256;++i)	NbNegativeValues += h3[i];	// 768 for last histogram, 128 for negative part
+                for(int i=128;i<256;++i)	NbNegativeValues += CurCount[i];
 
 				// Create biased offsets, in order for negative numbers to be sorted as well
 				Link[0] = &mRanks2[NbNegativeValues];										// First positive number takes place after the negative ones
@@ -1099,8 +1095,7 @@ template<typename T>
                 // An efficient way to compute the number of negatives values we'll have to deal with is simply to sum the 128
                 // last values of the last histogram. Last histogram because that's the one for the Most Significant Byte,
                 // responsible for the sign. 128 last values because the 128 first ones are related to positive numbers.
-                const T* h1 = &Histogram[H1_OFFSET2];
-                for(int i=128;i<256;++i)	NbNegativeValues += h1[i];	// 768 for last histogram, 128 for negative part
+                for(int i=128;i<256;++i)	NbNegativeValues += CurCount[i];
 
 				// Create biased offsets, in order for negative numbers to be sorted as well
 				Link[0] = &mRanks2[NbNegativeValues];										// First positive number takes place after the negative ones
