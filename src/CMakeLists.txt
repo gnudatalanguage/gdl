@@ -50,7 +50,6 @@ dialog.cpp
 dinterpreter.cpp
 dnode.cpp
 dpro.cpp
-dSFMT/dSFMT.c
 dstructdesc.cpp
 dstructfactory.cxx
 dstructgdl.cpp
@@ -264,6 +263,45 @@ else(PYTHON_MODULE) #GDL.so
 #   set_target_properties(gdl PROPERTIES CXX_VISIBILITY_PRESET hidden)
 #   set_target_properties(gdl PROPERTIES C_VISIBILITY_PRESET hidden)
 endif(PYTHON_MODULE)
+
+if(USE_SYSTEM_DSFMT)
+    find_path(DSFMT_INCLUDE_DIR dSFMT.h PATH_SUFFIXES dSFMT)
+    find_library(DSFMT_LIBRARY NAMES dSFMT-19937 dSFMT)
+    if(NOT DSFMT_INCLUDE_DIR OR NOT DSFMT_LIBRARY)
+        message(FATAL_ERROR "USE_SYSTEM_DSFMT requires the dSFMT headers and library (MEXP 19937)")
+    endif()
+    include(CMakePushCheckState)
+    include(CheckCXXSourceRuns)
+    cmake_push_check_state(RESET)
+    set(CMAKE_REQUIRED_LIBRARIES "${DSFMT_LIBRARY}")
+    # Initialization checks MEXP. Exercise generation too, since a library
+    # built for the wrong byte order can still initialize successfully.
+    # Recheck in case the library was replaced or the selection changed.
+    unset(DSFMT_MEXP_19937 CACHE)
+    check_cxx_source_runs("
+        #define DSFMT_MEXP 19937
+        #include \"${DSFMT_INCLUDE_DIR}/dSFMT.h\"
+        int main() {
+            alignas(16) dsfmt_t state;
+            dsfmt_init_gen_rand(&state, 0);
+            // First two [1, 2) values from dSFMT.19937.out.txt at full precision.
+            return dsfmt_genrand_close1_open2(&state) != 1.0305810267693745 ||
+                   dsfmt_genrand_close1_open2(&state) != 1.2131403200670121;
+        }
+    " DSFMT_MEXP_19937)
+    cmake_pop_check_state()
+    if(NOT DSFMT_MEXP_19937 STREQUAL "1")
+        message(FATAL_ERROR "Could not verify dSFMT-19937 output for ${DSFMT_LIBRARY}. "
+                            "Select a compatible DSFMT_LIBRARY or use -DUSE_SYSTEM_DSFMT=OFF.")
+    endif()
+    message(STATUS "Found dSFMT: ${DSFMT_LIBRARY} (headers: ${DSFMT_INCLUDE_DIR}, MEXP 19937)")
+    # Other dependencies can add a different dSFMT.h to the include path.
+    set_property(SOURCE randomgenerators.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+                 "GDL_DSFMT_HEADER=\"${DSFMT_INCLUDE_DIR}/dSFMT.h\"")
+    target_link_libraries(gdl ${DSFMT_LIBRARY})
+else()
+    target_sources(gdl PRIVATE dSFMT/dSFMT.c)
+endif()
 
 add_dependencies(gdl plplot antlr whereami) # be sure that antlr is built before gdl
 target_link_libraries(gdl plplot antlr whereami) # link antlr against gdl. added librt for mmap (unix only, not osx, apparently)
