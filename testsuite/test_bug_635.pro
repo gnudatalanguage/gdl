@@ -20,6 +20,8 @@
 ; this bug is present in GDL 0.9.4 CVS;
 ; should be corrected in GDL 0.9.5 CVS after 2015-06-11 (tested)
 ;
+; 2026-12-24: read the data file on big-endian machines, issue #2383
+;
 ;==========================================
 ;
 pro TEST_BUG_635, help=help, verbose=verbose, no_exit=no_exit, test=test
@@ -43,7 +45,8 @@ expected_group=REPLICATE(expected_city,2)
 ;
 ;Open the fortran-generated file. The F77_UNFORMATTED keyword is
 ;necessary so that IDL will know that the file contains unformatted
-;data produced by a UNIX FORTRAN program.
+;data produced by a UNIX FORTRAN program. The file was written on a
+;little-endian machine.
 ;
 input_file=file_which('test_bug_635.dat',/include_current_dir)
 ;
@@ -52,7 +55,7 @@ if ~FILE_TEST(input_file) then begin
    if KEYWORD_SET(no_exit) then STOP else EXIT, status=77
 endif
 ;
-OPENR, lun, input_file, /GET_LUN, /F77_UNFORMATTED
+OPENR, lun, input_file, /GET_LUN, /F77_UNFORMATTED, /SWAP_IF_BIG_ENDIAN
 ;
 ;Read the data in a single input operation.
 ;
