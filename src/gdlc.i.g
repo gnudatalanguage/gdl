@@ -236,6 +236,7 @@ protected:
 
     bool interruptEnable;
     EnvUDT* executeEnv = nullptr; // caller of the innermost active EXECUTE
+    EnvUDT* promptEnv = nullptr; // routine stopped at the innermost prompt, not set inside EXECUTE
 public:
     bool InterruptEnable() const { return interruptEnable;}
     // procedure (searchForPro == true) or function (searchForPro == false)
@@ -838,6 +839,9 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
     // compiler (lexer, parser, treeparser) def in dinterpreter.cpp
     static void ReportCompileError( GDLException& e, const std::string& file = "");
 
+    // records an error in !ERROR_STATE, def in dinterpreter.cpp
+    static void SetErrorState(const GDLException& e);
+
     // interpreter
     static void ReportError( GDLException& e, const std::string &emsg, 
 			     bool dumpStack=true)
@@ -845,7 +849,7 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
 	DString msgPrefix = SysVar::MsgPrefix();
 
 	std::cout << std::flush;
-	if( dumpStack)
+	if( dumpStack && !e.IsReported())
 	    {
 		if( e.Prefix())
 		    {
@@ -857,6 +861,7 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
 			std::cerr << e.toString() << std::endl;
 			lib::write_journal_comment(e.toString());
 		    }
+		e.SetReported();
 	    }
 
 	std::cerr << msgPrefix << emsg << " " << 
@@ -1024,6 +1029,8 @@ execute returns[ RetCode retCode]
     deferredCleanupException = nullptr;
     ValueGuard<EnvUDT*> executeGuard( executeEnv);
     executeEnv = callStack.back();
+    ValueGuard<EnvUDT*> promptGuard(promptEnv);
+    promptEnv = nullptr;
 
 //	return statement_list(_t);
 }
@@ -1306,30 +1313,30 @@ statement returns[ RetCode retCode]
     exception 
     catch [ GDLException& e] 
     { 
-        // A cleanup failure during unwinding replaces the preceding error.
-        ApplyCleanupException(e);
-     		// errors while typing commands in inner loop (called via Control-C, STOP, error) should be ignored.
-		if (e.Interpreter()->IsInnerInterpreterLoop()) {
-		  e.Interpreter()->SetInnerInterpeterLoop(false);
-		  _retTree=NULL;
-		  debugMode=DEBUG_CLEAR;
-		  // we cannot throw, here, it caused #2017 
-		  Warning(e.getMessage());  //just warn that there was a (typing ?) error see #1855
-		return RC_OK;
-		}
+	// A cleanup failure during unwinding replaces the preceding error.
+	ApplyCleanupException(e);
 	// reset _retTree to last statement
-	// (might otherwise be inside an expression in which case 
+	// (might otherwise be inside an expression in which case
 	// .CONTINUE does not work)
-	_retTree = last; 
+	_retTree = last;
 
 	if( last->IsWrappedNode())
 	    throw e; // WRAPPED_... nodes should not stop inside
 
-	// set !ERROR_STATE sys var 
-	DStructDesc* errorStateDesc = SysVar::Error_State()->Desc();   //MUST NOT BE STATIC, due to .reset 
-	static unsigned nameTag = errorStateDesc->TagIndex( "NAME");
-	static unsigned codeTag = errorStateDesc->TagIndex( "CODE");
-	static unsigned msgTag = errorStateDesc->TagIndex( "MSG");
+	// Cleanup during unwinding may have changed the error state.
+	// Set it here for all cases below.
+	SetErrorState(e);
+
+	// Recover from typos in the debugger command (#1855, #2017). The routine is
+	// compared because PRINT, @file, .RUN and RESTORE can run the command in it
+	// again. EXECUTE and called routines use normal error handling.
+	if (callStack.back() == promptEnv) {
+	    _retTree = nullptr;
+	    debugMode = DEBUG_CLEAR;
+	    // Not for MESSAGE, /NOPRINT or if ON_ERROR or EXECUTE printed the message.
+	    if (!e.IsReported()) Warning(e.getMessage());
+	    return RC_OK;
+	}
 
 	// EXECUTE returns a status instead of entering handlers in its caller.
 	if( e.IsIOException() && callStack.back() != executeEnv)
@@ -1340,16 +1347,6 @@ statement returns[ RetCode retCode]
 		    static_cast<EnvUDT*>(callStack.back())->GetIOError();
 		if( onIOErr != NULL)
 		    {
-	DStructGDL* errorState = SysVar::Error_State();
-	(*static_cast<DStringGDL*>( errorState->GetTag( nameTag)))[0] = 
-	    "IDL_M_FAILURE";
-	(*static_cast<DLongGDL*>( errorState->GetTag( codeTag)))[0] = 
-	    e.ErrorCode();
-	SysVar::SetErrError( e.ErrorCode());
-	(*static_cast<DStringGDL*>( errorState->GetTag( msgTag)))[0] = 
-	    e.getMessage();
-	SysVar::SetErr_String( e.getMessage());
-
 			_retTree = onIOErr;
 			return RC_OK;
 		    }
@@ -1362,16 +1359,6 @@ statement returns[ RetCode retCode]
 	ProgNodeP catchNode = callStack.back()->GetCatchNode();
 	if( catchNode != nullptr && callStack.back() != executeEnv)
 	    {
-	DStructGDL* errorState = SysVar::Error_State();
-	(*static_cast<DStringGDL*>( errorState->GetTag( nameTag)))[0] = 
-	    "IDL_M_FAILURE";
-	(*static_cast<DLongGDL*>( errorState->GetTag( codeTag)))[0] = 
-	    e.ErrorCode();
-	SysVar::SetErrError( e.ErrorCode());
-	(*static_cast<DStringGDL*>( errorState->GetTag( msgTag)))[0] = 
-	    e.getMessage();
-	SysVar::SetErr_String( e.getMessage());
-
 		BaseGDL** catchVar = callStack.back()->GetCatchVar();
 		GDLDelete(*catchVar);
 		*catchVar = new DLongGDL( e.ErrorCode());
@@ -1379,24 +1366,13 @@ statement returns[ RetCode retCode]
 		return RC_OK;
 	    }
 
-	// Cleanup during unwinding may have changed the error state.
-	// Restore the current error even when its target is already known.
-	DStructGDL* errorState = SysVar::Error_State();
-	(*static_cast<DStringGDL*>( errorState->GetTag( nameTag)))[0] = 
-	    "IDL_M_FAILURE";
-	(*static_cast<DLongGDL*>( errorState->GetTag( codeTag)))[0] = 
-	    e.ErrorCode();
-	SysVar::SetErrError( e.ErrorCode());
-	(*static_cast<DStringGDL*>( errorState->GetTag( msgTag)))[0] = 
-	    e.getMessage();
-	SysVar::SetErr_String( e.getMessage());
-
 	EnvUDT* targetEnv = e.GetTargetEnv();
 	if( targetEnv == nullptr)
 	{
 	    // Keep errors from called routines from becoming normal returns.
 	    // Unwind to EXECUTE, allowing handlers in intervening routines.
-	    if( executeEnv != nullptr && callStack.back() != executeEnv)
+	    // Not for a prompt opened inside EXECUTE.
+	    if (executeEnv != nullptr && promptEnv == nullptr && callStack.back() != executeEnv)
 	    {
 	        bool caught = false;
 	        for (long ix = callStack.size() - 1; ix >= 0 && callStack[ix] != executeEnv; --ix)
@@ -1408,7 +1384,7 @@ statement returns[ RetCode retCode]
 	    // A caller's CATCH takes precedence over ON_ERROR.
 	    for( long ix = callStack.size() - 1; ix >= 0; --ix)
 	    {
-	        if( callStack[ix] == executeEnv)
+	        if (callStack[ix] == executeEnv || callStack[ix] == promptEnv)
 	            break;
 	        if( callStack[ix]->GetCatchNode() != nullptr)
 	            throw;
@@ -1417,7 +1393,7 @@ statement returns[ RetCode retCode]
 	    // look if ON_ERROR is set somewhere
 	    // for( EnvStackT::reverse_iterator i = callStack.rbegin();
 	    //     i != callStack.rend(); ++i)
-	    for( long ix = callStack.size() - 1; ix>=0; --ix)
+	    for (long ix = callStack.size() - 1; ix >= 0 && callStack[ix] != promptEnv; --ix)
 	    {
 		EnvUDT** i = &callStack[ ix];
 		DLong oE = -1;

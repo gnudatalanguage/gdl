@@ -629,6 +629,18 @@ void GDLInterpreter::AdjustTypes(BaseGDL* &a, BaseGDL* &b)
     }
 }
 
+void GDLInterpreter::SetErrorState(const GDLException& e)
+{
+  const DString message = e.getMessage();
+  const bool userError = e.ErrorCode() == GDLException::USER_ERROR;
+  DStructGDL* state = SysVar::Error_State();
+  state->InitTag("NAME", DStringGDL(userError ? "IDL_M_USER_ERR" : "IDL_M_FAILURE"));
+  state->InitTag("CODE", DLongGDL(e.ErrorCode()));
+  state->InitTag("MSG", DStringGDL(message));
+  SysVar::SetErrError(e.ErrorCode());
+  SysVar::SetErr_String(message);
+}
+
 void GDLInterpreter::ReportCompileError( GDLException& e, const string& file)
 {
   cout << flush;
@@ -1777,12 +1789,16 @@ else
 
  RetCode DInterpreter::InnerInterpreterLoop(SizeT lineOffset) {
   ProgNodeP retTreeSave = _retTree;
-  ValueGuard<bool> innerLoopGuard(inInnerInterpreterLoop);
-  
-  for (;;) {
+  ValueGuard<EnvUDT*> promptGuard(promptEnv);
+  promptEnv = callStack.back();
 
-    inInnerInterpreterLoop=true;
-    DInterpreter::CommandCode ret = ExecuteLine(NULL, lineOffset);  //catched errors will be while inInnerInterpreterLoop==true .
+  // At a STOP inside EXECUTE, errors in called routines halt as at any prompt.
+  // executeEnv is kept: RETURN typed in its routine must only end the EXECUTE.
+  ValueGuard<bool> interruptGuard(interruptEnable);
+  if (executeEnv) interruptEnable = true;
+
+  for (;;) {
+    CommandCode ret = ExecuteLine(nullptr, lineOffset);
 
     _retTree = retTreeSave; // on return, _retTree should be kept
 
@@ -1806,7 +1822,6 @@ else
     else if (ret == CC_RETURN) return RC_RETURN;
     else if (ret == CC_CONTINUE) return RC_OK;
     else if (ret == CC_STEP) return RC_OK;
-    inInnerInterpreterLoop=false;
   }
 }
 

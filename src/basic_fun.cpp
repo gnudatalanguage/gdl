@@ -1989,7 +1989,7 @@ unsigned int JSHash(const std::string& str)
       caller->ResizeForLoops(nForLoopsIn);
       // are we throwing to target environment?
       //      if( ex.GetTargetEnv() == NULL)
-      if (!compileFlags) cerr << "EXECUTE: " <<
+      if (!compileFlags && !ex.IsReported()) cerr << "EXECUTE: " <<
         ex.getMessage() << endl;
       return new DIntGDL(0);
     }    catch (ANTLRException& ex) {
