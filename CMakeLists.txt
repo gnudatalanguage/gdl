@@ -44,7 +44,11 @@ if (NOT EXISTS "${CMAKE_SOURCE_DIR}/src/version.hpp")
 endif()
 
 project(GDL LANGUAGES C CXX)
-set(CMAKE_CXX_STANDARD 14)
+# Raise older settings to C++17 (a numeric comparison would accept 98).
+if(NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD MATCHES "^(98|11|14)$")
+  set(CMAKE_CXX_STANDARD 17)
+endif()
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 99)
 
 # advice by Orion, mandatory for FC 28
