@@ -1032,6 +1032,8 @@ void LibInit()
   new DLibFunRetNew(lib::parse_url, string("PARSE_URL"), 1);
   new DLibFunRetNew(lib::locale_get, string("LOCALE_GET"), 0);
   new DLibFunRetNew(lib::get_login_info, string("GET_LOGIN_INFO"), 0);
+  const string idl_getpidKey[] = {"PARENT", KLISTEND };
+  new DLibFunRetNew(lib::idl_getpid, string("IDL_GETPID"), 0, idl_getpidKey);
   new DLibFunRetNew(lib::idl_base64, string("IDL_BASE64"), 1);
 
   const string ll_arc_distanceKey[] = {"DEGREES", KLISTEND };

@@ -169,6 +169,7 @@ namespace lib {
   BaseGDL* parse_url( EnvT* e);
   BaseGDL* locale_get( EnvT* e);
   BaseGDL* get_login_info( EnvT* e);
+  BaseGDL* idl_getpid(EnvT* e);
   BaseGDL* command_line_args_fun(EnvT* e);
   BaseGDL* idl_base64(EnvT* e);
   BaseGDL* get_drive_list(EnvT* e);
