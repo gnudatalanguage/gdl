@@ -18,7 +18,7 @@
 ;
 ; * 2026-12-30 : sharavanapriyanss2007-alt (PR 2348)
 ; - tests for the new functionnality : keyword /DIFFERENT_LENGTHS
-;;
+;
 ; --------------------------------------------
 ; Tests for DIFFERENT_LENGTHS keyword
 ;
