@@ -32,8 +32,16 @@ end
 ;
 ; -----------------------------------------------
 ;
+; Use a shell: its exit status is not 0 when the tool is missing. With /NOSHELL,
+; IDL can return 0 in that case.
 function TEST_HDF5_HAS_TOOL, tool
-   available = test_hdf5_tool_status([tool, '-V']) eq 0
+   cmd = tool+' -V'
+   if !version.os_family eq 'Windows' then begin
+      spawn, cmd, output, errout, exit_status=status
+   endif else begin
+      spawn, cmd, output, errout, /sh, exit_status=status
+   endelse
+   available = status eq 0
    if ~available then message, /continue, tool+' unavailable, skipping its checks.'
    return, available
 end
@@ -88,6 +96,8 @@ data_id = H5D_OPEN(file_id, 'g1/d1')
 ;
 vector=0
 ok=EXECUTE('vector = H5D_READ(data_id)')
+H5D_CLOSE, data_id
+H5F_CLOSE, file_id
 ;
 expected=BYTE([127,1, 23])
 ;
@@ -215,6 +225,8 @@ pro TEST_HDF5_OBJ_INFO, cumul_errors, create=create, test=test
    if (stat.nlink ne 3) then errors++
    if (stat.type ne 'GROUP') then errors++
 
+   h5f_close, file_id
+
    ; --- print banner
 
    BANNER_FOR_TESTSUITE, 'TEST_HDF5_OBJ_INFO', errors, /short
@@ -250,6 +262,8 @@ pro TEST_HDF5_EXTEND, cumul_errors, create=create, test=test, have_h5diff=have_h
    h5d_extend, d_id, [6,3] &  h5d_write, d_id, data
 
    h5d_close, d_id
+   h5s_close, s_id
+   h5t_close, t_id
    h5f_close, f_id
 
    if keyword_set(create) then return
@@ -867,16 +881,78 @@ pro TEST_HDF5_INTER, cumul_errors, test=test
    errors += ( h5i_get_file_id(d_id) ne f_id )
    errors += ( h5i_get_file_id(a_id) ne f_id )
 
-   h5a_close, a_id
-   h5d_close, d_id
+   ; --- 'H5F_CLOSE' also closes the objects in the file ---
+
+   ; Neither they nor H5I_GET_FILE_ID may keep the file open: Windows cannot
+   ; delete an open file. The datatype and dataspace do not belong to the file.
+   h5f_close, f_id
+   errors += ( strcmp("BADID", h5i_get_type(f_id)) eq 0 )
+   errors += ( strcmp("BADID", h5i_get_type(g_id)) eq 0 )
+   errors += ( strcmp("BADID", h5i_get_type(d_id)) eq 0 )
+   errors += ( strcmp("BADID", h5i_get_type(a_id)) eq 0 )
+   errors += ( strcmp("DATATYPE", h5i_get_type(t_id)) eq 0 )
+   errors += ( strcmp("DATASPACE", h5i_get_type(s_id)) eq 0 )
+
    h5s_close, s_id
    h5t_close, t_id
-   h5g_close, g_id
+
+   ; --- 'H5F_CLOSE' keeps what was opened through another ID of the same file ---
+
+   f_id = h5f_open(output_name)
+   g_id = h5g_open(f_id, "a_sample_group")
+   other_f_id = h5f_open(output_name)
+   other_g_id = h5g_open(other_f_id, "a_sample_group")
+
    h5f_close, f_id
+   errors += ( strcmp("BADID", h5i_get_type(g_id)) eq 0 )
+   errors += ( strcmp("FILE", h5i_get_type(other_f_id)) eq 0 )
+   errors += ( strcmp("GROUP", h5i_get_type(other_g_id)) eq 0 )
+
+   h5f_close, other_f_id
+   errors += ( strcmp("BADID", h5i_get_type(other_g_id)) eq 0 )
 
    file_delete, output_name
 
    BANNER_FOR_TESTSUITE, 'TEST_HDF5_INTER', errors, /short
+   ERRORS_CUMUL, cumul_errors, errors
+   if KEYWORD_SET(test) then STOP
+
+end
+;
+; -----------------------------------------------
+;
+; 'H5I_GET_FILE_ID' for an object reached through an external link: HDF5 makes a
+; new file ID, which has to stay valid until it is closed.
+; The file has a group "group" and an external link "external" to that group in
+; the same file, made with H5Lcreate_external() from the HDF5 library.
+pro TEST_HDF5_EXTERNAL_LINK, cumul_errors, test=test
+
+   errors=0
+
+   full_file_name = file_search_for_testsuite("hdf5-external-link-test.h5", /warning)
+
+   if (strlen(full_file_name) EQ 0) then begin
+      ERRORS_CUMUL, cumul_errors, 1
+      return
+   endif
+
+   f_id = h5f_open(full_file_name)
+   g_id = h5g_open(f_id, "external")
+   new_id = h5i_get_file_id(g_id)
+
+   errors += ( new_id eq f_id )
+   errors += ( h5i_get_file_id(g_id) ne new_id )
+
+   h5g_close, g_id
+   errors += ( strcmp("FILE", h5i_get_type(new_id)) eq 0 )
+
+   h5f_close, new_id
+   errors += ( strcmp("BADID", h5i_get_type(new_id)) eq 0 )
+   errors += ( strcmp("FILE", h5i_get_type(f_id)) eq 0 )
+
+   h5f_close, f_id
+
+   BANNER_FOR_TESTSUITE, 'TEST_HDF5_EXTERNAL_LINK', errors, /short
    ERRORS_CUMUL, cumul_errors, errors
    if KEYWORD_SET(test) then STOP
 
@@ -925,6 +1001,9 @@ TEST_HDF5_OBJ_INFO, cumul_errors
 TEST_HDF5_COMP, cumul_errors, have_h5diff=have_h5diff
 ;
 TEST_HDF5_INTER, cumul_errors
+;
+; not checked in IDL
+if (is_it_gdl EQ 1) then TEST_HDF5_EXTERNAL_LINK, cumul_errors
 ;
 BANNER_FOR_TESTSUITE, 'TEST_HDF5', cumul_errors
 ;
