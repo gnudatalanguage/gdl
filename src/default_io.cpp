@@ -48,6 +48,7 @@ using namespace std;
     if ((is.rdstate() & ifstream::failbit) != 0) {\
       if ((is.rdstate() & ifstream::badbit) != 0)  throw GDLIOException("Error reading stream. " +     StreamInfo(&is));\
       is.clear();\
+      is.iword(recordEnded) = 1;\
       return buf;\
     }
 
@@ -70,6 +71,21 @@ void SkipWS( istream& is) {
   is.unget();
 }
 
+// The last field of a structure can consume its line ending. Keep that
+// information on the input stream so READF never has to rewind a socket.
+static const int recordEnded = ios_base::xalloc();
+
+bool InputRecordEnded(istream& is) {
+  return is.iword(recordEnded) != 0;
+}
+
+static bool EndOfRecord(istream& is, char c) {
+  if (c != '\r' && c != '\n') return false;
+  if (c == '\r') SkipLF(is);
+  is.iword(recordEnded) = 1;
+  return true;
+}
+
 const string ReadStringElement(istream& is) {
 //  SkipWS(is); //blanks are part of strings, and returned string can be ""
 
@@ -78,16 +94,7 @@ const string ReadStringElement(istream& is) {
   for (;;) {
     GET_NEXT_CHAR_RETURN_BUF_AT_LF_OR_EOF
 
-    if (c == '\r') {
-      //test if <cr><lf> or just <cr> (old macos data)
-      int p = is.peek();
-      if (p != EOF) {
-        char next = is.get();
-        if (next != '\n') is.unget(); // test CRLF case 
-      }
-      return buf; // either <CR> or <CR><LF>
-    }
-    if (c == '\n') return buf; //simple linux <LF> ending
+    if (EndOfRecord(is, c)) return buf;
     buf.push_back(c); //grows buf with not line-ending chars
   }
 
@@ -104,17 +111,9 @@ const string ReadElement(istream& is) {
   for (;;) {
     GET_NEXT_CHAR_RETURN_BUF_AT_LF_OR_EOF
 
-    if (c == '\r') {
-      //test if <cr><lf> or just <cr> (old macos data)
-      int p = is.peek();
-      if (p != EOF) {
-        char next = is.get();
-        if (next != '\n') is.unget(); // test CRLF case 
-      }
-      return buf; // either <CR> or <CR><LF>
-    }
-    if (c == '\n') return buf; //simple linux <LF> ending
+    if (EndOfRecord(is, c)) return buf;
     if( c == ' ' || c == '\t') { //Element is cut at whitespace
+      is.iword(recordEnded) = 0;
       is.unget(); //whitespace pertains to the next section of is (can be a string).
       return buf;
     } 
@@ -146,20 +145,14 @@ const string ReadComplexElement(istream& is) {
   for (;;) {
     GET_NEXT_CHAR_RETURN_BUF_AT_LF_OR_EOF
 
-    if (c == '\r') {
-      //test if <cr><lf> or just <cr> (old macos data)
-      int p = is.peek();
-      if (p != EOF) {
-        char next = is.get();
-        if (next != '\n') is.unget(); // test CRLF case 
-      }
-      return buf; // either <CR> or <CR><LF>
-    }
-    if (c == '\n') return buf;
+    if (EndOfRecord(is, c)) return buf;
 
     buf.push_back(c);
 
-    if (c == ')') return buf;
+    if (c == ')') {
+      is.iword(recordEnded) = 0;
+      return buf;
+    }
   }
 }
 

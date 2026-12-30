@@ -1605,7 +1605,8 @@ void KeyboardInputThread() {
   while (1) {
 	// patch by Ole, 2017-01-06
 	//char ch = getchar(); if (ch==EOF) return NULL;
-	int ch = getchar(); //see #1377
+	// Not getchar(): only cin knows of an LF to skip after READ, or of a byte put back by EOF.
+	const int ch = std::cin.rdbuf()->sbumpc(); //see #1377
 	if (ch == EOF) {
 	  if( inputstr.size() == 0)  {inputstr.assign("\x04"); return;}
 	  else {
