@@ -40,7 +40,6 @@ namespace lib {
 
     DString hdfFilename;
     e->AssureScalarPar<DStringGDL>( 0, hdfFilename); 
-    WordExp( hdfFilename);
 
     static int allIx = e->KeywordIx("ALL");
     static int createIx = e->KeywordIx("CREATE");
@@ -57,6 +56,7 @@ namespace lib {
     DLong n_adds = DEF_NDDS;
     e->AssureLongScalarKWIfPresent(num_ddIx, n_adds);
 
+    // IDL takes the name literally here, in HDF_ISHDF and in HDF_SD_START.
     hdf_id = Hopen(hdfFilename.c_str(), access, n_adds);
     Vstart(hdf_id);
 
@@ -69,7 +69,6 @@ namespace lib {
 
     DString hdfFilename;
     e->AssureScalarPar<DStringGDL>( 0, hdfFilename); 
-    WordExp( hdfFilename);
 
     intn access = DFACC_RDONLY;
 
@@ -296,7 +295,6 @@ namespace lib {
 
     DString hdfFilename;
     e->AssureScalarPar<DStringGDL>( 0, hdfFilename); 
-    WordExp( hdfFilename);
 
     static int createIx = e->KeywordIx("CREATE");
     static int rdwrIx = e->KeywordIx("RDWR");
@@ -306,6 +304,7 @@ namespace lib {
     else if (e->KeywordSet(createIx)) access = DFACC_CREATE;
 
     sd_id = SDstart(hdfFilename.c_str(), access);
+    if (sd_id == -1) e->Throw("Unable to start the HDF-SD interface.");
 
     return new DLongGDL( sd_id );
   }

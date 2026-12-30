@@ -44,7 +44,11 @@ if (NOT EXISTS "${CMAKE_SOURCE_DIR}/src/version.hpp")
 endif()
 
 project(GDL LANGUAGES C CXX)
-set(CMAKE_CXX_STANDARD 14)
+# Raise older settings to C++17 (a numeric comparison would accept 98).
+if(NOT CMAKE_CXX_STANDARD OR CMAKE_CXX_STANDARD MATCHES "^(98|11|14)$")
+  set(CMAKE_CXX_STANDARD 17)
+endif()
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_C_STANDARD 99)
 
 # advice by Orion, mandatory for FC 28
@@ -180,6 +184,16 @@ check_library_exists(dl dlopen "" HAVE_DL)
 if(HAVE_DL)
     set(LIBRARIES ${LIBRARIES} dl)
 endif(HAVE_DL)
+
+# std::filesystem is in a separate library before GCC 9
+set(CMAKE_REQUIRED_FLAGS ${CMAKE_CXX17_STANDARD_COMPILE_OPTION})
+check_cxx_source_compiles("
+#include <filesystem>
+int main() { return std::filesystem::exists(std::filesystem::path(\"/\")) ? 0 : 1; }" FILESYSTEM_IN_CXX_LIBRARY)
+set(CMAKE_REQUIRED_FLAGS)
+if(NOT FILESYSTEM_IN_CXX_LIBRARY)
+    set(LIBRARIES ${LIBRARIES} stdc++fs)
+endif()
 
 # malloc stats
 check_function_exists(malloc_zone_statistics HAVE_MALLOC_ZONE_STATISTICS)

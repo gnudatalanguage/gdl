@@ -16,6 +16,7 @@
  ***************************************************************************/
 
 #include "plotting.hpp"
+#include "gdlpath.hpp"
 #include <gsl/gsl_const_mksa.h> // GSL_CONST_MKSA_INCH
 
 namespace lib {
@@ -401,7 +402,7 @@ namespace lib {
         e->AssureStringScalarKW(fileNameIx, fName);
         if (fName == "")
           e->Throw("Null filename not allowed.");
-        WordExp(fName);
+        fName = gdlpath::Expand(fName, gdlpath::Access::write);
         bool success = actDevice->SetFileName(fName);
         if (!success)
           e->Throw("Current device does not support keyword FILENAME.");

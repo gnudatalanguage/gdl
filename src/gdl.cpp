@@ -31,6 +31,7 @@
 
 #include "str.hpp"
 #include "dinterpreter.hpp"
+#include "gdlpath.hpp"
 #include "terminfo.hpp"
 #include "gdleventhandler.hpp"
 #include "gdl2gdl.hpp"
@@ -374,7 +375,12 @@ int main(int argc, char *argv[])
 	  tmp=string(argv[a]);
 	  string params_file(tmp.begin()+6,tmp.end());
 	  //cerr << "(not ready) to be processed file >>" << params_file << "<<" << endl;
-	  WordExp(params_file);
+	  try {
+	    params_file = gdlpath::Expand(params_file);
+	  } catch (const GDLException& ex) {
+	    cerr << ex.getMessage() << endl;
+	    return 0;
+	  }
 	  ifstream file_params;
 	  file_params.open(params_file.c_str());
 	  if (!file_params.is_open()) {

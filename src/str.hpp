@@ -34,14 +34,6 @@
 std::string GetEnvString(const char* env);
 std::string GetEnvPathString(const char* env);
 
-// check if path is given in filename f
-inline bool PathGiven(const std::string& f)
-{
-  if(f.substr(0,1)=="/" || f.substr(0,3)=="../" || f.substr(0,2)=="./")
-    return true;
-  return false;		
-}
-
 //// append a if not already present
 //inline void AppendIfNeeded(std::string &s, const std::string& a)
 //{
@@ -57,10 +49,6 @@ inline bool AppendIfNeeded(std::string &s, const std::string& a)
   if( s.substr(s.size()-a.size(),a.size()) != a) {s += a; return true;}
   return false;
 }
-
-void ExpandShellVariables(std::string& s);
-// wrapper for wordexp
-void WordExp( std::string& s, bool squash_start_blanks=false);
 
 // Tries to find file "fn" along GDLPATH.
 // If found, sets fn to the full pathname.

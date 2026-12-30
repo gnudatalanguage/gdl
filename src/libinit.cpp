@@ -205,12 +205,16 @@ void LibInit()
                                  "MATCH_ALL_INITIAL_DOT","FULLY_QUALIFY_PATH",
                                 "TEST_DIRECTORY", "TEST_EXECUTABLE", "TEST_READ",
                                  "TEST_REGULAR", "TEST_WRITE", "TEST_ZERO_LENGTH",
-                                 "TEST_SYMLINK",
+                                 "TEST_SYMLINK", "TEST_DANGLING_SYMLINK",
+                                 "TEST_BLOCK_SPECIAL", "TEST_CHARACTER_SPECIAL",
+                                 "TEST_NAMED_PIPE", "TEST_SOCKET",
+                                 "TEST_SETUID", "TEST_SETGID", "TEST_STICKY_BIT",
+                                 "TEST_USER", "TEST_GROUP", "NULL",
                                  "DIRECTORY","SYMLINK","REGULAR","ZERO_LENGTH",
                                  KLISTEND};
   new DLibFunRetNew(lib::file_search,string("FILE_SEARCH"),2,file_searchKey); //was 3: is NOT IDL, check this special GDL possibilty ? still useful?
   const string findfileKey[]={"COUNT",KLISTEND}; //Obsolete but very much used version of file_search! Use C++ code ABSOLUTELY!!
-  new DLibFunRetNew(lib::file_search,string("FINDFILE"),1,findfileKey);
+  new DLibFunRetNew(lib::findfile,string("FINDFILE"),1,findfileKey);
   
   const string file_expand_pathKey[]={KLISTEND};
   new DLibFunRetNew(lib::file_expand_path,string("FILE_EXPAND_PATH"),1,file_expand_pathKey);
@@ -245,7 +249,8 @@ void LibInit()
 			       "REGULAR","WRITE","ZERO_LENGTH",
 			       "GET_MODE",
 			       "BLOCK_SPECIAL","CHARACTER_SPECIAL",
-			       "NAMED_PIPE","SOCKET","SYMLINK","NOEXPAND_PATH","DANGLING_SYMLINK",KLISTEND};
+			       "NAMED_PIPE","SOCKET","SYMLINK","NOEXPAND_PATH","DANGLING_SYMLINK",
+			       "SETUID","SETGID","STICKY_BIT","USER","GROUP",KLISTEND};
   new DLibFunRetNew(lib::file_test,string("FILE_TEST"),1,file_testKey);
 
   const string path_sepKey[]={"PARENT_DIRECTORY","SEARCH_PATH",KLISTEND};
@@ -452,7 +457,7 @@ void LibInit()
 			  "SWAP_ENDIAN","SWAP_IF_BIG_ENDIAN",
 			  "SWAP_IF_LITTLE_ENDIAN" /*12*/,
 			  "VAX_FLOAT","WIDTH","XDR", "BLOCK",
-			  "NOAUTOMODE","BINARY"
+			  "NOAUTOMODE","BINARY","NOEXPAND_PATH"
        ,"STREAM"// obsolete VMS only
        ,"DEFAULT","INITIALSIZE","EXTENDSIZE","FIXED","FORTRAN"// obsolete VMS only
        ,"KEYED","LIST","NONE","PRINT","SEGMENTED","SHARED","SUBMIT","SUPERSED"// obsolete VMS only

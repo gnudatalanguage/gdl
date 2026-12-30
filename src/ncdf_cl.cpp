@@ -25,11 +25,13 @@
 
 #include "includefirst.hpp"
 
+#include <cctype>
 #include <string>
 #include <fstream>
 #include <iostream>
 
 #include "dinterpreter.hpp"
+#include "gdlpath.hpp"
 
 #include "ncdf_cl.hpp"
 
@@ -272,28 +274,29 @@ namespace lib {
     return !fichier.fail(); 
   }
   
+  // Like IDL, NCDF_OPEN and NCDF_CREATE take literal file names.
+  static DString ncdf_filename(EnvT* e)
+  {
+    DString name;
+    e->AssureScalarPar<DStringGDL>(0, name);
+    // NetCDF strips leading whitespace, so " data.nc" could overwrite "data.nc".
+    if (!name.empty() && std::isspace(static_cast<unsigned char>(name.front())))
+      return gdlpath::Join(".", name);
+    return name;
+  }
+
   //open the ncdf file of given filename OR an URL+filename
   BaseGDL * ncdf_open(EnvT * e)
   {
     size_t nParam=e->NParam(1);
     if(nParam != 1) e->Throw("Wrong number of arguments."); 
     
-    DString s;
-    e->AssureScalarPar<DStringGDL>(0, s);
-    WordExp(s);
-    
-    int cdfid,status;
-    
-    if(e->KeywordSet(0) //"WRITE"
-      &&!e->KeywordSet(1)) //NOWRITE
-      {
-	status=nc_open(s.c_str(), NC_WRITE, &cdfid);
-      }
-    else
-      {
-	status=nc_open(s.c_str(), NC_NOWRITE, &cdfid);
-      }
-    
+    const DString s = ncdf_filename(e);
+    const bool write = e->KeywordSet(0) && !e->KeywordSet(1); // WRITE and not NOWRITE
+
+    int cdfid;
+    int status = nc_open(s.c_str(), write ? NC_WRITE : NC_NOWRITE, &cdfid);
+
     bool debug=FALSE;
     if (debug) {
       cout << "NCDF_OPEN: filename (or url) : " << s << endl;
@@ -379,8 +382,7 @@ namespace lib {
   {
     size_t nParam=e->NParam(1);
     
-    DString s;
-    e->AssureScalarPar<DStringGDL>(0, s);
+    const DString s = ncdf_filename(e);
 
     int format;
     format = NC_FORMAT_CLASSIC;

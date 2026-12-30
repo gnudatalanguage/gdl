@@ -4,6 +4,9 @@
     begin                : July 22 2004
     copyright            : (C) 2004 by Marc Schellens
     email                : m_schellens@users.sourceforge.net
+    modifications        : 2014, 2015 by Greg Jung
+                         : 2026 by dasergatskov
+                           based on std::filesystem, see also gdlpath.hpp
 ***************************************************************************/
 
 /***************************************************************************
@@ -17,366 +20,268 @@
 
 #include "includefirst.hpp"
 
-#ifndef _MSC_VER
-#   include <libgen.h>
-#   include <sys/types.h>
-#endif
-#include <sys/fcntl.h>
+#include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <cstring> // strerror
+#include <filesystem>
+#include <iostream>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <random>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include <fcntl.h>
 #include <sys/stat.h>
-
-#ifndef _MSC_VER
-#   include <unistd.h> 
+#ifdef _WIN32
+#  include <io.h>
+#  include <windows.h>
+#else
+#  include <strings.h> // strcasecmp
+#  include <unistd.h>
 #endif
-
-#include "str.hpp"
-#include "file.hpp"
 
 #include <zlib.h>
 
-#include <climits> // PATH_MAX
-#include <list> //unique path elements
-//patch #90
-#ifndef PATH_MAX
-#define PATH_MAX 4096
-#endif 
-#ifndef _WIN32
-#define EXPAND_A_ROUTINE_WILDCARD "*.[ps][ra][ov]" //.pro and .sav, char by char. not perfect ( .pav would pass) but ExpandPath uses wildcards.
-#define EXPAND_A_HELP_WILDCARD "*.[phc][dth][fm]*" // same for help extensions, many errors possible but who cares.
-#else
-#define EXPAND_A_ROUTINE_WILDCARD "*.pro" //.pro and .sav, char by char. not perfect ( .pav would pass) but ExpandPath uses wildcards.
-#define EXPAND_A_HELP_WILDCARD "*.*" // same for help extensions, many errors possible but who cares.
-#endif
-#ifndef _WIN32
-#   include <fnmatch.h>
-#   include <glob.h> // glob in MinGW ok for mingw >=3.21 11/2014
-#else
-#   include <shlwapi.h>
-#    if !defined(S_IFLNK)
-#   define S_IFLNK 0xA000
-#   define S_ISLNK(mode) (((mode) & S_IFLNK) == S_IFLNK)
-#    endif
-#   if !defined(S_ISLNK)
-#   define S_ISLNK(mode) (((mode) & S_IFLNK) == S_IFLNK)
-#   endif
-#   define u_int64_t uint64_t
-#endif
+#include "str.hpp"
+#include "file.hpp"
+#include "gdlpath.hpp"
 
-#ifndef _MSC_VER
-#   include <dirent.h>
-#else
-#   include <io.h>
-
-#   define access _access
-
-#   define R_OK    4       /* Test for read permission.  */
-#   define W_OK    2       /* Test for write permission.  */
-//# define   X_OK    1       /* execute permission - unsupported in windows*/
-#   define F_OK    0       /* Test for existence.  */
-
-#   define PATH_MAX 255  // MAX_PATH is a windows-only macro.
-
-#   include <direct.h>
-
-
-#   if !defined(S_ISDIR)
-
-#   define __S_ISTYPE(mode, mask)   (((mode) & S_IFMT) == (mask))
-#   define S_ISDIR(mode)     __S_ISTYPE((mode), S_IFDIR)
-#   define S_ISREG(mode)    __S_ISTYPE((mode), S_IFREG)
-
-#endif
-
-
-#endif
-
-// workaround for HP-UX. A better solution is needed i think
-//#if defined(__hpux__) || defined(__sun__)
-#if !defined(GLOB_TILDE)
-#  define GLOB_TILDE 0
-#endif
-#if !defined(GLOB_BRACE)
-#  define GLOB_BRACE 0
-#endif
-//#if defined(__hpux__) || defined(__sun__) || defined(__CYGWIN__) || defined(__OpenBSD__)
-#if !defined(GLOB_ONLYDIR)
-#  define GLOB_ONLYDIR 0
-#endif
-#if !defined(GLOB_PERIOD)
-#  define GLOB_PERIOD 0
-#endif
-
-#include <iostream>
-#include <string>
-#include <algorithm>
-#include <iterator>
-#include <sstream>
-#include <cerrno>
-#include <cstring> // strerror
-#include <memory>
-#include <vector>
-
-inline std::string replaceAllOccurencesOfDefaultTokens(const std::string& s, const std::string& f, const std::string& r) {
-  if (s.empty() || f.empty() || f == r || f.size() > s.size() || s.find(f) == std::string::npos) {
-    return s;
-  }
-  std::ostringstream build_it;
-  typedef std::string::const_iterator iter;
-  iter i(s.begin());
-  const iter::difference_type f_size(std::distance(f.begin(), f.end()));
-  for (iter pos; (pos = search(i, s.end(), f.begin(), f.end())) != s.end();) {
-    copy(i, pos, std::ostreambuf_iterator<char>(build_it));
-    copy(r.begin(), r.end(), std::ostreambuf_iterator<char>(build_it));
-    std::advance(pos, f_size);
-    i = pos;
-  }
-  copy(i, s.end(), std::ostreambuf_iterator<char>(build_it));
-  return build_it.str();
-}
-
-#ifdef _MSC_VER
-
-/*
-  Implementation of POSIX directory browsing functions and types for Win32.
-
-  Author:  Kevlin Henney (kevlin@acm.org, kevlin@curbralan.com)
-  History: Created March 1997. Updated June 2003 and July 2012.
-  Rights:  See end of file.
-*/
-
-#include <errno.h>
-#include <io.h> /* _findfirst and _findnext set errno iff they return -1 */
-#include <stdlib.h>
-#include <string.h>
-
-struct dirent
-{
-  char *d_name;
-};
-
-#ifdef __cplusplus
-extern "C"
-{
-#endif
-
-  typedef ptrdiff_t handle_type; /* C99's intptr_t not sufficiently portable */
-
-  struct DIR
-  {
-    handle_type         handle; /* -1 for failed rewind */
-    struct _finddata_t  info;
-    struct dirent       result; /* d_name null iff first time */
-    char                *name;  /* null-terminated char string */
-  };
-
-
-  DIR *opendir(const char *name)
-  {
-    DIR *dir = 0;
-
-    if(name && name[0])
-      {
-        size_t base_length = strlen(name);
-        const char *all = /* search pattern must end with suitable wildcard */
-      strchr("/\\", name[base_length - 1]) ? "*" : "/*";
-
-        if((dir = (DIR *) malloc(sizeof *dir)) != 0 &&
-           (dir->name = (char *) malloc(base_length + strlen(all) + 1)) != 0)
-      {
-            strcat(strcpy(dir->name, name), all);
-
-            if((dir->handle =
-                (handle_type) _findfirst(dir->name, &dir->info)) != -1)
-          {
-                dir->result.d_name = 0;
-          }
-            else /* rollback */
-          {
-                free(dir->name);
-                free(dir);
-                dir = 0;
-          }
-      }
-        else /* rollback */
-      {
-            free(dir);
-            dir   = 0;
-            errno = ENOMEM;
-      }
-      }
-    else
-      {
-        errno = EINVAL;
-      }
-
-    return dir;
-  }
-
-  int closedir(DIR *dir)
-  {
-    int result = -1;
-
-    if(dir)
-      {
-        if(dir->handle != -1)
-      {
-            result = _findclose(dir->handle);
-      }
-        free(dir->name);
-        free(dir);
-      }
-    if(result == -1) /* map all errors to EBADF */
-      {
-        errno = EBADF;
-      }
-    return result;
-  }
-
-  struct dirent *readdir(DIR *dir)
-  {
-    struct dirent *result = 0;
-
-    if(dir && dir->handle != -1)
-      {
-        if(!dir->result.d_name || _findnext(dir->handle, &dir->info) != -1)
-      {
-            result         = &dir->result;
-            result->d_name = dir->info.name;
-      }
-      }
-    else
-      {
-        errno = EBADF;
-      }
-    return result;
-  }
-
-static void rewinddir(DIR *dir)
-  {
-    if(dir && dir->handle != -1)
-      {
-        _findclose(dir->handle);
-        dir->handle = (handle_type) _findfirst(dir->name, &dir->info);
-        dir->result.d_name = 0;
-      }
-    else
-      {
-        errno = EBADF;
-      }
-  }
-
-#ifdef __cplusplus
-}
-#endif
-/*
-  Copyright Kevlin Henney, 1997, 2003, 2012. All rights reserved.
-
-  Permission to use, copy, modify, and distribute this software and its
-  documentation for any purpose is hereby granted without fee, provided
-  that this copyright and permissions notice appear in all copies and
-  derivatives.
-  This software is supplied "as is" without express or implied warranty.
-  But that said, if there are any problems please get in touch.
-*/
-#endif
-#define NTEST_SEARCH 7
-#if defined(__CYGWIN__) || defined(__FreeBSD__) || defined(__APPLE__)
-#define stat64 stat
-#define lstat64 lstat
-// for religious reasons, CYGWIN doesn't do lstat64
-// FreeBSD doesn't do lstat64 because there is no need for it
-#endif
-  using namespace std;
-
-
-
-#ifdef _WIN32
-  //
-#ifdef _MSC_VER // MSVC uses 64bit internally
-#   define stat64 stat
-#   define lstat64(x,y) stat(x,y) 
-#else
-    // Patch by Greg Jung: Using _stati64 is acceptable down to winXP version and will
-    // result in a 64-bit st_size for both mingw-org and for mingw-w64.
-    // The times st_atime, st_mtime, etc. will be 32-bit in mingw-org.
-    #ifndef stat64 /* case of mingw-org .vs. mingw-w64 */
-    # define stat64 _stati64
-    #endif
-
-    // trailing seperator makes stat fail on Windows
-    static inline int lstat64(const char *path, struct stat64 *buf) {
-      size_t l_path = strlen(path);
-      if (path[l_path-1]=='\\') {
-        char newpath[l_path]; memcpy(newpath, path, l_path); newpath[l_path-1] = 0;
-        return stat64(newpath, buf);
-      }
-      return stat64(path, buf);
-    }
-#endif
-
-//     modifications        : 2014, 2015 by Greg Jung
-  // fstat_win32 used for symlink treatment
-static void fstat_win32(const DString& DSpath, int& st_mode, DWORD &dwattrib)
-  {
-    DWORD      reparsetag;
-    WCHAR   filepath[MAX_PATH+1];
-    HANDLE  hFind;
-    BOOL    foundnext;
-    WIN32_FIND_DATAW FindFileData;
-    // Native NTFS symlinks (not Junctions) are found
-    // also cygwin symlinks are sniffed out.
-
-    MultiByteToWideChar(CP_UTF8, 0,
-            (LPCSTR) DSpath.c_str(), -1,
-            filepath, MAX_PATH+1);
-    hFind = FindFirstFileExW( filepath,
-                  FindExInfoStandard,
-                  &FindFileData,
-                  FindExSearchNameMatch, NULL, 0);
-    if (hFind == INVALID_HANDLE_VALUE) {
-      FindClose(hFind);
-      return;
-    }
-    dwattrib = FindFileData.dwFileAttributes;
-    if( (dwattrib & FILE_ATTRIBUTE_REPARSE_POINT) != 0 )  {
-      reparsetag = FindFileData.dwReserved0;
-      if(reparsetag ==  IO_REPARSE_TAG_SYMLINK)
-    st_mode |= S_IFLNK;
-    } else
-      if ( (dwattrib & FILE_ATTRIBUTE_SYSTEM) != 0 ) {
-    // This is the first step to a cygwin symlink.
-    // next, '!<symlink>' is first 10 bytes.
-    // following this, 0xFF 0xFE <target name in UTF-8>
-    // for now, just assume it is a link.
-
-        HANDLE hFile = CreateFileW( filepath,
-                    FILE_GENERIC_READ,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE,         0,
-                    OPEN_EXISTING,
-                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_RANDOM_ACCESS,
-                    0);
-
-        if (hFile == INVALID_HANDLE_VALUE) {
-      CloseHandle(hFile);
-      // happens for "hidden" files or protected files:
-      //              cout << " stat_win32: could not open " + DSpath << endl;
-      return;
-    }
-        char header[12];
-        DWORD nbytesread;
-
-        BOOL result = ReadFile(hFile, header, 12,
-                               &nbytesread, 0 );
-        if (strncmp( header, "!<symlink>",10) == 0 ) st_mode |= S_IFLNK;
-    CloseHandle(hFile);
-      }
-    FindClose(hFind);
-    return;
-  }
-
-#endif
+namespace fs = std::filesystem;
 
 namespace lib {
-  
+
+  using std::string;
+  using gdlpath::Matching;
+  using gdlpath::Pattern;
+
+  namespace {
+
+    // The strings of a parameter.
+    const DStringGDL& StringPar(EnvT* e, SizeT ix)
+    {
+      BaseGDL* p = e->GetParDefined(ix);
+      if (p->Type() != GDL_STRING)
+        e->Throw("String expression required in this context: " + e->GetParString(ix));
+      return *static_cast<DStringGDL*>(p);
+    }
+
+    // The value of a keyword whose default depends on the system.
+    bool KeywordOr(EnvT* e, int ix, bool byDefault)
+    {
+      return e->KeywordPresentAndDefined(ix) ? e->KeywordSet(ix) : byDefault;
+    }
+
+    // An array, or the scalar "" if there are no strings.
+    BaseGDL* StringArray(const FileListT& strings)
+    {
+      if (strings.empty()) return new DStringGDL("");
+      auto result = std::make_unique<DStringGDL>(dimension(strings.size()), BaseGDL::NOZERO);
+      std::copy(strings.begin(), strings.end(), &(*result)[0]);
+      return result.release();
+    }
+
+    // ----------------------------------------------------------------------
+    // The attributes of a file, for FILE_TEST, FILE_INFO and FILE_SEARCH
+
+#if defined(_WIN32)
+    using StatBuffer = struct _stat64;
+    int Stat(const char* name, StatBuffer* buffer) { return _stat64(name, buffer); }
+    int LinkStat(const char* name, StatBuffer* buffer) { return _stat64(name, buffer); }
+#elif defined(__GLIBC__)
+    using StatBuffer = struct stat64;
+    int Stat(const char* name, StatBuffer* buffer) { return stat64(name, buffer); }
+    int LinkStat(const char* name, StatBuffer* buffer) { return lstat64(name, buffer); }
+#else
+    using StatBuffer = struct stat;
+    int Stat(const char* name, StatBuffer* buffer) { return stat(name, buffer); }
+    int LinkStat(const char* name, StatBuffer* buffer) { return lstat(name, buffer); }
+#endif
+
+    class FileStatus {
+      string name;
+      fs::file_status status; // of the file a link points to; of the link itself if it is dangling
+      bool isLink = false;
+      bool isDangling = false;
+
+      FileStatus() = default;
+
+    public:
+      static std::optional<FileStatus> Get(const string& name)
+      {
+        const fs::path path = gdlpath::ToPath(name);
+        std::error_code ignored;
+        FileStatus file;
+        file.name = name;
+        file.status = fs::symlink_status(path, ignored);
+        if (!fs::exists(file.status)) return std::nullopt;
+        file.isLink = gdlpath::IsLink(path);
+        if (file.isLink) {
+          const fs::file_status target = fs::status(path, ignored);
+          file.isDangling = !fs::exists(target);
+          if (!file.isDangling) file.status = target;
+        }
+        return file;
+      }
+
+      bool Is(fs::file_type type) const { return status.type() == type; }
+      bool Has(fs::perms permission) const
+      {
+#ifdef _WIN32
+        // Match FILE_INFO's mapping of the Windows system and hidden attributes.
+        if (permission == fs::perms::set_uid || permission == fs::perms::set_gid) {
+          const DWORD attributes = GetFileAttributesW(gdlpath::ToPath(name).c_str());
+          const DWORD mask = permission == fs::perms::set_uid ? FILE_ATTRIBUTE_SYSTEM : FILE_ATTRIBUTE_HIDDEN;
+          return attributes != INVALID_FILE_ATTRIBUTES && (attributes & mask) != 0;
+        }
+#endif
+        return (status.permissions() & permission) != fs::perms::none;
+      }
+      int Mode() const { return static_cast<int>(status.permissions() & fs::perms::mask); }
+      bool IsLink() const { return isLink; }
+      bool IsDangling() const { return isDangling; }
+      bool IsReadable() const { return access(name.c_str(), R_OK) == 0; }
+      bool IsWritable() const { return access(name.c_str(), W_OK) == 0; }
+      bool IsExecutable() const
+      {
+#ifdef _WIN32
+        const string extension = StrLowCase(gdlpath::ToPath(name).extension().string());
+        return extension == ".exe" || extension == ".com" || extension == ".bat" || extension == ".cmd";
+#else
+        return access(name.c_str(), X_OK) == 0;
+#endif
+      }
+      StatBuffer Info() const
+      {
+        StatBuffer info{};
+        Stat(name.c_str(), &info);
+        return info;
+      }
+      bool IsEmpty() const { return Info().st_size == 0; }
+#ifdef _WIN32
+      bool IsOfUser() const { return true; }
+      bool IsOfGroup() const { return true; }
+#else
+      bool IsOfUser() const { return Info().st_uid == geteuid(); }
+      bool IsOfGroup() const { return Info().st_gid == getegid(); }
+#endif
+    };
+
+    // The keywords of FILE_TEST; FILE_SEARCH has the same ones with the prefix TEST_.
+    struct FileTest {
+      const char* keyword;
+      bool (*passes)(const FileStatus&);
+    };
+    constexpr FileTest fileTests[] = {
+      {"DIRECTORY", [](const FileStatus& f) { return f.Is(fs::file_type::directory); }},
+      {"REGULAR", [](const FileStatus& f) { return f.Is(fs::file_type::regular); }},
+      {"BLOCK_SPECIAL", [](const FileStatus& f) { return f.Is(fs::file_type::block); }},
+      {"CHARACTER_SPECIAL", [](const FileStatus& f) { return f.Is(fs::file_type::character); }},
+      {"NAMED_PIPE", [](const FileStatus& f) { return f.Is(fs::file_type::fifo); }},
+      {"SOCKET", [](const FileStatus& f) { return f.Is(fs::file_type::socket); }},
+      {"SYMLINK", [](const FileStatus& f) { return f.IsLink(); }},
+      {"DANGLING_SYMLINK", [](const FileStatus& f) { return f.IsDangling(); }},
+      {"SETUID", [](const FileStatus& f) { return f.Has(fs::perms::set_uid); }},
+      {"SETGID", [](const FileStatus& f) { return f.Has(fs::perms::set_gid); }},
+      {"STICKY_BIT", [](const FileStatus& f) { return f.Has(fs::perms::sticky_bit); }},
+      {"USER", [](const FileStatus& f) { return f.IsOfUser(); }},
+      {"GROUP", [](const FileStatus& f) { return f.IsOfGroup(); }},
+      {"ZERO_LENGTH", [](const FileStatus& f) { return f.IsEmpty(); }},
+      {"READ", [](const FileStatus& f) { return f.IsReadable(); }},
+      {"WRITE", [](const FileStatus& f) { return f.IsWritable(); }},
+      {"EXECUTABLE", [](const FileStatus& f) { return f.IsExecutable(); }},
+    };
+
+    using FileTestKeywords = std::vector<std::pair<int, FileTest>>;
+
+    // To be called once for each routine: the result does not change.
+    FileTestKeywords FindFileTests(EnvT* e, const string& prefix)
+    {
+      FileTestKeywords keywords;
+      for (const FileTest& test : fileTests) keywords.emplace_back(e->KeywordIx(prefix + test.keyword), test);
+      return keywords;
+    }
+
+    std::vector<FileTest> SelectedFileTests(EnvT* e, const FileTestKeywords& keywords)
+    {
+      std::vector<FileTest> selected;
+      for (const auto& [keywordIx, test] : keywords)
+        if (e->KeywordSet(keywordIx)) selected.push_back(test);
+      return selected;
+    }
+
+    // All tests but one are about the file that a link points to. See also FILE_INFO.
+    bool PassesAll(const FileStatus& file, const std::vector<FileTest>& tests)
+    {
+      return std::all_of(tests.begin(), tests.end(), [&](const FileTest& test) {
+        return file.IsDangling() ? test.keyword == std::string_view("DANGLING_SYMLINK") : test.passes(file);
+      });
+    }
+
+    // The name to use for a file given to one of the FILE_ routines.
+    string FileName(const string& given, bool expand, gdlpath::Access access = gdlpath::Access::read)
+    {
+      return expand ? gdlpath::Clean(gdlpath::Expand(given, access)) : given;
+    }
+
+    // A directory, not a link to one.
+    bool IsRealDirectory(const string& name)
+    {
+      return gdlpath::IsDirectory(name) && !gdlpath::IsLink(gdlpath::ToPath(name));
+    }
+
+    // The complete name of a file, without links. The last parts do not have to exist.
+    fs::path Resolve(const fs::path& path, std::error_code& error)
+    {
+      // weakly_canonical() of MinGW does not resolve links, and fails for "\\host\share"
+      if (gdlpath::onWindows) return gdlpath::ToPath(gdlpath::Absolute(gdlpath::ToString(path)));
+      // its result can be relative if path is
+      const fs::path absolute = fs::absolute(path, error);
+      return error ? absolute : fs::weakly_canonical(absolute, error);
+    }
+
+    // True if a file is directory, or below it. To be called with the result of Resolve().
+    bool IsInside(fs::path resolved, const fs::path& directory)
+    {
+      for (std::error_code ignored; !fs::equivalent(resolved, directory, ignored); resolved = resolved.parent_path())
+        if (resolved == resolved.parent_path()) return false;
+      return true;
+    }
+
+    // The directories that a recursive function is working on. Links are followed, but not to a
+    // directory that is on this list already, or contains one that is: that would never end.
+    class ActiveDirectories {
+      std::vector<fs::path> active;
+
+    public:
+      bool Enter(const fs::path& directory)
+      {
+        std::error_code error;
+        const fs::path resolved = Resolve(directory, error);
+        if (error) return false;
+        if (gdlpath::IsLink(directory))
+          for (const fs::path& path : active)
+            if (IsInside(path, resolved)) return false;
+        active.push_back(resolved);
+        return true;
+      }
+      void Leave() { active.pop_back(); }
+      bool Contains(const fs::path& directory) const
+      {
+        std::error_code ignored;
+        return std::any_of(active.begin(), active.end(),
+                           [&](const fs::path& path) { return fs::equivalent(path, directory, ignored); });
+      }
+    };
+
+  } // namespace
+
   BaseGDL* path_sep( EnvT* e)
   {
     static int PARENT_DIRECTORY=e->KeywordIx("PARENT_DIRECTORY");
@@ -387,1791 +292,448 @@ namespace lib {
     else if (e->KeywordSet(SEARCH_PATH)) return new DStringGDL(SearchPathSeparator());
     return new DStringGDL(PathSeparator());
   }
-  
-  DString GetCWD()
-  {
-    SizeT bufSize = PATH_MAX;
-    char *buf = new char[ bufSize];
-    for(;;)
-      {
-    char* value = getcwd( buf, bufSize);
-    if( value != NULL)
-      break;
-    delete[] buf;
-    if( bufSize > 32000) 
-      throw GDLException("Cannot get CWD.");
-    bufSize += PATH_MAX;
-    buf = new char[ bufSize];
-      }
-
-    DString cur( buf);
-    delete[] buf;
-#ifdef _WIN32
-      size_t pp;  // This is to make path names uniform w.r.t. Unix
-                //           and compliant with posix shell.
-      pp=0;
-    if (lib::posixpaths) for(;;)
-    {
-        pp=cur.find( "\\",pp);
-        if (pp==string::npos) break;
-        cur[pp]='/';
-      }
-#endif
- /* */   
-    return cur;
-  }
 
   void cd_pro( EnvT* e)
   {
-    if( e->KeywordPresent( 0)) // CURRENT
-      {
-    DString cur = GetCWD();
-    e->SetKW( 0, new DStringGDL( cur));
-      }
 #ifdef _WIN32 // backdoor setting of posixpaths
     if( !lib::posixpaths && lib::gdlarg_present("posix") ) {
-        lib::posixpaths = true;
-        cout << "posixpaths turned on. !gdl.gdl_posiz was not set. (restart with --posix to set)" << endl;
-        }
+      lib::posixpaths = true;
+      std::cout << "posixpaths turned on. !gdl.gdl_posiz was not set. (restart with --posix to set)" << std::endl;
+    }
 #endif
+    // Read the parameter first: CD, dir, CURRENT=dir is allowed.
+    std::optional<DString> dir;
+    if (e->NParam() > 0) e->AssureScalarPar<DStringGDL>(0, dir.emplace());
 
-    SizeT nParam=e->NParam(); 
-    if( nParam == 0) return;
-    
-    DString dir;
-    e->AssureScalarPar<DStringGDL>( 0, dir);
-   
-    WordExp( dir);
+    static int currentIx = e->KeywordIx("CURRENT");
+    if (e->KeywordPresent(currentIx)) e->SetKW(currentIx, new DStringGDL(gdlpath::CurrentDirectory()));
 
-     
-    //     // expand tilde
-#ifdef _WIN32
-    if( dir[0] == '~')
-      {
-    char* homeDir = getenv( "HOME");
-    if( homeDir == NULL) homeDir = getenv("HOMEPATH");
-
-    if( homeDir != NULL){
-      dir = string( homeDir) + lib::PathSeparator() + dir.substr(1);
-          size_t pp; 
-          pp=0;
-        if (lib::posixpaths) for(;;)
-        {
-            pp=dir.find( "\\",pp);
-            if (pp==string::npos) break;
-            dir[pp]='/';
-          }
-       }
-      }
-#endif
-
-    int success = chdir( dir.c_str());
- 
-    if( success != 0)
-      e->Throw( "Unable to change current directory to: "+dir+".");
+    if (!dir) return;
+    *dir = gdlpath::Expand(dir->empty() ? "~" : *dir, gdlpath::Access::test);
+    std::error_code error;
+    fs::current_path(gdlpath::ToPath(*dir), error);
+    if (error) e->Throw("Unable to change the current directory to " + *dir + ": " + error.message());
   }
 
-static bool FindInDir( const DString& dirN, const DString& pat)
+  // ------------------------------------------------------------------------
+  // EXPAND_PATH, !PATH and !DLM_PATH
+
+  // Adds directory and those below it, deepest first. With a pattern, only those holding a matching file.
+  static void AddTree(FileListT& result, const string& directory, const Pattern* pattern, ActiveDirectories& active)
   {
-
-    DIR* dir = opendir( dirN.c_str());
-    if( dir == NULL) return false;
-
-    struct stat64    statStruct;
-#ifdef _WIN32
-
-    // JP Mar 2015: Below code block is inspired by Greg's code to improve speed
-
-    wchar_t entryWStr[PATH_MAX+1] = {0,};
-    wchar_t patW[PATH_MAX+1] = {0,};
-    MultiByteToWideChar(CP_UTF8, 0, pat.c_str(), -1, patW, MAX_PATH+1);
-#endif
-    DString root = dirN;
-    AppendIfNeeded( root, PathSeparator());
-
-    for(;;)
-      {
-    struct dirent* entry = readdir( dir);
-    if( entry == NULL) break;
-    
-    DString entryStr( entry->d_name);
-        if( entryStr == "." || entryStr == "..") continue;
-        DString testFile = root + entryStr;
-
-        int actStat = lstat64( testFile.c_str(), &statStruct);
-
-        if( S_ISDIR(statStruct.st_mode) == 0)
-
-          { // only test non-dirs
-
-#ifdef _WIN32
-        MultiByteToWideChar(CP_UTF8, 0, entryStr.c_str(), -1, entryWStr, MAX_PATH+1);
-        int match = !PathMatchSpecW( entryWStr, patW );
-#else
-        int match = fnmatch( pat.c_str(), entryStr.c_str(), 0);
-#endif
-        if( match == 0)
-          {
-            closedir( dir);
-            return true;
-          }
-
-      }
-      }
-
-    closedir( dir);
-    return false;
-  }
-  
-static void ExpandPathN( FileListT& result, 
-            const DString& dirN, 
-            const DString& pat,
-            bool all_dirs )
-{
-    // expand "+"
- 
-    int fnFlags = 0;
-
-    //    fnFlags |= FNM_PERIOD;
-    //    fnFlags |= FNM_NOESCAPE;
-
-    DString root = dirN;
-    AppendIfNeeded( root, PathSeparator());
-    
-    struct stat64    statStruct;
-
-    FileListT recurDir;
-    
-    bool notAdded = !all_dirs;
-
-    DIR* dir = opendir( dirN.c_str());
- 
-    if( dir == NULL) return;
-
-
-    // JP Mar 2015: Below code block is inspired by Greg's code to improve speed
-#if defined (_WIN32)
-    wchar_t entryWStr[PATH_MAX+1] = {0,};
-    wchar_t patW[PATH_MAX+1] = {0,};
-
-    MultiByteToWideChar(CP_UTF8, 0, pat.c_str(), -1, patW, PATH_MAX+1);
-#endif
-    for (;; ) {
-      struct dirent* entry = readdir( dir);
-      if( entry == NULL) break;
-
-      DString entryStr( entry->d_name);
-        if( entryStr == "." || entryStr == "..") continue;
-
-    DString testDir = root + entryStr;
-
-        int actStat = lstat64(testDir.c_str(), &statStruct);
-#ifdef _WIN32
-    DWORD dwattrib;
-        int addlink = 0;
-        fstat_win32(testDir, addlink, dwattrib);
-        statStruct.st_mode |= addlink;
-#endif
-        bool isaSymLink = S_ISLNK(statStruct.st_mode);
-    //
-    //   follow for expand_path, as per documented behavior of IDL
-    //
-        if(isaSymLink) actStat = stat64(testDir.c_str(), &statStruct);
-        if( S_ISDIR(statStruct.st_mode) != 0) {
-//    if( debug && isASymLink ) cout << " following a symlink directory: " << testDir << endl;
-          recurDir.push_back( testDir);
-    }     else if( notAdded)
-      {
-#ifdef _WIN32
-            MultiByteToWideChar(CP_UTF8, 0, entryStr.c_str(),
-                -1, entryWStr, PATH_MAX+1);
-            int match = !PathMatchSpecW(entryWStr, patW);
-
-#else
-        int match = fnmatch( pat.c_str(), entryStr.c_str(), 0);
-#endif
-        if( match == 0)
-          notAdded = false;
-      }
-      }
-
-
-    int c = closedir( dir);
-    if( c == -1) return;
-
-    // recursive search
-    SizeT nRecur = recurDir.size();
-    for ( SizeT d = 0; d < nRecur; ++d ) {
-      ExpandPathN( result, recurDir[d], pat, all_dirs); 
+    std::error_code error;
+    FileListT subdirectories;
+    bool matches = pattern == nullptr;
+    fs::directory_iterator entry(gdlpath::ToPath(directory), error);
+    if (error || !active.Enter(gdlpath::ToPath(directory))) return;
+    for (const fs::directory_iterator end; !error && entry != end; entry.increment(error)) {
+      const auto converted = gdlpath::EntryName(*entry);
+      if (!converted) continue;
+      const string& name = *converted;
+      std::error_code ignored;
+      if (entry->is_directory(ignored)) subdirectories.push_back(gdlpath::Join(directory, name));
+      else if (!matches) matches = pattern->MatchesName(name);
     }
-
-    if( !notAdded)
-      result.push_back( dirN);
+    std::sort(subdirectories.begin(), subdirectories.end());
+    for (const string& subdirectory : subdirectories) AddTree(result, subdirectory, pattern, active);
+    active.Leave();
+    if (matches) result.push_back(directory);
   }
 
-//     modifications        : 2014, 2015 by Greg Jung
-  void ExpandPath( FileListT& result,
-           const DString& dirN, 
-           const DString& pat,
-           bool all_dirs)
+  FileListT ExpandSearchPath(const string& definition, PathOf kind, bool allDirectories, bool keepMalformed)
   {
+    static const Pattern routines("*.{pro,sav}"), modules("*.dlm"),
+      help(gdlpath::onWindows ? "*.{chm,hlp,pdf,html,htm}" : "*.{pdf,html,htm,help}");
+    const Pattern* pattern = allDirectories ? nullptr :
+      kind == PathOf::routines ? &routines : kind == PathOf::modules ? &modules : &help;
 
-    if( dirN == "") 
-      return;
-   
-    if( dirN[0] != '+' && dirN[0] != '~')
-      {
-    result.push_back( dirN);
-    return;
+    // Note that there are no "<GDL_...>" equivalents, they are NOT NEEDED.
+    struct Token {
+      std::string_view name;
+      const string& value;
+      PathOf kind;
+      bool allDirectories;
+    };
+    const Token tokens[] = {
+      {"<IDL_DEFAULT>", kind == PathOf::routines ? gdl_default_path :
+       kind == PathOf::modules ? gdl_default_dlm : gdl_default_help, kind, allDirectories},
+      {"<IDL_DEFAULT_PATH>", gdl_default_path, PathOf::routines, allDirectories},
+      {"<IDL_DEFAULT_DLM>", gdl_default_dlm, PathOf::modules, true}, // DLM search uses all directories
+      {"<IDL_DEFAULT_HELP>", gdl_default_help, PathOf::help, allDirectories},
+    };
+
+    FileListT found;
+    for (string part : gdlpath::SplitList(definition)) {
+      // A token brings its own rules for the directories to use.
+      const auto token = std::find_if(std::begin(tokens), std::end(tokens),
+                                      [&](const Token& t) { return part.find(t.name) != string::npos; });
+      if (token != std::end(tokens)) {
+        part.replace(part.find(token->name), token->name.size(), token->value);
+        for (string& directory : ExpandSearchPath(part, token->kind, token->allDirectories, keepMalformed))
+          found.push_back(std::move(directory));
+        continue;
       }
-    
-    if( dirN.length() == 1) {
-      // dirN == "+" 
-      if (dirN[0] == '+') return;
+
+      const bool withSubdirectories = part.substr(0, 1) == "+";
+      if (withSubdirectories) part.erase(0, 1);
+      // blanks in front of '~' are ignored, see #2024
+      if (const size_t first = part.find_first_not_of(" \t"); first != string::npos && part[first] == '~')
+        part.erase(0, first);
+      if (part.empty()) continue;
+
+      try {
+        part = gdlpath::Expand(part, gdlpath::Access::test);
+      } catch (const GDLException&) {
+        if (!keepMalformed) throw;
+      }
+      const string directory = gdlpath::Clean(part);
+      ActiveDirectories active;
+      if (withSubdirectories) AddTree(found, directory, pattern, active);
+      else found.push_back(directory);
     }
 
-    // dirN == "+DIRNAME"
-
-#ifdef _WIN32
-    DString initDir = dirN;
-    if(dirN[0] == '+') 
-      initDir = dirN.substr(1);
-        
-#else
-
-    // do first a glob because of '~'
-
-    int flags = GLOB_TILDE | GLOB_NOSORT;
-
-    glob_t p;
-
-    int offset_tilde=0;
-    if (dirN[0] == '+') offset_tilde=1;
-    int gRes = glob( dirN.substr(offset_tilde).c_str(), flags, NULL, &p);
-    if( gRes != 0 || p.gl_pathc == 0)
-      {
-    globfree( &p);
-    return;
-      }
-
-
-
-    DString initDir = p.gl_pathv[ 0];
-    globfree( &p);
-
-#endif
- 
-    if (dirN[0] == '+')
-      { 
-    ExpandPathN( result, initDir, pat, all_dirs);
-      } 
-    else
-      {
-    result.push_back(initDir);
-      }
-
-  }
-  // Source - https://stackoverflow.com/a
-  // Posted by sjnarv, modified by community. See post 'Timeline' for change history
-  // Retrieved 2026-01-14, License - CC BY-SA 3.0
-
-  int
-  pathcanon(const char *srcpath, char *dstpath, size_t sz) {
-    size_t plen = strlen(srcpath) + 1, chk;
-    char wtmp[plen], *tokv[plen], *s, *tok, *sav;
-    int i, ti, relpath;
-
-    relpath = (*srcpath == '/') ? 0 : 1;
-
-    /* make a local copy of srcpath so strtok(3) won't mangle it */
-
-    ti = 0;
-    (void) strcpy(wtmp, srcpath);
-
-    tok = strtok_r(wtmp, "/", &sav);
-    while (tok != NULL) {
-      if (strcmp(tok, "..") == 0) {
-        if (ti > 0) {
-          ti--;
-        }
-      } else if (strcmp(tok, ".") != 0) {
-        tokv[ti++] = tok;
-      }
-      tok = strtok_r(NULL, "/", &sav);
-    }
-
-    chk = 0;
-    s = dstpath;
-
-    /*
-     * Construct canonicalized result, checking for room as we
-     * go. Running out of space leaves dstpath unusable: written
-     * to and *not* cleanly NUL-terminated.
-     */
-    for (i = 0; i < ti; i++) {
-      size_t l = strlen(tokv[i]);
-
-      if (i > 0 || !relpath) {
-        if (++chk >= sz) return -1;
-        *s++ = '/';
-      }
-
-      chk += l;
-      if (chk >= sz) return -1;
-
-      strcpy(s, tokv[i]);
-      s += l;
-    }
-
-    if (s == dstpath) {
-      if (++chk >= sz) return -1;
-      *s++ = relpath ? '.' : '/';
-    }
-    *s = '\0';
-
-    return 0;
+    // Keep the first of several identical directories, see #832.
+    FileListT result;
+    for (string& directory : found)
+      if (std::find(result.begin(), result.end(), directory) == result.end()) result.push_back(std::move(directory));
+    return result;
   }
 
   BaseGDL* expand_path( EnvT* e)
   {
     e->NParam( 1);
-
-    int specialization=0;
-    DString pattern = EXPAND_A_ROUTINE_WILDCARD ; //magic wildcard 
+    DString definition;
+    e->AssureStringScalarPar(0, definition);
 
     static int all_dirsIx = e->KeywordIx("ALL_DIRS");
-    bool all_dirs = e->KeywordSet(all_dirsIx);
-
     static int arrayIx = e->KeywordIx("ARRAY");
-    bool array = e->KeywordSet(arrayIx);
-
     static int countIx = e->KeywordIx("COUNT");
-
     static int dlmtypeIx = e->KeywordIx("DLM");
-    if (e->KeywordPresent(dlmtypeIx)) specialization=1;
     static int hlptypeIx = e->KeywordIx("HELP");
-    if (e->KeywordPresent(hlptypeIx)) specialization=2;
+    const PathOf kind = e->KeywordSet(hlptypeIx) ? PathOf::help :
+      e->KeywordSet(dlmtypeIx) ? PathOf::modules : PathOf::routines;
 
-    DString pathString;
-    e->AssureStringScalarPar(0, pathString);
-    
-    // complex treatment of embedded  "<IDL_XXX>" strings. Note that there is NO "<GDL_XXX>" equivalents, they are NOT NEEDED.
-    if (pathString.find("<", 0) != std::string::npos) {
-      if (pathString.find("<IDL_DEFAULT_PATH", 0) != std::string::npos) {
-        pathString = replaceAllOccurencesOfDefaultTokens(pathString, "<IDL_DEFAULT_PATH>", gdl_default_path);
-        pattern = EXPAND_A_ROUTINE_WILDCARD ; //a wildcard. if it was a regexp it should really be "([^\\s]+(\\.(?i)(pro|sav))$)"
-      } else if (pathString.find("<IDL_DEFAULT_DLM", 0) != std::string::npos) {
-        pathString = replaceAllOccurencesOfDefaultTokens(pathString, "<IDL_DEFAULT_DLM>", gdl_default_dlm);
-        pattern = "*.dlm";
-        all_dirs=true; //DLM search use implicitely ALL_DIRS
-      } else if (pathString.find("<IDL_DEFAULT_HELP", 0) != std::string::npos) {
-        pathString = replaceAllOccurencesOfDefaultTokens(pathString, "<IDL_DEFAULT_HELP>", gdl_default_help);
-        pattern = EXPAND_A_HELP_WILDCARD ; //see above. if it was a regexp it should really be  "([^\\s]+(\\.(?i)(pdf|html|chm))$)"
-      } else if (pathString.find("<IDL_DEFAULT>", 0) != std::string::npos) {
-        switch (specialization) {
-          case 0: pathString = replaceAllOccurencesOfDefaultTokens(pathString, "<IDL_DEFAULT>", gdl_default_path);
-            pattern = EXPAND_A_ROUTINE_WILDCARD ; 
-            break;
-          case 1: pathString = replaceAllOccurencesOfDefaultTokens(pathString, "<IDL_DEFAULT>", gdl_default_dlm);
-            pattern = "*.dlm";
-            break;
-          case 2: pathString = replaceAllOccurencesOfDefaultTokens(pathString, "<IDL_DEFAULT>", gdl_default_help);
-            pattern = EXPAND_A_HELP_WILDCARD ; 
-            break;
-        }
-      }
-    }
+    const FileListT directories = ExpandSearchPath(definition, kind, e->KeywordSet(all_dirsIx));
 
-    FileListT sArr;
+    if (e->KeywordPresent(countIx)) e->SetKW(countIx, new DLongGDL(directories.size()));
+    if (directories.empty()) return new DStringGDL("");
+    if (!e->KeywordSet(arrayIx)) return new DStringGDL(JoinSearchPath(directories));
+    return StringArray(directories);
+  }
 
-    SizeT d;
-    long   sPos=0;
-#ifdef _WIN32
-    char pathsep[]=";";
-#else
-    char pathsep[]=":";
-#endif
-
-    //correct bug #832 by eliminating duplicates
-    std::vector<std::string> pathList;
-    do {
-      d=pathString.find(pathsep[0], sPos);
-      std::string act = pathString.substr(sPos, d - sPos);
-      if (act.length()==0) { //remove '::' constructs
-        sPos = d + 1;
-        continue;
-      }
-      //add only if not already present -- clumsy
-      bool notPresent=true;
-      for (unsigned i = 0; i < pathList.size(); i++) {
-        if (pathList[i] == act) {
-          notPresent = false;
-          break;
-        }
-      }
-      if (notPresent) pathList.push_back(act);
-      sPos = d + 1;
-    }    while (d != pathString.npos);
-    
-    for (unsigned i = 0; i < pathList.size(); i++)  {
-      // normal expand follows
-      WordExp(pathList[i], true); //EXPAND_PATH removes leading blanks before ~ if at start of string
-      char *symlinkpath = const_cast<char*> (pathList[i].c_str());
-      char canonical_path[PATH_MAX];
-      char *fullpath = canonical_path;
-      int nok = pathcanon(symlinkpath, canonical_path, PATH_MAX);
-      if (nok) {
-        fullpath = symlinkpath;
-//        std::cerr << "error in pathcanon()" << std::endl;
-      }
-      pathList[i] = string(fullpath);
-
-      ExpandPath( sArr, pathList[i], pattern, all_dirs);
-    }
-
-    SizeT nArr = sArr.size();
-
-    if( e->KeywordPresent( countIx)) 
-      {
-    e->SetKW( countIx, new DLongGDL( nArr));
-      }
-
-    if( nArr == 0)
-      return new DStringGDL( "");
-
-    if( array)
-      {
-    DStringGDL* res = new DStringGDL( dimension( nArr), BaseGDL::NOZERO);
-    for( SizeT i=0; i<nArr; ++i)
-      (*res)[ i] = sArr[i];
-    return res;
-      }
-
-    // set the path
-    DString cat = sArr[0];
-    for( SizeT i=1; i<nArr; ++i)
-      cat += pathsep + sArr[i];
-    return new DStringGDL( cat);
- }
-
-#ifdef _WIN32
-#define realpath(N,R) _fullpath((R),(N),_MAX_PATH) 
-  // ref:http://sourceforge.net/p/mingw/patches/256/ Keith Marshall 2005-12-02
-  // http://msdn.microsoft.com/en-us/library/506720ff.aspx
-#endif
-
-static int filestat( const char *actFile, struct stat64 &statStruct,
-    bool &isaDir, bool &isaSymLink)
-{   // populate a statStruct, determinewhether it is a SymLink or a Dir (or both).
-   struct stat64 statlink;
-
-   int actStat = lstat64(actFile, &statStruct);
-   isaDir = false;
-   isaSymLink = false;
-   if(actStat != 0) return actStat;
-#ifdef _WIN32
-DWORD dwattrib;
-   int addlink = 0;
-   fstat_win32(actFile, addlink, dwattrib);
-   statStruct.st_mode |= addlink;
-#endif
-
-   isaDir = (S_ISDIR(statStruct.st_mode) != 0);
-   isaSymLink = S_ISLNK(statStruct.st_mode);
-//   SizeT lenpath = statStruct.st_size; // if a symlink, this is path size.
-
-   if (isaSymLink ) {
-     actStat = stat64(actFile, &statlink); // preserving the original actStat
-     if(actStat == 0) isaDir = (S_ISDIR(statlink.st_mode) != 0);
-    }
-    return 0;
-}
-
-//     modifications        : 2014, 2015 by Greg Jung
-
-static void PatternSearch( FileListT& fL, const DString& dirN, const DString& pat,
-      bool recursive,
-        bool accErr,   bool mark,  bool quote, 
-        bool match_dot,bool forceAbsPath,bool fold_case,
-        bool onlyDir,  bool *tests = NULL)
+  string JoinSearchPath(const FileListT& directories)
   {
-    enum { testregular=3, testdir, testzero, testsymlink };
-    bool dotest = false;
-      if(tests != NULL) for( SizeT i=0; i < NTEST_SEARCH; i++) dotest |= tests[i];
-    int fnFlags = 0;
-
-#ifndef _WIN32
-
-    if( !match_dot)
-      fnFlags |= FNM_PERIOD;
-
-    if( !quote)
-      fnFlags |= FNM_NOESCAPE;
-
-    if(fold_case) fnFlags |= FNM_CASEFOLD;
-
-#endif
-
-    char PS =  '/';
-#ifdef _WIN32 
-    PS = '\\';
-#endif
-
-    std::string root = dirN;
-
-    const char *rootC = root.c_str();
-    int endR = root.length()-1;
-    while(  (endR > 0) &&       // find end of root's viable name.
-        ( (rootC[ endR] == PS) ||  (rootC[ endR] == '/')
-        || (rootC[ endR] == ' '))) endR--;
-    if( endR >= 0)   root = root.substr( 0, endR+1);
-
-    FileListT recurDir;
-
-    DIR* dir;
-    if( root != "")
-      dir = opendir( dirN.c_str());
-    else
-      dir = opendir( ".");
-    if( dir == NULL) {
-      if( accErr)
-        throw GDLException( "FILE_SEARCH: Error opening dir: "+root);
-      else
-        return;
+    string path;
+    for (const string& directory : directories) {
+      if (!path.empty()) path += SearchPathSeparator();
+      path += directory;
     }
-
-    DString prefix = root;
-
-    if(root != "") AppendIfNeeded(prefix,PathSeparator());
-    // If Dir_specification does not have a "/" at end then we will include <dirspec>/.. 
-    // but this is a fix for other issues.
-    //    if(onlyDir) fL.push_back(prefix);
-    if( onlyDir && (pat == "" ) ) {
-        fL.push_back(prefix); return;
-    }
-    // file_search('nn','') != file_search('nn/','')
-    //  where 'nn' is a directory in CWD.
-    //
-    if(prefix == "./") prefix="";
-    int accessmode = 0;
-    if(dotest) {
-    if( tests[0]) accessmode = R_OK;
-    if( tests[1]) accessmode |= W_OK;
-#ifndef _WIN32
-    if( tests[2]) accessmode |= X_OK;
-#endif
-    }
-    const char* patC = pat.c_str();
-    //  if(pat == "") patC = "*";   // pat="" can be done by sending pat=" "
-    while(*patC == ' ')patC++;  // doesn't work with leading blanks.
-#ifdef _WIN32
-    wchar_t patW[MAX_PATH+1];
-    wchar_t entryWstr[MAX_PATH+1];
-    MultiByteToWideChar(CP_UTF8, 0,
-                  (LPCSTR)patC, -1,
-              patW, MAX_PATH+1);
-#endif
-    DString filepath;
-    const char* fpC;
-    //      if(trace_me) std::cout << " prefix:" << prefix; 
-    struct stat64    statStruct, statlink;
-    for(;;)
-      {
-    struct dirent* entry = readdir( dir);
-    if( entry == NULL)
-        break;
-
-    DString entryStr( entry->d_name);
-        if( entryStr == "." || entryStr == "..") continue;
-      const char* entryStrC = entryStr.c_str();
-
-        filepath = prefix + entryStr; fpC = filepath.c_str();
-      //      if(trace_me) std::cout << "| "<< entryStr;
-
-        int actStat = lstat64( fpC, &statStruct);
-
-#ifdef _WIN32
-        if(*entryStrC == '.' && !match_dot) continue;
-      MultiByteToWideChar(CP_UTF8, 0,
-                        (LPCSTR)entryStrC, -1,
-                                entryWstr, MAX_PATH+1);
-      int match = !PathMatchSpecW(entryWstr, patW);
-#else
-        int match = fnmatch( patC, entryStrC, fnFlags);
-#endif
-
-            if( match == 0) {
-            if(  onlyDir ) {
-                if( mark ) filepath.append(PathSeparator());
-                if(S_ISDIR(statStruct.st_mode) != 0) fL.push_back( filepath);
-          continue;
-        }
-#ifdef _WIN32
-        DWORD dwattrib;
-        int addlink = 0;
-        fstat_win32(filepath, addlink, dwattrib);
-        statStruct.st_mode |= addlink;
-#endif
-
-        bool isaDir = (S_ISDIR(statStruct.st_mode) != 0);
-        bool isaSymLink = (S_ISLNK(statStruct.st_mode) != 0);
-            if(isaSymLink) {
-                actStat = stat64( fpC, &statlink);
-          statStruct.st_mode |= statlink.st_mode;
-          isaDir = (S_ISDIR(statlink.st_mode) != 0);
-        }
-            if(dotest) {
-                if( tests[testregular] &&
-                    (S_ISREG( statStruct.st_mode) == 0)) continue;
-        if( tests[testdir] && !isaDir) continue;
-                if( tests[testsymlink] && !isaSymLink) continue;
-
-
-        if( tests[testzero] &&
-              (statStruct.st_size != 0)) continue;
-          // now read, write, execute:
-                if(accessmode != 0 &&
-                    (access(fpC, accessmode) != 0) ) continue;
-        }
-            if( isaDir and mark) {
-                 filepath.append(PathSeparator()); fpC = filepath.c_str();
-        }
-            if(forceAbsPath) {
-        char actualpath [PATH_MAX+1];
-          char *ptr;
-                ptr = realpath(fpC, actualpath);
-                if( ptr != NULL ) {
-#ifdef _WIN32
-    if (lib::posixpaths) for(int i=0;ptr[i] != 0;i++) if(ptr[i] == '\\') ptr[i] = '/';
-#endif          
-                    fL.push_back( string(ptr));
-          }
-      }
-          else
-                  fL.push_back( filepath);
-            }
-#ifndef _WIN32
-        if( root == "") continue;
-#endif
-        if( (S_ISDIR(statStruct.st_mode) != 0) && 
-           ( S_ISLNK(statStruct.st_mode) == 0)
-                 ) recurDir.push_back( filepath);
-    }
-
-    int c = closedir( dir);
-    if( c == -1) {
-      if( accErr)
-    throw GDLException( "FILE_SEARCH: Error closing dir: "+dirN);
-      else
-        return;
-    }
-    // recursive search
-    if( !recursive ) return;
-    SizeT nRecur = recurDir.size();
-
-
-    for( SizeT d=0; d<nRecur; ++d)
-      {
-
-    PatternSearch( fL, recurDir[d], pat, true, 
-              accErr,  mark, quote,
-              match_dot,  forceAbsPath,fold_case,
-            onlyDir,     tests);
-    }
-    return;
+    return path;
   }
 
-  // Make s string case-insensitive for glob()
-static DString makeInsensitive(const DString &s)
+  // ------------------------------------------------------------------------
+  // FILE_SEARCH, FINDFILE and the routines that work on names only
+
+  //  Result = FILE_SEARCH(Path_Specification)                   files matching a pattern, as in a shell
+  //  Result = FILE_SEARCH(Path_Specification, Recur_Pattern)    files in all directories below, as find(1)
+  BaseGDL* file_search(EnvT* e)
   {
-    DString insen="";
-    char coupleBracket[5]={'[',0,0,']',0};
-    char couple[3]={0};
-    bool bracket=false;
-    
-    for(size_t i=0;i<s.size();i++) 
-      if((s[i]>='A' && s[i]<='Z') || (s[i]>='a' && s[i]<='z'))
-    {
-      char m,M;
-      if(s[i]>='a' && s[i]<='z')
-        m=s[i],M=m+'A'-'a';
-      else
-        M=s[i],m=M-'A'+'a';
+    static int countIx = e->KeywordIx("COUNT");
+    static int tildeIx = e->KeywordIx("EXPAND_TILDE");
+    static int environmentIx = e->KeywordIx("EXPAND_ENVIRONMENT");
+    static int quoteIx = e->KeywordIx("QUOTE");
+    static int foldCaseIx = e->KeywordIx("FOLD_CASE");
+    static int initialDotIx = e->KeywordIx("MATCH_INITIAL_DOT");
+    static int allInitialDotIx = e->KeywordIx("MATCH_ALL_INITIAL_DOT");
+    static int accessErrorIx = e->KeywordIx("ISSUE_ACCESS_ERROR");
+    static int markIx = e->KeywordIx("MARK_DIRECTORY");
+    static int fullyQualifyIx = e->KeywordIx("FULLY_QUALIFY_PATH");
+    static int nullIx = e->KeywordIx("NULL");
+    static int nosortIx = e->KeywordIx("NOSORT");
+    static const FileTestKeywords testKeywords = [e] {
+      FileTestKeywords keywords = FindFileTests(e, "TEST_");
+      for (const FileTest& test : fileTests) // GDL accepts some of them without TEST_ too
+        for (const std::string_view name : {"DIRECTORY", "REGULAR", "SYMLINK", "ZERO_LENGTH"})
+          if (name == test.keyword) keywords.emplace_back(e->KeywordIx(test.keyword), test);
+      return keywords;
+    }();
 
-      if(bracket) // If bracket is open, then don't add bracket
-        couple[0]=m,couple[1]=M,insen+=couple;
-      else // else [aA]
-        coupleBracket[1]=m,coupleBracket[2]=M,insen+=coupleBracket;
+    gdlpath::Syntax syntax;
+    syntax.tilde = KeywordOr(e, tildeIx, !gdlpath::onWindows);
+    syntax.knownUser = true;
+    syntax.environment = KeywordOr(e, environmentIx, !gdlpath::onWindows);
+    syntax.escapes = e->KeywordSet(quoteIx);
+    Matching how;
+    how.foldCase = KeywordOr(e, foldCaseIx, gdlpath::foldCaseByDefault);
+    how.initialDot = e->KeywordSet(initialDotIx);
+    how.allInitialDots = e->KeywordSet(allInitialDotIx);
+    how.dotDirectories = true;
+    how.reportErrors = e->KeywordSet(accessErrorIx);
+    how.sort = !e->KeywordSet(nosortIx);
+    const bool mark = e->KeywordSet(markIx);
+    syntax.fullyQualify = e->KeywordSet(fullyQualifyIx);
+    const std::vector<FileTest> tests = SelectedFileTests(e, testKeywords);
+
+    const SizeT nParam = e->NParam();
+    FileListT specifications(1);
+    if (nParam > 0) {
+      const DStringGDL& p0S = StringPar(e, 0);
+      specifications.assign(&p0S[0], &p0S[0] + p0S.N_Elements());
     }
-      else
-    {
-      if(s[i]=='[')
-        {
-          bracket=false;
-          for( size_t ii=i;ii<s.size();ii++) // Looking for matching right bracket
-        if(s[ii]==']') { bracket=true; break; }
+    std::optional<Pattern> recursive;
+    if (nParam > 1) { // here a pattern such as "*/" finds directories only
+      DString pattern;
+      e->AssureScalarPar<DStringGDL>(1, pattern);
+      recursive.emplace(pattern.empty() ? "*" : pattern, gdlpath::Syntax{false, syntax.environment, syntax.escapes});
+    }
 
-          if(bracket) insen+=s[i];
-          else insen+="[[]";
+    syntax.keepEnds = false;
+
+    // The files found by each string are sorted, the strings are not.
+    FileListT result;
+    for (const string& specification : specifications) {
+      const Pattern pattern(specification.empty() && !recursive ? "*" : specification, syntax);
+      FileListT files;
+      if (specification.empty() && recursive) files.push_back("");
+      else files = pattern.Files(how);
+      for (string& file : files) // leave "d/.", a match of "d/.*"
+        if (gdlpath::Basename(file) != ".") file = gdlpath::Clean(file);
+      if (recursive) {
+        FileListT below;
+        for (const string& directory : files) {
+          FileListT found = recursive->FilesBelow(directory, how);
+          below.insert(below.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
         }
-      else if(s[i]==']' && s[(!i?0:i-1)]!='[')
-        bracket=false, insen+=s[i];
-      else
-        insen+=s[i];
+        files = std::move(below);
+      }
+      for (string& file : files) {
+        if (!tests.empty()) {
+          const auto status = FileStatus::Get(file);
+          if (!status || !PassesAll(*status, tests)) continue;
+        }
+        if (syntax.fullyQualify) file = gdlpath::Absolute(file);
+        if (mark && gdlpath::IsDirectory(file)) file = gdlpath::Join(file, "");
+        result.push_back(std::move(file));
+      }
     }
-    return insen;
+
+    if (e->KeywordPresent(countIx)) e->SetKW(countIx, new DLongGDL(result.size()));
+    if (result.empty() && e->KeywordSet(nullIx)) return NullGDL::GetSingleInstance();
+    return StringArray(result);
   }
-#ifndef _WIN32
-  std::string BeautifyPath(std::string st, bool removeMark=true)
+
+  // Obsolete, replaced by FILE_SEARCH in IDL 5.5, but very much used.
+  // With a name, directories are marked, and a single directory gives its content.
+  BaseGDL* findfile(EnvT* e)
   {
-    //removes series of "//", "/./" and "/.." and adjust path accordingly.
-     if ( st.length( ) > 0 ) {
-      size_t pp;
-      pp=0;
-      do {
-        pp=st.find( "/./");
-        if (pp!=string::npos) { st.erase(pp, 2);}
-      } while (pp!=string::npos);
-      pp=0;
-      do {
-        pp=st.find( "//");
-        if (pp!=string::npos) { st.erase(pp, 1);}
-      } while (pp!=string::npos);
-      //Last "/.."
-      pp=st.rfind( "/.."); //remove and back if last
-      if (pp!=string::npos && pp==st.size()-3) {
-        //erase from previous "/" to pp+3. Unless there is no previous "/"!
-        size_t prevdir = st.rfind("/",pp-1);
-        if (prevdir != string::npos) {st.erase(prevdir, pp+3-prevdir);}
-      }
-      //Last "/."
-      pp=st.rfind( "/."); //remove if last
-      if (pp!=string::npos && pp==st.size()-2) st.erase(pp);
-      //Last "/" if removeMark is true
-      if (removeMark) {
-        pp=st.rfind( "/"); //remove and back if last
-        if (pp!=string::npos && pp==st.size()-1) st.erase(pp);
-      }
-      // other places for "/..": between directories
-      pp=0;
-      do {
-        pp=st.find( "/../");
-        if (pp!=string::npos) {
-          //erase from previous "/" to pp+3. Unless there is no previous "/"!
-          size_t prevdir = st.rfind("/",pp-1);
-          if (prevdir != string::npos) {st.erase(prevdir, pp+3-prevdir);}
-          else break; //what should I do?
-        }
-      } while (pp!=string::npos);
-      //First "./" 
-      pp=st.find( "./"); //remove if first
-      if (pp==0) st.erase(pp,2);
+    DString specification;
+    if (e->NParam() > 0) e->AssureScalarPar<DStringGDL>(0, specification);
+    FileListT files = Pattern(specification.empty() ? "*" : specification).Files();
+    if (specification.empty()) {
+      // the names in the current directory
+    } else if (files.size() == 1 && gdlpath::IsDirectory(files[0])) {
+      FileListT content;
+      std::error_code error;
+      fs::directory_iterator entry(gdlpath::ToPath(files[0]), error);
+      for (const fs::directory_iterator end; !error && entry != end; entry.increment(error))
+        if (const auto name = gdlpath::EntryName(*entry); name && (gdlpath::onWindows || name->front() != '.'))
+          content.push_back(*name);
+      std::sort(content.begin(), content.end());
+      files = std::move(content);
+    } else if (!gdlpath::onWindows) {
+      for (string& file : files)
+        if (gdlpath::IsDirectory(file)) file = gdlpath::Join(file, "");
     }
-  return st;
+    static int countIx = e->KeywordIx("COUNT");
+    if (e->KeywordPresent(countIx)) e->SetKW(countIx, new DLongGDL(files.size()));
+    return StringArray(files);
   }
 
-#include <stdlib.h> 
-static void FileSearch( FileListT& fileList, const DString& pathSpec, 
-           bool environment,   bool tilde,
-           bool accErr,  bool mark,  bool noSort,  bool quote,
-           bool period,  bool forceAbsPath,   bool fold_case,
-           bool dir,   bool *tests=NULL)
- {
-
-  enum {
-    testregular = 3, testdir, testzero, testsymlink
-  };
-  bool dotest = false;
-  for ( SizeT i = 0; i < NTEST_SEARCH; i++ ) dotest |= tests[i];
-  int globflags = 0;
-  DString st;
-
-  if ( environment )
-    globflags |= GLOB_BRACE;
-
-  if ( tilde )
-    globflags |= GLOB_TILDE;
-
-  if ( accErr )
-    globflags |= GLOB_ERR;
-
-  if ( mark && !dir ) // only mark directory if not in dir mode
-    globflags |= GLOB_MARK;
-
-//    if( noSort) sorting is done again later in file_search.
-    globflags |= GLOB_NOSORT;
-
-#if !defined(__APPLE__) && !defined(__FreeBSD__)
-  if ( !quote ) // n/a on OS X
-    globflags |= GLOB_NOESCAPE;
-
-  if ( dir ) // simulate with lstat()
-    globflags |= GLOB_ONLYDIR;
-
-  if ( period ) // n/a on OS X
-    globflags |= GLOB_PERIOD;
-#endif
-   st=pathSpec;
-   // expand ONLY shell variables (crudely, also, since ExpandShellVariables is not fully shell compliant)
-   // this because glob() must be used (with all the above useful modifiers) and glob() does not explan shell variables
-   if ( environment ) ExpandShellVariables(st);
-   if(fold_case)  st=makeInsensitive(st);
-  glob_t p;
-  int gRes;
-  if ( !forceAbsPath ) {
-    if ( st != "" ) gRes = glob( st.c_str( ), globflags, NULL, &p );
-    else gRes = glob( "*", globflags, NULL, &p );
-  } else {
-
-    string pattern;
-    if ( st == "" ) {
-      pattern = GetCWD( );
-      pattern.append( "/*" );
-      gRes = glob( pattern.c_str( ), globflags, NULL, &p );
-    } else {
-      if (
-      st.at( 0 ) != '/' &&
-      !(tilde && st.at( 0 ) == '~') &&
-      !(environment && st.at( 0 ) == '$')
-        ) 
-      { 
-        pattern = GetCWD( );
-        pattern.append( "/" );
-        if ( !(st.size( ) == 1 && st.at( 0 ) == '.') ) pattern.append( st );
-
-
-
-        gRes = glob( pattern.c_str( ), globflags, NULL, &p );
-      } else {
-        gRes = glob( st.c_str( ), globflags, NULL, &p );
-      }
-    }
-
-
-  }
-
-#ifndef __APPLE__
-  if ( accErr && (gRes == GLOB_ABORTED || gRes == GLOB_NOSPACE) )
-    throw GDLException( "FILE_SEARCH: Read error: " + pathSpec );
-#else
-  if ( accErr && (gRes != 0 && p.gl_pathc > 0) ) // NOMATCH is no error
-    throw GDLException( "FILE_SEARCH: Read error: " + pathSpec );
-#endif      
-
-  struct stat64 statStruct, statlink;
-  int accessmode = 0;
-  if ( tests[0] ) accessmode = R_OK;
-  if ( tests[1] ) accessmode |= W_OK;
-  if ( tests[2] ) accessmode |= X_OK;
-
-  if ( gRes == 0 )
-    for ( SizeT f = 0; f < p.gl_pathc; ++f ) {
-      int actStat;
-      std::string actFile = p.gl_pathv[ f];
-      if ( dotest != 0 ) {
-            bool isaDir, isaSymLink;
-              actStat = filestat( actFile.c_str(), statStruct, isaDir, isaSymLink);
-        if ( tests[testregular] && // (excludes dirs, sym)
-        (S_ISREG( statStruct.st_mode ) == 0) ) continue;
-
-        if ( tests[testdir] && !isaDir ) continue;
-              if( tests[testsymlink] && !isaSymLink) continue;
-
-        if ( tests[testzero] &&
-        (statStruct.st_size != 0) ) continue;
-        // now read, write, execute:
-        if ( accessmode != 0 )
-          if ( access( actFile.c_str(), accessmode ) != 0 ) continue;
-      }
-
-
-#ifndef __APPLE__
-      fileList.push_back( BeautifyPath(actFile, !mark) );
-#else
-      if ( !dir )
-        fileList.push_back(  BeautifyPath(actFile, !mark) );
-      else { // push only if dir
-        actStat = lstat64( actFile.c_str(), &statStruct );
-        if ( S_ISDIR( statStruct.st_mode ) != 0 )
-          fileList.push_back(  BeautifyPath(actFile, !mark) );
-      }
-#endif      
-    }
-  globfree( &p );
-
-  if ( st == "" && dir )
-    fileList.push_back( "" );
-}  // static void FileSearch
-#endif
-#ifdef _WIN32
-
-// the unix version (as of Oct 2017) is copied to here 
-  std::string BeautifyPath(std::string st, bool removeMark=true)
+  // Applies a function of one name to all elements of the first parameter.
+  template <class Function>
+  static BaseGDL* ForEachName(EnvT* e, Function function)
   {
-    //removes series of "//", "/./" and "/.." and adjust path accordingly.
-     if ( st.length( ) > 0 ) {
-      size_t pp;
-      pp=0;
-      do {
-        pp=st.find( "/./");
-        if (pp!=string::npos) { st.erase(pp, 2);}
-      } while (pp!=string::npos);
-      pp=0;
-      do {
-        pp=st.find( "//");
-        if (pp!=string::npos) { st.erase(pp, 1);}
-      } while (pp!=string::npos);
-      //Last "/.."
-      pp=st.rfind( "/.."); //remove and back if last
-      if (pp!=string::npos && pp==st.size()-3) {
-        //erase from previous "/" to pp+3. Unless there is no previous "/"!
-        size_t prevdir = st.rfind("/",pp-1);
-        if (prevdir != string::npos) {st.erase(prevdir, pp+3-prevdir);}
-      }
-      //Last "/."
-      pp=st.rfind( "/."); //remove if last
-      if (pp!=string::npos && pp==st.size()-2) st.erase(pp);
-      //Last "/" if removeMark is true
-      if (removeMark) {
-        pp=st.rfind( "/"); //remove and back if last
-        if (pp!=string::npos && pp==st.size()-1) st.erase(pp);
-      }
-      // other places for "/..": between directories
-      pp=0;
-      do {
-        pp=st.find( "/../");
-        if (pp!=string::npos) {
-          //erase from previous "/" to pp+3. Unless there is no previous "/"!
-          size_t prevdir = st.rfind("/",pp-1);
-          if (prevdir != string::npos) {st.erase(prevdir, pp+3-prevdir);}
-          else break; //what should I do?
-        }
-      } while (pp!=string::npos);
-      //First "./" 
-      pp=st.find( "./"); //remove if first
-      if (pp==0) st.erase(pp,2);
-    }
-  return st;
+    const DStringGDL& names = StringPar(e, 0);
+    auto result = std::make_unique<DStringGDL>(names.Dim(), BaseGDL::NOZERO);
+    for (SizeT i = 0; i < names.N_Elements(); ++i) (*result)[i] = function(names[i]);
+    return result.release();
   }
-
-#endif
-
-
-static string Dirname( const string& in, bool mark_dir=false ) {
-#if defined (_WIN32) && !defined(__CYGWIN__)
-    char path_sep = '\\';
-    char path_sep_diffos = '/';
-#else
-    char path_sep = '/';
-    char path_sep_diffos = '\\';
-#endif
-
-    char buf[ PATH_MAX+1];
-    strncpy( buf, in.c_str(), PATH_MAX+1 );
-    std::replace( buf, buf+in.length(), path_sep_diffos, path_sep ); // replace separators in input
-    string dname = dirname( buf );                                   // strip filename if present
-
-    while( !dname.empty() && (dname.back() == path_sep) ) {          // strip trailing separator(s)
-        dname.pop_back();
-    }
-
-    if( mark_dir ) dname.push_back( path_sep );                      // append separator if requested
-
-    return dname;
-}
-
-
-  
-  
-//     modifications        : 2014, 2015 by Greg Jung
-static void PathSearch( FileListT& fileList,  const DString& pathSpec,
-    bool noexpand_path=false,
-        bool recursive=false, bool accErr=false, bool mark=false,
-        bool quote=false, 
-        bool match_dot=false,
-        bool  forceAbsPath=true,
-        bool fold_case=false,
-        bool onlyDir=false,   bool *tests = NULL)
-{               
-    string dir = pathSpec;
-    size_t dlen = dir.length();
-
-
-    if( forceAbsPath ) {
-        if( dlen > 0) {
-          if( dir[0] == '.' ) {
-            if(dlen == 1) dir = GetCWD();
-            else if (dir[1] == '/') dir = GetCWD() + dir.substr(1);
-        #ifdef _WIN32
-            else if (dir[1] == '\\') dir = GetCWD() + dir.substr(1);
-        #endif
-            else if (dlen >= 2 && dir[1] =='.') {
-                if( dlen == 2) dir = Dirname(GetCWD());
-                else if (dir[2] == '/') dir = Dirname(GetCWD()) + dir.substr(2);
-            #ifdef _WIN32
-                else if (dir[2] == '\\') dir = Dirname(GetCWD()) + dir.substr(2);               
-            #endif
-                }   // (dlen >= 2 && dir[1]='.')
-            }   // dir[0] == '.'
-        }   // dlen > 0
-        if ( dir.substr(0,2) == "./")
-            dir = GetCWD() + dir.substr(1);
-        else
-        if( dir.substr(0,3) == "../") {
-            char actualpath [PATH_MAX+1];
-            char *ptr;
-            ptr = realpath("../", actualpath);
-#ifdef _WIN32
-                if (lib::posixpaths) for(int i=0;ptr[i] != 0;i++) if(ptr[i] == '\\') ptr[i] = '/';
-#endif          
-            dir = string(ptr) + dir.substr(2);
-            }
-        }       // forceAbsPath
-    size_t pp =  dir.rfind( " ");
-    if (pp!=string::npos && pp== dir.size()-1)  dir.erase(pp);
-    
-//      if(trace_me) std::cout << "PathSearch, dir=" << dir ;   
-// always expanding tilde in same manner, WIN32 or not, ignoring "noexpand"
-    if( dir[0] == '~') {
-        char* homeDir = getenv( "HOME");
-        if( homeDir == NULL) homeDir = getenv("HOMEPATH");
-
-        if( homeDir != NULL) {
-//                dir = string( homeDir) + "/" + dir.substr(1);
-            if(dlen == 1) dir = string( homeDir);
-            else if (dir[1] == '/') dir = string( homeDir) + dir.substr(1);
-        #ifdef _WIN32
-                else if (dir[1] == '\\') dir = string( homeDir) + dir.substr(1);
-              size_t pp;  // This is to make path names uniform w.r.t. Unix
-                        //           and compliant with posix shell.
-              pp=0;
-                if (lib::posixpaths) for(;;)
-                {
-                pp=dir.find( "\\",pp);
-                if (pp==string::npos) break;
-                dir[pp]='/';
-              }
-        #endif
-        }
-    } // dir[0] == '~'
-#ifndef _WIN32
-    if( fold_case)
-      dir = BeautifyPath(makeInsensitive(dir));
-    else
-      dir = BeautifyPath(dir);
-#endif  
-    DString dirsearch = "";
-
-// Look for the last dir-separator at end of string.  i.e. file_search('/d/bld/gdl*')
-    char PS0 = '/';
-    char PS1 = '/';
-    // win32 could be either PathSeparator, or both:
-    #ifdef _WIN32
-    PS1 =  '\\';
-    #endif
-    int dirsep=-1;
-    int lenpath = dir.length();
-    int ii=0;
-    do {
-        if((dir[ii] == PS0) || (dir[ii] == PS1)) dirsep=ii;
-       } while( ii++ < lenpath );
-    if(dirsep == -1) {
-        dir = ".";
-        dirsearch = pathSpec;
-        }
-    else if( dirsep != lenpath) {
-        struct stat64    statStruct;
-        int dirStat = lstat64( dir.c_str(), &statStruct);
-//        if(trace_me) cout << " <1>PathSearch:"<<  "quicky "
-//                << pathSpec <<" -simple? "<< dirStat<<" dir="<<dir<< endl ;
-        if( dirStat == 0) {
-        fileList.push_back(dir);
-        return;
-        } else {
-            dirsearch = dir.substr(dirsep+1);
-            if(dirsep >= 0) dir.resize(dirsep);
-            }
-        }
-      
-
-//  if(trace_me) std::cout << "PathSearch:"<<pathSpec <<
-//      " dir:" << dir << ",search:" <<  dirsearch  << std::endl;
-
-    PatternSearch( fileList, dir, dirsearch, false,
-      accErr,   mark,  quote,  match_dot,  forceAbsPath,fold_case,
-    onlyDir,   tests);
-//      if(trace_me) std::cout << "PathSearch: fileList.size()="
-//          << fileList.size() << std::endl;
-}
 
   BaseGDL* file_expand_path(EnvT* e)
   {
-    // always 1
-    SizeT nParam=e->NParam(1);
-
-    // accepting only strings as parameters
-    BaseGDL* p0 = e->GetParDefined(0);
-    if( p0->Type() != GDL_STRING)
-      e->Throw("String expression required in this context: " + e->GetParString(0));
-    DStringGDL* p0S = static_cast<DStringGDL*>(p0);
-
-    //will prepend CWD if reconstructed canonical pathname does not start with '/'
-    char* cwd;
-    char buff[PATH_MAX + 1];
-    cwd = getcwd(buff, PATH_MAX + 1);
-
-    SizeT nPath = p0S->N_Elements();
-
-    DStringGDL* res = new DStringGDL(p0S->Dim(), BaseGDL::NOZERO);
-    for( SizeT r=0; r<nPath ; ++r) {
-      string tmp=(*p0S)[r];
-      if (tmp.length()==0) { //append cwd
-        if( cwd != NULL ) (*res)[r]= string(cwd);
-        continue ; // next string
-      }
-      bool addCwd=(tmp.substr(0,1) != "/");
-      if (addCwd) {
-        tmp.insert(0,"/");
-        tmp.insert(0,cwd);
-      }
-      WordExp(tmp, false); //does not try to gooble eventual blank(s) before eventual first "~" (IDL behaviour) 
-      char *symlinkpath =const_cast<char*> (tmp.c_str());
-      char canonical_path[PATH_MAX];
-      char *fullpath=canonical_path;
-      int nok=pathcanon(symlinkpath, canonical_path, PATH_MAX);
-      if (nok) {
-        fullpath=symlinkpath;
-//        std::cerr<<"error in pathcanon()"<<std::endl;
-      }
-      (*res)[r] = string(fullpath);
-    }
-    return res;
-  }
-
-  /*
-	  Result = FILE_SEARCH(Path_Specification) (Standard)
-	  or for recursive searching,
-	  Result = FILE_SEARCH(Dir_Specification, Recur_Pattern)
-	  Standard: When called with a single Path_Specification argument, FILE_SEARCH returns 
-	  all files that match that specification. This is the same operation, sometimes 
-	  referred to as file globbing, performed by most operating system command interpreters
-	  when wildcard characters are used in file specifications.
-	  Recursive: When called with two arguments, FILE_SEARCH performs recursive searching 
-	  of directory hierarchies. In a recursive search, FILE_SEARCH looks recursively for 
-	  any and all subdirectories in the file hierarchy rooted at the Dir_Specification argument.
-	  Within each of these subdirectories, it returns the names of all files that match the 
-	  pattern in the Recur_Pattern argument. 
-	  This operation is similar to that performed by the UNIX find(1) command.
-	  NOTE: in order to avoid infinite reference loops,
-	  IDL policy states that symlinks are not followed.
-	  symlnk references should therefore be returned as found, without resolution, and
-	  can be processed by the FILE_READLINK function.
-	  NOTE: Contrary to above documented intention, acutal IDL behavior is that
-	  when called with two arguments the Dir_specification argument could itself be a pattern-search;
-	  hence the dance below where, for Nparam > 1, first duty is to search on the 1st parameter for directories.
-  //     modifications        : 2014, 2015 by Greg Jung
-   */
-  
-  // NOTE: FILE_SEARCH replaces FINDFILE obsoleted in IDL 5.5, but must be supported
-  // FINDFILE is a FILE_SEARCH but with only one option: COUNT
-  BaseGDL* file_search(EnvT* e) {
-
-	enum {
-	  testregular = 3, testdir, testzero, testsymlink
-	};
-
-	bool tests[NTEST_SEARCH];
-	for (SizeT i = 0; i < NTEST_SEARCH; i++) tests[i] = false;
-	// keywords
-	bool tilde = true;
-	bool fold_case = false;
-	bool environment = true;
-	bool noexpand_path = false;
-	bool accErr = false;
-	bool mark = false;
-	bool noSort = false;
-	bool quote = false;
-	bool match_dot = false;
-	bool match_all_dot = false;
-	bool forceAbsPath = false;
-
-	// common with FINDFILE
-	static int countIx = e->KeywordIx("COUNT");
-	bool countKW = e->KeywordPresent(countIx);
-    bool isFindFile=(e->GetProName() == "FINDFILE");
-
-    if (!isFindFile) {
-	static int TEST_READIx = e->KeywordIx("TEST_READ");
-	static int TEST_WRITEIx = e->KeywordIx("TEST_WRITE");
-	static int TEST_EXECUTABLEIx = e->KeywordIx("TEST_EXECUTABLE");
-	static int TEST_REGULARIx = e->KeywordIx("TEST_REGULAR");
-	static int TEST_DIRECTORYIx = e->KeywordIx("TEST_DIRECTORY");
-	static int TEST_ZERO_LENGTHIx = e->KeywordIx("TEST_ZERO_LENGTH");
-	static int TEST_SYMLINKIx = e->KeywordIx("TEST_SYMLINK");
-	static int REGULARIx = e->KeywordIx("REGULAR");
-	static int DIRECTORYIx = e->KeywordIx("DIRECTORY");
-	static int ZERO_LENGTHIx = e->KeywordIx("ZERO_LENGTH");
-	static int SYMLINKIx = e->KeywordIx("SYMLINK");
-	const int test_kwIx[] = {
-	  TEST_READIx, TEST_WRITEIx, TEST_EXECUTABLEIx,
-	  TEST_REGULARIx, TEST_DIRECTORYIx, TEST_ZERO_LENGTHIx,
-	  TEST_SYMLINKIx
-	};
-
-	for (SizeT i = 0; i < NTEST_SEARCH; i++) {
-	  if (e->KeywordPresent(test_kwIx[i])) tests[i] = e->KeywordSet(test_kwIx[i]);
-	  else tests[i] = false;
-	}
-
-	// extra options for convenience:
-	if (e->KeywordSet(DIRECTORYIx)) tests[testdir] = true;
-	if (e->KeywordSet(SYMLINKIx)) tests[testsymlink] = true;
-	if (e->KeywordSet(REGULARIx)) tests[testregular] = true;
-	if (e->KeywordSet(ZERO_LENGTHIx)) tests[testzero] = true;
-
-	// next three have default behaviour
-	static int tildeIx = e->KeywordIx("EXPAND_TILDE");
-	bool tildeKW = e->KeywordPresent(tildeIx);
-	if (tildeKW) tilde = e->KeywordSet(tildeIx);
-
-	static int environmentIx = e->KeywordIx("EXPAND_ENVIRONMENT");
-	bool environmentKW = e->KeywordPresent(environmentIx);
-	if (environmentKW) {
-	  bool Set = e->KeywordSet(environmentIx);
-	  if (Set) {
-		environment = true;
-	  } else environment = false;
-	}
-
-	noexpand_path = !environment;
-
-	static int fold_caseIx = e->KeywordIx("FOLD_CASE");
-	bool fold_caseKW = e->KeywordPresent(fold_caseIx);
-	if (fold_caseKW) fold_case = e->KeywordSet(fold_caseIx);
-
-
-	static int accerrIx = e->KeywordIx("ISSUE_ACCESS_ERROR");
-	accErr = e->KeywordSet(accerrIx);
-
-	static int markIx = e->KeywordIx("MARK_DIRECTORY");
-	mark = e->KeywordSet(markIx);
-
-	static int nosortIx = e->KeywordIx("NOSORT");
-	noSort = e->KeywordSet(nosortIx);
-
-	static int quoteIx = e->KeywordIx("QUOTE");
-	quote = e->KeywordSet(quoteIx);
-
-	static int match_dotIx = e->KeywordIx("MATCH_INITIAL_DOT");
-	match_dot = e->KeywordSet(match_dotIx);
-
-	static int match_all_dotIx = e->KeywordIx("MATCH_ALL_INITIAL_DOT");
-	match_all_dot = e->KeywordSet(match_all_dotIx);
-
-	static int fully_qualified_pathIx = e->KeywordIx("FULLY_QUALIFY_PATH");
-	forceAbsPath = e->KeywordSet(fully_qualified_pathIx);
-
-	if (match_all_dot)
-	  Warning("FILE_SEARCH: MATCH_ALL_INITIAL_DOT keyword ignored (not supported).");
-
-    } else {
-#ifndef _WIN32
-      //Under Windows, FINDFILE appends a "\" character to the end of the returned file name if the file is a directory.
-      mark=true;
-#endif
-    }
-	// SYNTAX:
-	//  Result = FILE_SEARCH(Path_Specification)
-	//      or for recursive searching,
-	//  Result = FILE_SEARCH(Dir_Specification, Recur_Pattern)
-	SizeT nParam = e->NParam(); // 0 -> "*"
-
-	DStringGDL* pathSpec;
-	SizeT nPath = 0;
-	bool recursive_dirsearch = true;
-	bool leading_nullst = true;
-	DString Pattern = "";
-	if (nParam > 0) {
-	  BaseGDL* p0 = e->GetParDefined(0);
-	  pathSpec = dynamic_cast<DStringGDL*> (p0);
-	  if (pathSpec == NULL)
-		e->Throw("String expression required in this context.");
-
-	  nPath = pathSpec->N_Elements();
-	  leading_nullst = ((*pathSpec)[0] == "");
-	  if (leading_nullst) Pattern = "*";
-	  // Path_Specification A scalar or array variable of string type, containing file paths to match.
-	  // If Path_Specification is not supplied, or if it is supplied as an empty string, 
-	  // FILE_SEARCH uses a default pattern of '*', which matches all files in the current directory       
-	  if (nParam > 1) {
-		e->AssureScalarPar< DStringGDL>(1, Pattern);
-		// Dir_Specification A scalar or array variable of string type, containing directory paths
-		// within which FILE_SEARCH will perform recursive searching for files matching the 
-		// Recur_Pattern argument. FILE_SEARCH examines Dir_Specification, and any directory found below it,
-		// and returns the paths of any files in those directories that match Recur_Pattern.
-		// 'If Dir_Specification is supplied as an empty string, FILE_SEARCH searches the current directory.'
-		if ((nPath == 1) && leading_nullst) recursive_dirsearch = false;
-	  }
-	}
-
-	bool onlyDir = nParam > 1;
-
-	FileListT fileList;
-
-	DLong count;
-#ifndef _WIN32
-	// The alternative can be used in Linux, also. 
-	// replace above with #if 0 to unify methods.
-	//  Differences? please notify me (GVJ)
-	//#if 0
-	if (nPath == 0)
-	  FileSearch(fileList, "",
-	  environment, tilde,
-	  accErr, mark, noSort, quote,
-	  match_dot, forceAbsPath, fold_case,
-	  onlyDir, tests);
-	else
-	  if (!recursive_dirsearch) fileList.push_back(string("./"));
-	else // it appears glob is incapable of returning a symlink.!
-	  for (SizeT f = 0; f < nPath; ++f)
-		FileSearch(fileList, (*pathSpec)[f],
-		environment, tilde,
-		accErr, mark, noSort, quote,
-		match_dot, forceAbsPath, fold_case,
-		onlyDir, tests);
-#else
-	//       if(trace_me) std::cout << "file_search: nPath=" << nPath <<" nParam="
-	//           << nParam << std::endl;
-	if (nPath == 0 or (leading_nullst and nParam == 1))
-	  //      PathSearch(  fileList, "./*",   true, false,
-	  PatternSearch(fileList, "./", "*", false,
-	  accErr, mark, quote, match_dot, forceAbsPath, fold_case,
-	  onlyDir, tests);
-	else if (!recursive_dirsearch) fileList.push_back(string("./"));
-	else
-	  for (SizeT f = 0; f < nPath; ++f) {
-		PathSearch(fileList, (*pathSpec)[f], true, false,
-		  //      PatternSearch(  fileList, "", (*pathSpec)[f],  false,
-		  accErr, mark, quote, match_dot, forceAbsPath, fold_case,
-		  onlyDir, tests);
-	  }
-#endif
-	onlyDir = false;
-	count = fileList.size();
-
-
-	FileListT fileOut;
-	for (SizeT f = 0; f < count; ++f) {
-	  if (nParam > 1)
-		PatternSearch(fileOut, fileList[f], Pattern, recursive_dirsearch,
-		accErr, mark, quote,
-		match_dot, forceAbsPath, fold_case,
-		onlyDir, tests);
-	  else
-		fileOut.push_back(fileList[f]);
-	}
-
-	DLong pCount = fileOut.size();
-
-    //special trick for findfile returning a single directory: list contents
-    if (isFindFile && pCount == 1) {
-      struct stat64 statStruct;
-      bool isaDir, isaSymLink;
-      int actStat = filestat(fileList[0].c_str(), statStruct, isaDir, isaSymLink);
-      if (actStat == 0 && isaDir) {
-        DIR* dir = opendir(fileList[0].c_str());
-        if (dir != NULL) {
-          pCount = 0;
-          struct dirent* entry;
-          fileOut.clear();
-          while ((entry = readdir(dir)) != NULL) {
-            //avoid copying twice in a string, first in entryStr, then in fileOut //small speedup?
-//            DString entryStr( entry->d_name);
-//            if( entryStr == "." || entryStr == "..") continue;
-//            pCount++;
-//            fileOut.push_back(entryStr);
-            char* name=entry->d_name; //note d_name is supposedly 256 chars max, but this is not really true..
-            size_t len=strlen(name);
-            if ((len==1 && (strncmp(name,".",1)==0)) || (len==2 && (strncmp(name,"..",2)==0) ))  continue;
-            pCount++;
-            fileOut.push_back(name);
-          }
-        }
-        closedir(dir);
-      }
-    }
-    
-	if (countKW)
-	  e->SetKW(countIx, new DLongGDL(pCount));
-
-	if (pCount == 0) {
-	  return new DStringGDL("");
-	}
-	//bad idea:
-	//    if (nParam > 2) { // provision for a third parameter = filecount return.
-	//      e->AssureGlobalPar(2);
-	//      e->SetPar(2, new DLongGDL(pCount));
-	//    } // use this only for interactive sessions: not an IDL feature.
-
-
-
-	if (!noSort)
-	  sort(fileOut.begin(), fileOut.end());
-
-	// fileOut -> res
-	DStringGDL* res = new DStringGDL(dimension(pCount), BaseGDL::NOZERO);
-	for (SizeT r = 0; r < pCount; ++r)
-	  (*res)[r] = fileOut[ r];
-
-	return res;
+    e->NParam(1);
+    // As in IDL, '~' is an ordinary name here: "~/a" is "<current directory>/~/a".
+    gdlpath::Syntax syntax;
+    syntax.tilde = false;
+    return ForEachName(e, [&](const string& name) { return gdlpath::Absolute(Pattern(name, syntax).First()); });
   }
 
   BaseGDL* file_basename( EnvT* e)
   {
+    string suffix;
+    if (e->NParam(1) == 2) {
+      const DStringGDL& p1S = StringPar(e, 1);
+      if (p1S.N_Elements() != 1)
+        e->Throw(" Expression must be a scalar or 1 element array in this context: " + e->GetParString(1));
+      suffix = p1S[0];
+    }
+    static int fold_caseIx = e->KeywordIx( "FOLD_CASE");
+    const bool foldCase = KeywordOr(e, fold_caseIx, gdlpath::foldCaseByDefault);
+    if (foldCase) StrUpCaseInplace(suffix);
 
-    SizeT nParams=e->NParam( 1);
-
-    // accepting only strings as parameters
-    BaseGDL* p0 = e->GetParDefined(0);
-    if( p0->Type() != GDL_STRING)
-      e->Throw("String expression required in this context: " + e->GetParString(0));
-    DStringGDL* p0S = static_cast<DStringGDL*>(p0);
-
-    BaseGDL* p1;
-    DStringGDL* p1S;
-    bool DoRemoveSuffix = false;
-
-    if (nParams == 2) {
-      // shall we remove a suffix ?
-      p1 = e->GetPar(1);
-      if( p1 == NULL || p1->Type() != GDL_STRING)
-    e->Throw("String expression required in this context: " + e->GetParString(1));
-      p1S = static_cast<DStringGDL*>(p1);
-      if (p1S->N_Elements() == 1) {
-    if ((*p1S)[0].length() >0) DoRemoveSuffix=true;
+    return ForEachName(e, [&](const string& name) {
+      string base = gdlpath::Basename(name);
+      if (base.size() > suffix.size()) { // a suffix equal to the whole name stays
+        string end = base.substr(base.size() - suffix.size());
+        if (foldCase) StrUpCaseInplace(end);
+        if (end == suffix) base.resize(base.size() - suffix.size());
       }
-      if (p1S->N_Elements() > 1) 
-    e->Throw(" Expression must be a scalar or 1 element array in this context: " + e->GetParString(1));
-    }
-    
-    dimension resDim;
-    resDim=p0S->Dim();
-    DStringGDL* res = new DStringGDL(resDim, BaseGDL::NOZERO);
-
-    for (SizeT i = 0; i < p0S->N_Elements(); i++) {
-
-      const string& tmp=(*p0S)[i];
-      if (tmp.length() > 0) {
-
-#ifdef _WIN32
-    char drive[_MAX_DRIVE];
-    char dir[_MAX_DIR];
-    char fname[_MAX_FNAME];
-    char ext[_MAX_EXT];
-
-    _splitpath( tmp.c_str(),drive,dir,fname,ext);
-    string bname = string(fname)+ext;
-#else
-    char buf[ PATH_MAX+1];
-    strncpy(buf, tmp.c_str(), PATH_MAX+1);
-    string bname = basename(buf);
-#endif
-
-    (*res)[i] = bname;
-      } 
-      else
-      (*res)[i]="";
-    }
-
-    // managing suffixe
-    if (DoRemoveSuffix) {
-      
-      string suffixe=(*p1S)[0];
-      int suffLength=(*p1S)[0].length();
-      
-      static int fold_caseIx = e->KeywordIx( "FOLD_CASE");
-      bool fold_case = e->KeywordSet( fold_caseIx);
-      
-      if (fold_case) suffixe=StrUpCase(suffixe);
-
-      //cout << "suffixe :"<< suffixe << endl;
-
-      
-      string tmp1, fin_tmp;
-      for (SizeT i = 0; i < p0S->N_Elements(); i++) {
-    tmp1=(*res)[i];
-    
-    // Strickly greater : if equal, we keep it !
-    if (tmp1.length() > suffLength) {
-      fin_tmp=tmp1.substr(tmp1.length()-suffLength);
-      
-      if (fold_case) fin_tmp=StrUpCase(fin_tmp);
-          if (fin_tmp.compare(suffixe) == 0) 
-        (*res)[i]=tmp1.substr(0,tmp1.length()-suffLength);
-      }       
-    }
-      
-    }
-
-    return res;
+      return base;
+    });
   }
-
 
   BaseGDL* file_dirname( EnvT* e)
   {
-    // accepting only strings as parameters
-    BaseGDL* p0 = e->GetParDefined(0);
-    if( p0->Type() != GDL_STRING)
-      e->Throw("String expression required in this context: " + e->GetParString(0));
-    DStringGDL* p0S = static_cast<DStringGDL*>(p0);
-    bool mark_dir;
-    dimension resDim;
-    resDim=p0S->Dim();
-    DStringGDL* res = new DStringGDL(resDim, BaseGDL::NOZERO);
-
-    static int mark_dirIx   =   e->KeywordIx("MARK_DIRECTORY");
-    mark_dir    = e->KeywordSet(mark_dirIx);// mark_dir = add a "/" at end of result.
-    for (SizeT i = 0; i < p0S->N_Elements(); i++) {
-      const string& tmp = (*p0S)[i];
-         (*res)[i] = Dirname(tmp, mark_dir); 
-    }
-    return res;
-
+    e->NParam(1);
+    static int mark_dirIx = e->KeywordIx("MARK_DIRECTORY");
+    const bool mark = e->KeywordSet(mark_dirIx);
+    return ForEachName(e, [&](const string& name) {
+      const string directory = gdlpath::Dirname(name);
+      return mark ? gdlpath::Join(directory, "") : directory;
+    });
   }
+
+  BaseGDL* routine_dir_fun( EnvT* e)
+  {
+    const string file = e->Interpreter()->CallStack().back()->GetFilename();
+    return new DStringGDL(gdlpath::Join(gdlpath::Dirname(file), ""));
+  }
+
+  // ------------------------------------------------------------------------
+  // Information about files
 
   BaseGDL* file_same( EnvT* e)
   {
-    // assuring right number of parameters
-    SizeT nParam=e->NParam(2); 
+    e->NParam(2);
+    const DStringGDL& p0S = StringPar(e, 0);
+    const DStringGDL& p1S = StringPar(e, 1);
+    for (const DStringGDL* names : {&p0S, &p1S})
+      for (SizeT i = 0; i < names->N_Elements(); ++i)
+        if ((*names)[i].empty()) e->Throw("The file name is empty");
 
-    // accepting only strings as parameters
-    BaseGDL* p0 = e->GetParDefined(0);
-    DStringGDL* p0S = dynamic_cast<DStringGDL*>(p0);
-    if (p0S == NULL) e->Throw("String expression required in this context: " + e->GetParString(0));
+    static int noexpand_pathIx = e->KeywordIx("NOEXPAND_PATH");
+    const bool expand = !e->KeywordSet(noexpand_pathIx);
+    const auto file = [&](const DStringGDL& names, SizeT i) {
+      return FileName(names[names.Rank() == 0 ? 0 : i], expand);
+    };
 
-    BaseGDL* p1 = e->GetParDefined(1);
-    DStringGDL* p1S = dynamic_cast<DStringGDL*>(p1);
-    if (p1S == NULL) e->Throw("String expression required in this context: " + e->GetParString(1));
-
-    // no empty strings accepted
-    {
-      int empty = 0;
-      for (SizeT i = 0; i < p0S->N_Elements(); i++) empty += (*p0S)[i].empty();
-      for (SizeT i = 0; i < p1S->N_Elements(); i++) empty += (*p1S)[i].empty();
-      if (empty != 0) e->Throw("Null filename not allowed.");
+    const bool useFirst = p0S.Rank() == 0 || p1S.Rank() == 0 ? p0S.N_Elements() > p1S.N_Elements() :
+      p0S.N_Elements() < p1S.N_Elements();
+    auto res = std::make_unique<DByteGDL>((useFirst ? p0S : p1S).Dim());
+    for (SizeT i = 0; i < res->N_Elements(); ++i) {
+      const string file0 = file(p0S, i), file1 = file(p1S, i);
+      std::error_code ignored;
+      // Identical names are the same file even if it does not exist.
+      (*res)[i] = file0 == file1 || fs::equivalent(gdlpath::ToPath(file0), gdlpath::ToPath(file1), ignored);
     }
-
-    // allocating memory for the comparison result
-    DByteGDL* res;
-    {
-      dimension resDim;
-      if (p0S->Rank() == 0 || p1S->Rank() == 0) {
-        resDim = (p0S->N_Elements() > p1S->N_Elements() ? p0S : p1S)->Dim(); 
-      } else {
-        resDim = (p0S->N_Elements() < p1S->N_Elements() ? p0S : p1S)->Dim(); 
-      }
-      res = new DByteGDL(resDim); // zero
-    }
-
-    // comparison loop
-    for (SizeT i = 0; i < res->N_Elements(); i++)
-      {
-    // deciding which filename to compare
-    SizeT p0idx = p0S->Rank() == 0 ? 0 : i;
-    SizeT p1idx = p1S->Rank() == 0 ? 0 : i;
-
-    // checking for lexically identical paths
-    if ((*p0S)[p0idx].compare((*p1S)[p1idx]) == 0)
-      {
-        (*res)[i] = 1;
-        continue;
-      }
-
-    // expanding if needed (tilde, shell variables, etc)
-    const char *file0, *file1;
-    string tmp0, tmp1;
-    static int noexpand_pathIx=e->KeywordIx("NOEXPAND_PATH");
-    if (!e->KeywordSet(noexpand_pathIx)) 
-      {
-        tmp0 = (*p0S)[p0idx];
-        WordExp(tmp0);
-        tmp1 = (*p1S)[p1idx];
-        WordExp(tmp1);
-        // checking again for lexically identical paths (e.g. ~/ and $HOME)
-        if (tmp0.compare(tmp1) == 0)
-          {
-        (*res)[i] = 1;
-        continue;
-          }
-        file0 = tmp0.c_str();
-        file1 = tmp1.c_str();
-      }
-    else
-      {
-        file0 = (*p0S)[p0idx].c_str();
-        file1 = (*p1S)[p1idx].c_str();
-      }
-
-    // checking for the same inode/device numbers
-    struct stat64 statStruct;
-    dev_t file0dev;
-    ino_t file0ino;    
-    int ret = stat64(file0, &statStruct);
-    if (ret != 0) continue;
-    file0dev = statStruct.st_dev;
-    file0ino = statStruct.st_ino;
-    ret = stat64(file1, &statStruct);
-    if (ret != 0) continue;
-    (*res)[i] = (file0dev == statStruct.st_dev && file0ino == statStruct.st_ino);
-
-      }
-
-    return res;
-
+    return res.release();
   }
+
   BaseGDL* file_test( EnvT* e)
   {
-    SizeT nParam=e->NParam( 1); 
-    
-    BaseGDL* p0 = e->GetParDefined( 0);
+    e->NParam(1);
+    const DStringGDL& p0S = StringPar(e, 0);
+    static int get_modeIx = e->KeywordIx("GET_MODE");
+    static int noexpand_pathIx = e->KeywordIx("NOEXPAND_PATH");
+    static const FileTestKeywords testKeywords = FindFileTests(e, "");
+    const bool expand = !e->KeywordSet(noexpand_pathIx);
+    const std::vector<FileTest> tests = SelectedFileTests(e, testKeywords);
 
-    DStringGDL* p0S = dynamic_cast<DStringGDL*>( p0);
-    if( p0S == NULL)
-      e->Throw( "String expression required in this context: "+
-        e->GetParString(0));
+    auto modes = std::make_unique<DLongGDL>(p0S.Dim());
+    auto res = std::make_unique<DLongGDL>(p0S.Dim());
+    for (SizeT i = 0; i < p0S.N_Elements(); ++i) {
+      const auto file = FileStatus::Get(FileName(p0S[i], expand, gdlpath::Access::test));
+      // A dangling link does not exist, except for /DANGLING_SYMLINK.
+      if (!file || (tests.empty() && file->IsDangling())) continue;
+      if (!file->IsDangling()) (*modes)[i] = file->Mode();
+      (*res)[i] = PassesAll(*file, tests);
+    }
+    // At the end: the variable for GET_MODE may be the one with the names.
+    if (e->KeywordPresent(get_modeIx)) e->SetKW(get_modeIx, modes.release());
+    return res.release();
+  }
 
-    static int directoryIx = e->KeywordIx( "DIRECTORY");
-    bool directory = e->KeywordSet( directoryIx);
+  BaseGDL* file_info( EnvT* e)
+  {
+    e->NParam(1);
+    const DStringGDL& p0S = StringPar(e, 0);
+    static int noexpand_pathIx = e->KeywordIx("NOEXPAND_PATH");
+    const bool expand = !e->KeywordSet(noexpand_pathIx);
 
-    static int executableIx = e->KeywordIx( "EXECUTABLE");
-    bool executable = e->KeywordSet( executableIx);
+    auto res = std::make_unique<DStructGDL>(FindInStructList(structList, "FILE_INFO"),
+                                            p0S.Rank() == 0 ? dimension(1) : p0S.Dim());
+    for (SizeT i = 0; i < p0S.N_Elements(); ++i) {
+      const string name = FileName(p0S[i], expand, gdlpath::Access::test);
+      const auto set = [&](const char* tag, const auto& value) {
+        *res->GetTag(res->Desc()->TagIndex(tag), i) = value;
+      };
+      set("NAME", DStringGDL(name));
+      const auto file = FileStatus::Get(name);
+      if (!file) continue;
 
-    static int readIx = e->KeywordIx( "READ");
-    bool read = e->KeywordSet( readIx);
-
-    static int writeIx = e->KeywordIx( "WRITE");
-    bool write = e->KeywordSet( writeIx);
-
-    static int zero_lengthIx = e->KeywordIx( "ZERO_LENGTH");
-    bool zero_length = e->KeywordSet( zero_lengthIx);
-
-    static int get_modeIx = e->KeywordIx( "GET_MODE");
-    bool get_mode = e->KeywordPresent( get_modeIx);
-
-    static int regularIx = e->KeywordIx( "REGULAR");
-    bool regular = e->KeywordSet( regularIx);
-
-    static int block_specialIx = e->KeywordIx( "BLOCK_SPECIAL");
-    bool block_special = e->KeywordSet( block_specialIx);
-
-    static int character_specialIx = e->KeywordIx( "CHARACTER_SPECIAL");
-    bool character_special = e->KeywordSet( character_specialIx);
-
-    static int named_pipeIx = e->KeywordIx( "NAMED_PIPE");
-    bool named_pipe = e->KeywordSet( named_pipeIx);
-
-    static int socketIx = e->KeywordIx( "SOCKET");
-    bool socket = e->KeywordSet( socketIx);
-
-    static int symlinkIx = e->KeywordIx( "SYMLINK");
-    bool symlink = e->KeywordSet( symlinkIx);
-
-    static int dSymlinkIx = e->KeywordIx( "DANGLING_SYMLINK");
-    bool dsymlink = e->KeywordSet( dSymlinkIx);
-
-    static int noexpand_pathIx = e->KeywordIx( "NOEXPAND_PATH");
-    bool noexpand_path = e->KeywordSet( noexpand_pathIx);
-
-    DLongGDL* getMode = NULL; 
-    if( get_mode)
-      {
-    getMode = new DLongGDL( p0S->Dim()); // zero
-    e->SetKW( get_modeIx, getMode);
-      }
-    
-    DLongGDL* res = new DLongGDL( p0S->Dim()); // zero
-
-    //     bool doStat = 
-    //       zero_length || get_mode || directory || 
-    //       regular || block_special || character_special || 
-    //       named_pipe || socket || symlink;
-
-    SizeT nEl = p0S->N_Elements();
-
-    for( SizeT f=0; f<nEl; ++f)
-      {
-    string actFile;
-
-    if ( !noexpand_path ) {
-      string tmp = (*p0S)[f];
-          WordExp(tmp);
-
-      // Ilia2015 : about "|" : see 2 places (file_test() and file_info()) in "file.cpp",
-      // and one place in "str.cpp" same label
-      tmp=tmp.substr(0, tmp.find("|", 0));
-
-      if( tmp.length() > 1 && tmp[ tmp.length()-1] == '/')
-        actFile = tmp.substr(0,tmp.length()-1);
-      else
-        actFile = tmp;
-        } 
-        else 
-      {
-        const string& tmp = (*p0S)[f];
-        if( tmp.length() > 1 && tmp[ tmp.length()-1] == '/')
-          actFile = tmp.substr(0,tmp.length()-1);
-        else
-          actFile = tmp;
-      }
-
-        struct stat64 statStruct, statlink;
-        bool isaDir, isaSymLink;
-        int actStat = filestat(actFile.c_str(), statStruct, isaDir, isaSymLink);
-
-    if( actStat != 0)     continue;
-
-        bool isaDanglingSymLink = false;
-        if (isaSymLink ) isaDanglingSymLink = 
-            (stat64(actFile.c_str(), &statlink) != 0);
-    //
-    //be more precise in case of symlinks --- use stat
-// to check if target exists or is a dangling symlink
-
-    if( read && access( actFile.c_str(), R_OK) != 0)  continue;
-    if( write && access( actFile.c_str(), W_OK) != 0)  continue;
-    if( zero_length && statStruct.st_size != 0)       continue;
-
-
-#ifndef _WIN32
-
-    if( executable && access( actFile.c_str(), X_OK) != 0)    continue;
-
-    if( get_mode)
-      (*getMode)[ f] = statStruct.st_mode & 
-        (S_IRWXU | S_IRWXG | S_IRWXO);
-
-    if( block_special && S_ISBLK(statStruct.st_mode) == 0)    continue;
-
-    if( character_special && S_ISCHR(statStruct.st_mode) == 0) continue;
-
-    if( named_pipe && S_ISFIFO(statStruct.st_mode) == 0)       continue;
-
-    if( socket && S_ISSOCK(statStruct.st_mode) == 0)      continue;
-
+      set("EXISTS", DByteGDL(1));
+      set("DANGLING_SYMLINK", DByteGDL(file->IsDangling()));
+      if (file->IsDangling()) continue; // the other tags are about the file that a link points to
+      set("READ", DByteGDL(file->IsReadable()));
+      set("WRITE", DByteGDL(file->IsWritable()));
+      set("EXECUTE", DByteGDL(file->IsExecutable()));
+      set("REGULAR", DByteGDL(file->Is(fs::file_type::regular)));
+      set("DIRECTORY", DByteGDL(file->Is(fs::file_type::directory)));
+      set("BLOCK_SPECIAL", DByteGDL(file->Is(fs::file_type::block)));
+      set("CHARACTER_SPECIAL", DByteGDL(file->Is(fs::file_type::character)));
+      set("NAMED_PIPE", DByteGDL(file->Is(fs::file_type::fifo)));
+      set("SOCKET", DByteGDL(file->Is(fs::file_type::socket)));
+      set("SYMLINK", DByteGDL(file->IsLink()));
+#ifdef _WIN32
+      const DWORD attributes = GetFileAttributesW(gdlpath::ToPath(name).c_str());
+      set("SETUID", DByteGDL((attributes & FILE_ATTRIBUTE_SYSTEM) != 0));
+      set("SETGID", DByteGDL((attributes & FILE_ATTRIBUTE_HIDDEN) != 0));
+      set("MODE", DLongGDL(attributes));
+#else
+      set("SETUID", DByteGDL(file->Has(fs::perms::set_uid)));
+      set("SETGID", DByteGDL(file->Has(fs::perms::set_gid)));
+      set("STICKY_BIT", DByteGDL(file->Has(fs::perms::sticky_bit)));
+      set("MODE", DLongGDL(file->Mode()));
 #endif
+      const StatBuffer info = file->Info();
+      set("ATIME", DLong64GDL(info.st_atime));
+      set("CTIME", DLong64GDL(info.st_ctime));
+      set("MTIME", DLong64GDL(info.st_mtime));
+      set("SIZE", DLong64GDL(info.st_size));
+    }
+    return res.release();
+  }
 
-    if( dsymlink && !isaDanglingSymLink )     continue;
-        if( symlink && !isaSymLink )      continue;
+  BaseGDL* file_readlink( EnvT* e)
+  {
+    e->NParam(1);
+    static int noexpand_pathIx = e->KeywordIx("NOEXPAND_PATH");
+    static int allow_nonexistIx = e->KeywordIx("ALLOW_NONEXISTENT");
+    static int allow_nonsymlinkIx = e->KeywordIx("ALLOW_NONSYMLINK");
+    const bool expand = !e->KeywordSet(noexpand_pathIx);
+    const bool allowNonexistent = e->KeywordSet(allow_nonexistIx);
+    const bool allowNonsymlink = e->KeywordSet(allow_nonsymlinkIx);
 
-    if( directory && !isaDir)      continue;
-
-    if( regular && S_ISREG(statStruct.st_mode) == 0) 
-      continue;
-
-    (*res)[ f] = 1;
-
-      }
-    return res;
+    return ForEachName(e, [&](const string& given) -> string {
+      if (given.empty()) return "";
+      const string name = FileName(given, expand);
+      std::error_code error;
+      const fs::path target = fs::read_symlink(gdlpath::ToPath(name), error);
+      if (!error) return gdlpath::ToString(target);
+      const bool allowed = gdlpath::Exists(name) ? allowNonsymlink : allowNonexistent;
+      if (!allowed) e->Throw("Unable to read the link " + name + ": " + error.message());
+      return "";
+    });
   }
 
   namespace {
@@ -2212,8 +774,7 @@ static void PathSearch( FileListT& fileList,  const DString& pathSpec,
 #endif
 
     for (SizeT i = 0; i < nEl; ++i) {
-      std::string fname = (*p0S)[i];
-      if (!noExp) WordExp(fname);
+      const std::string fname = noExp ? (*p0S)[i] : gdlpath::Expand((*p0S)[i]);
 
       auto readError = [&](const char* reason) {
         e->Throw("Error reading file: " + fname + ", " + reason);
@@ -2269,1202 +830,579 @@ static void PathSearch( FileListT& fileList,  const DString& pathSpec,
     return res.release();
   }
 
+  // ------------------------------------------------------------------------
+  // Changing files
 
-
-
-// Result = FILE_READLINK(Path [, /ALLOW_NONEXISTENT] [, /ALLOW_NONSYMLINK] [, /NOEXPAND_PATH] )
-
-  BaseGDL* file_readlink( EnvT* e)
+  void file_mkdir( EnvT* e)
   {
-    SizeT nParam=e->NParam( 1); 
-    DStringGDL* p0S = dynamic_cast<DStringGDL*>(e->GetParDefined(0));
-    if( p0S == NULL)
-      e->Throw( "String expression required in this context: "+e->GetParString(0));
-      
-    static int noexpand_pathIx = e->KeywordIx( "NOEXPAND_PATH");
-    bool noexpand_path = e->KeywordSet(noexpand_pathIx);
-    static int allow_nonexistIx = e->KeywordIx( "ALLOW_NONEXISTENT");
-    bool allow_nonexist = e->KeywordSet(allow_nonexistIx);
-    static int allow_nonsymlinkIx = e->KeywordIx( "ALLOW_NONSYMLINK");
-    bool allow_nonsymlink = e->KeywordSet(allow_nonsymlinkIx);
-    
-    SizeT nPath = p0S->N_Elements();
+    const SizeT nParam = e->NParam(1);
+    static int noexpand_pathIx = e->KeywordIx("NOEXPAND_PATH");
+    const bool expand = !e->KeywordSet(noexpand_pathIx);
+    for (SizeT p = 0; p < nParam; ++p) {
+      const DStringGDL& names = StringPar(e, p);
+      for (SizeT i = 0; i < names.N_Elements(); ++i) {
+        const string name = gdlpath::TrimSeparators(FileName(names[i], expand, gdlpath::Access::write));
+        std::error_code error;
+        fs::create_directories(gdlpath::ToPath(name), error);
+        if (!error && !gdlpath::IsDirectory(name)) error = std::make_error_code(std::errc::file_exists);
+        if (error) e->Throw("Unable to create the directory " + name + ": " + error.message());
+      }
+    }
+  }
 
-    DStringGDL* res = new DStringGDL(p0S->Dim(), BaseGDL::NOZERO);
+  namespace {
 
+    // Calls a function for directory and then for those below it. Links are not followed.
+    template <typename Function>
+    void ForEachDirectory(const string& directory, const Function& function)
     {
+      if (!IsRealDirectory(directory)) return;
+      function(gdlpath::ToPath(directory));
+      std::error_code error;
+      fs::directory_iterator entry(gdlpath::ToPath(directory), error);
+      for (const fs::directory_iterator end; !error && entry != end; entry.increment(error))
+        if (!gdlpath::onWindows || gdlpath::EntryName(*entry))
+          ForEachDirectory(gdlpath::ToString(entry->path()), function);
+    }
 
-      for( SizeT r=0; r<nPath ; ++r) {
-        string tmp=(*p0S)[r];
+    // Removes a file, or a directory with the files in it, but nothing that a link points to.
+    void RemoveTree(const string& name, std::error_code& error)
+    {
+      const fs::path path = gdlpath::ToPath(name);
+#ifdef _WIN32
+      // fs::remove_all() of MinGW follows links, see also gdlpath::IsLink()
+      if (IsRealDirectory(name)) {
+        fs::directory_iterator entry(path, error);
+        for (const fs::directory_iterator end; !error && entry != end; entry.increment(error)) {
+          if (gdlpath::onWindows && !gdlpath::EntryName(*entry)) {
+            error = std::make_error_code(std::errc::illegal_byte_sequence);
+            return;
+          }
+          RemoveTree(gdlpath::ToString(entry->path()), error);
+          if (error) return;
+        }
+        if (error) return;
+      }
+      fs::remove(path, error);
+#else
+      fs::remove_all(path, error);
+#endif
+    }
 
-        if (tmp.length() == 0) {
-          (*res)[r]=""; //( errors are not managed ...)
+    enum class Operation { copy, move, hardLink, symbolicLink, remove };
+
+    FileListT SourceFiles(EnvT* e, const string& given, bool expand, Operation operation)
+    {
+      const bool removes = operation == Operation::move || operation == Operation::remove;
+      if (expand) {
+        // FILE_COPY searches its sources like FILE_SEARCH without /QUOTE.
+        // A directory called ".." is not removed, see CheckRemovable.
+        FileListT files = gdlpath::ExpandAll(given, operation != Operation::copy, removes);
+        if (files.empty()) e->Throw("No file matches " + given);
+        for (string& file : files) file = gdlpath::Clean(file);
+        return files;
+      }
+      if (operation == Operation::symbolicLink) return {given};
+      // With /NOEXPAND_PATH, "name/" requires a directory. To remove it, a link to one is not enough.
+      const string name = gdlpath::TrimSeparators(given);
+      if (operation == Operation::copy && name != given && gdlpath::IsDirectory(name) && !IsRealDirectory(name))
+        return {given}; // the directory that the link points to, also with /COPY_SYMLINK
+      const bool isDirectory = removes ? IsRealDirectory(name) : gdlpath::IsDirectory(name);
+      if (name != given && gdlpath::Exists(name) && !isDirectory)
+        e->Throw(given + " is not a directory, remove the separator at the end");
+      return {name};
+    }
+
+    // Removing "link/." would remove the files in the directory that the link points to, and
+    // "$DIR/" is the root directory if DIR is not set.
+    void CheckRemovable(EnvT* e, const string& name)
+    {
+      const string last = gdlpath::Basename(name);
+      if (last == "." || last == "..")
+        e->Throw("Unable to remove " + name + ", use the real name of the directory");
+      if (!IsRealDirectory(name)) return; // a link to the root directory can be removed
+      const fs::path path = gdlpath::ToPath(name);
+      std::error_code ignored;
+      // "/" or "C:\", and also "\\host\share": it is its own parent
+      if (!path.has_relative_path() || fs::equivalent(path, path / "..", ignored))
+        e->Throw("Unable to remove " + name + ", this is a root directory");
+    }
+
+  } // namespace
+
+  void file_delete( EnvT* e)
+  {
+    const SizeT nParam = e->NParam(1);
+    static int noexpand_pathIx = e->KeywordIx("NOEXPAND_PATH");
+    static int noexistokIx = e->KeywordIx("ALLOW_NONEXISTENT");
+    static int recursiveIx = e->KeywordIx("RECURSIVE");
+    static int quietIx = e->KeywordIx("QUIET");
+    static int verboseIx = e->KeywordIx("VERBOSE");
+    const bool expand = !e->KeywordSet(noexpand_pathIx);
+    const bool allowNonexistent = e->KeywordSet(noexistokIx);
+    const bool recursive = e->KeywordSet(recursiveIx);
+    const bool quiet = e->KeywordSet(quietIx);
+    const bool verbose = e->KeywordSet(verboseIx);
+
+    for (SizeT p = 0; p < nParam; ++p) {
+      const DStringGDL& names = StringPar(e, p);
+      for (SizeT i = 0; i < names.N_Elements(); ++i) try {
+        // A name with wildcards stands for the first match, never for more than one file.
+        const string name = SourceFiles(e, names[i], expand, Operation::remove).front();
+        CheckRemovable(e, name);
+        const fs::path path = gdlpath::ToPath(name);
+        const bool isDirectory = IsRealDirectory(name);
+
+        std::error_code error;
+        if (!gdlpath::Exists(name)) {
+          if (allowNonexistent) continue;
+          error = std::make_error_code(std::errc::no_such_file_or_directory);
+        } else if (recursive) {
+          RemoveTree(name, error);
         } else {
-        if( !noexpand_path) WordExp(tmp);
-        struct stat64 statStruct;
-        int actStat = lstat64(tmp.c_str(), &statStruct);
-        if(actStat != 0) {
-	  if(!allow_nonexist) e->Throw(" Link path does not exist "+tmp);
-	  (*res)[r]=""; 
-	  continue;
+          fs::remove(path, error);
         }
+        if (error) e->Throw("Unable to delete " + name + ": " + error.message());
+        if (verbose && !quiet)
+          Message(string("FILE_DELETE: Removed ") + (isDirectory ? "directory: " : "file: ") + name);
+      } catch (const GDLException&) {
+        if (!quiet) throw;
+      }
+    }
+  }
+
+  namespace {
+
+    // The directory that contains this file.
+    fs::path DirectoryOf(const fs::path& file)
+    {
+      return file.has_parent_path() ? file.parent_path() : fs::path(".");
+    }
+
+    // A case-only rename changes one directory entry. Two hard links are distinct
+    // entries, and two symbolic links may point to the same file.
+    bool IsOtherSpelling(const string& a, const string& b)
+    {
+      const fs::path from = gdlpath::ToPath(a), to = gdlpath::ToPath(b);
+      std::error_code error;
+      if (from.filename() == to.filename() || !to.has_filename() || to.filename() == "." || to.filename() == ".." ||
+          !fs::equivalent(DirectoryOf(from), DirectoryOf(to), error)) return false;
 #ifdef _WIN32
-	DWORD dwattrib;
-        int addlink = 0;
-        fstat_win32(tmp, addlink, dwattrib);
-        statStruct.st_mode |= addlink;
-#endif
-	
-        // AC24 this is NOT the length od the path !!
-	// SizeT lenpath = statStruct.st_size;
-	
-        bool isaSymLink = (S_ISLNK(statStruct.st_mode) != 0);
-
-        if(!isaSymLink ) {
-	  if(!allow_nonsymlink) e->Throw(" Path provided is not a symlink "+tmp);
-	  (*res)[r]=""; 
-	  continue;
-        }           
-	char *symlinkpath =const_cast<char*> (tmp.c_str());
-	char actualpath [PATH_MAX+1];
-	char *ptr;
-#ifndef _WIN32
-	//      SizeT len; // doesn't work this way (opengroup doc):
-	//      if( len = readlink(symlinkpath, actualpath, PATH_MAX) != -1)
-	//                          actualpath[len] = '\0';
-
-	// follwing https://stackoverflow.com/questions/5525668/how-to-implement-readlink-to-find-the-path
-	ssize_t len1 = ::readlink(symlinkpath, actualpath, PATH_MAX);
-	if (len1 != -1) { actualpath[len1] = '\0';}
-        ptr = &actualpath[0];
-
+      // Compare the entries in this directory. Following a junction here could
+      // turn a rename into a move into the directory that the junction points to.
+      const auto name = gdlpath::StoredName(from);
+      return name && gdlpath::StoredName(to) == name;
 #else
-	ptr = realpath(symlinkpath, actualpath);
-	//cout << "symlinkpath" << ptr << endl;
-	if (lib::posixpaths) for(int i=0;ptr[i] != 0;i++) if(ptr[i] == '\\') ptr[i] = '/';
-	//cout << "symlinkpath" << ptr << endl;
-        
+      StatBuffer source{}, destination{};
+      if (LinkStat(a.c_str(), &source) || LinkStat(b.c_str(), &destination) ||
+          source.st_dev != destination.st_dev || source.st_ino != destination.st_ino) return false;
+      if (S_ISDIR(source.st_mode) || source.st_nlink == 1) return true;
+      if (S_ISLNK(source.st_mode)) {
+        // canonical() follows the link. When the link itself has several names,
+        // check that only one entry in this directory has this spelling ignoring case.
+        const string name = from.filename().native();
+        if (strcasecmp(name.c_str(), to.filename().c_str()) != 0) return false;
+        const fs::path directory = DirectoryOf(from);
+        fs::directory_iterator entry(directory, error);
+        bool found = false;
+        for (const fs::directory_iterator end; !error && entry != end; entry.increment(error)) {
+          if (strcasecmp(name.c_str(), entry->path().filename().c_str()) != 0) continue;
+          if (found) return false;
+          found = true;
+        }
+        if (error) throw GDLException("Unable to read directory: " + directory.native() + ", " + error.message());
+        return found;
+      }
+      // For a file with several names, require the same spelling on disk.
+      const fs::path name = fs::canonical(from, error);
+      return !error && fs::canonical(to, error) == name;
 #endif
-	if( ptr != NULL ){
-	  (*res)[r] =string(ptr);
-	} else {
-	  (*res)[r] = tmp ;
-	}
+    }
+
+    // The files given to FILE_COPY, FILE_MOVE and FILE_LINK, one source and one destination each.
+    // Their arguments follow the same rules:
+    // - each source goes to the destination with the same index, or all go to a single destination;
+    // - a source with wildcards stands for all matching files;
+    // - in a destination that is a directory a file keeps its name;
+    // - several files need such a destination.
+    struct Transfer {
+      string source;
+      string destination;
+      bool inDirectory = false; // the destination is not the name given, but a file in this directory
+    };
+
+    std::vector<Transfer> FindTransfers(EnvT* e, Operation operation, bool expand, bool requireDirectory = false)
+    {
+      e->NParam(2);
+      const DStringGDL& sources = StringPar(e, 0);
+      const DStringGDL& destinations = StringPar(e, 1);
+      const bool toOne = destinations.N_Elements() == 1;
+      if (!toOne && sources.N_Elements() != destinations.N_Elements())
+        e->Throw("The number of destinations must be one, or the number of sources");
+
+      std::vector<Transfer> transfers;
+      for (SizeT i = 0; i < sources.N_Elements(); ++i) {
+        const FileListT files = SourceFiles(e, sources[i], expand, operation);
+        const string& given = destinations[toOne ? 0 : i];
+        const string destination = FileName(given, expand, gdlpath::Access::write);
+        const bool mustBeDirectory = requireDirectory || files.size() > 1 || (toOne && sources.N_Elements() > 1);
+        bool toDirectory = gdlpath::IsDirectory(destination);
+        if (!toDirectory && mustBeDirectory)
+          e->Throw("The destination must be an existing directory: " + destination);
+        // In a one-to-one move, "dir" to "DIR" can rename the directory itself.
+        if (operation == Operation::move && toDirectory && !mustBeDirectory && IsOtherSpelling(files.front(), destination))
+          toDirectory = false;
+        for (const string& file : files) {
+          string name = gdlpath::Basename(file);
+          if (name == "..") name = "."; // or else it leads out of the destination
+          transfers.push_back({file, toDirectory ? gdlpath::Join(destination, name) : destination, toDirectory});
         }
       }
-      return res;
-      
+      return transfers;
     }
-    
-  }
 
-
-BaseGDL* file_info( EnvT* e)
-{
-      SizeT nParam=e->NParam( 1); 
-      DStringGDL* p0S = dynamic_cast<DStringGDL*>(e->GetParDefined(0));
-      if( p0S == NULL)
-    e->Throw( "String expression required in this context: "+
-          e->GetParString(0));
-      static int NOEXPAND_PATH = e->KeywordIx( "NOEXPAND_PATH");
-    bool noexpand_path = e->KeywordSet(NOEXPAND_PATH);
-
-      DStructGDL* res = new DStructGDL(
-                       FindInStructList(structList, "FILE_INFO"), 
-                       p0S->Rank() == 0 ? dimension(1) : p0S->Dim()
-                       ); 
-
-    static unsigned tName = res->Desc()->TagIndex("NAME");
-    static unsigned tExists, tRead, tWrite, tExecute, tRegular, tDirectory, tBlockSpecial, 
-    tCharacterSpecial, tNamedPipe, tSetuid, tSetgid, tSocket, tStickyBit, 
-    tSymlink, tDanglingSymlink, tMode, tAtime, tCtime, tMtime, tSize;
-    static int indices_known = false;
-      // checking struct tag indices (once)
-
-      if (!indices_known) 
-
-        {
-
-          tExists =           res->Desc()->TagIndex("EXISTS"); 
-          tRead =             res->Desc()->TagIndex("READ"); 
-          tWrite =            res->Desc()->TagIndex("WRITE"); 
-          tRegular =          res->Desc()->TagIndex("REGULAR"); 
-          tDirectory =        res->Desc()->TagIndex("DIRECTORY");
-
-          tBlockSpecial =     res->Desc()->TagIndex("BLOCK_SPECIAL");
-          tCharacterSpecial = res->Desc()->TagIndex("CHARACTER_SPECIAL");
-          tNamedPipe =        res->Desc()->TagIndex("NAMED_PIPE");
-          tExecute =          res->Desc()->TagIndex("EXECUTE"); 
-          //#ifndef _WIN32
-          tSetuid =           res->Desc()->TagIndex("SETUID");
-          tSetgid =           res->Desc()->TagIndex("SETGID");
-          //#else
-          //          tSetuid =           res->Desc()->TagIndex("SYSTEM");
-          //          tSetgid =           res->Desc()->TagIndex("HIDDEN");
-          //#endif
-          tSocket =           res->Desc()->TagIndex("SOCKET");
-          tStickyBit =        res->Desc()->TagIndex("STICKY_BIT");
-          tSymlink =          res->Desc()->TagIndex("SYMLINK");
-          tDanglingSymlink =  res->Desc()->TagIndex("DANGLING_SYMLINK");
-          tMode =             res->Desc()->TagIndex("MODE");
-
-          tAtime =            res->Desc()->TagIndex("ATIME");
-          tCtime =            res->Desc()->TagIndex("CTIME");
-          tMtime =            res->Desc()->TagIndex("MTIME");
-          tSize =             res->Desc()->TagIndex("SIZE");
-
-          indices_known = true;
-
-        }
-
-    SizeT nEl = p0S->N_Elements();
-
-    for (SizeT f = 0; f < nEl; f++)
+    bool IsWritable(const fs::path& file)
     {
-        // NAME
-        const char* actFile;
-        string p0Sf = (*p0S)[f];
-        while(p0Sf.compare(0,1," ")==0) p0Sf.erase(p0Sf.begin()); // remove leading whitespaces
-        if (!noexpand_path) 
-        {
-//          p0Sf = (*p0S)[f];
-          WordExp(p0Sf);
-      
-          // Ilia2015 : about "|" : see 2 places (file_test() and file_info()) in "file.cpp",
-          // and one place in "str.cpp" same label
-          p0Sf=p0Sf.substr(0, p0Sf.find("|", 0)); //take the first file that corresponds the pattern.
-          if( p0Sf.length() > 1 && p0Sf[ p0Sf.length()-1] == '/')
-                    p0Sf = p0Sf.substr(0,p0Sf.length()-1);
-            }
-        actFile = p0Sf.c_str();
-        
-        *(res->GetTag(tName, f)) = DStringGDL(p0Sf);
-        // stating the file (and moving on to the next file if failed)
-       struct stat64 statStruct, statlink;
-/***
-       bool isaDir, isaSymLink;
-       int actStat = filestat(actFile, statStruct, isaDir, isaSymLink);
-****/
-       int actStat = lstat64(actFile, &statStruct);
-       int addlink = 0;
+      return access(gdlpath::ToString(file).c_str(), W_OK) == 0;
+    }
 
-#ifdef _WIN32
-    DWORD dwattrib;
-       fstat_win32(actFile, addlink, dwattrib);
-       statStruct.st_mode |= addlink;
-#endif
+    void CheckExists(EnvT* e, const string& file)
+    {
+      if (!gdlpath::Exists(file))
+        e->Throw("File does not exist: " + file);
+    }
 
-       bool isaDir = (S_ISDIR(statStruct.st_mode) != 0);
-       bool isaSymLink = S_ISLNK(statStruct.st_mode);
-       if (isaSymLink ) {
-         addlink = stat64(actFile, &statlink);
-         isaDir = (S_ISDIR(statlink.st_mode) != 0);
+    // IDL compares the targets even for FILE_MOVE and FILE_COPY, /COPY_SYMLINK.
+    // Check the directory entry too, in case the link is dangling.
+    bool IsSameFile(const fs::path& a, const fs::path& b)
+    {
+      std::error_code ignored;
+      if (a.filename() == b.filename() && fs::equivalent(DirectoryOf(a), DirectoryOf(b), ignored)) return true;
+      return fs::equivalent(a, b, ignored);
+    }
+
+    // Returns false if source and destination are the same file, and that is allowed.
+    bool CheckTransfer(EnvT* e, const Transfer& transfer, bool allowSame, bool overwrite)
+    {
+      const auto& [source, destination, inDirectory] = transfer;
+      if (IsSameFile(gdlpath::ToPath(source), gdlpath::ToPath(destination))) {
+        if (allowSame) return false;
+        e->Throw("Source and destination are the same file: " + source + ", " + destination);
+      }
+      if (gdlpath::Exists(destination) && !overwrite)
+        e->Throw("The destination exists: " + destination);
+      return true;
+    }
+
+    // A copy into the directory itself would never end.
+    void CheckNotInside(EnvT* e, const Transfer& transfer)
+    {
+      const auto& [source, destination, inDirectory] = transfer;
+      std::error_code error;
+      const fs::path to = Resolve(gdlpath::ToPath(destination), error);
+      if (error) e->Throw("Unable to use the destination " + destination + ": " + error.message());
+      if (IsInside(to, gdlpath::ToPath(source)))
+        e->Throw("Unable to copy or move a directory into itself: " + source + " to " + destination);
+    }
+
+    // A new file or directory that gets its final name when it is complete. Until then the old file
+    // with this name is left alone, and an incomplete new one is removed.
+    class Replacement {
+      const fs::path target;
+      fs::path temporary;
+
+    public:
+      explicit Replacement(const fs::path& name): target(name)
+      {
+        std::random_device random;
+        do temporary = DirectoryOf(target) / (".gdl" + std::to_string(random()));
+        while (gdlpath::Exists(gdlpath::ToString(temporary)));
+      }
+      ~Replacement()
+      {
+        if (temporary.empty()) return;
+        // The copies of protected directories are protected too.
+        const string name = gdlpath::ToString(temporary);
+        std::error_code ignored;
+        ForEachDirectory(name, [&](const fs::path& directory) {
+          fs::permissions(directory, fs::perms::owner_all, fs::perm_options::add, ignored);
+        });
+        RemoveTree(name, ignored);
+      }
+      Replacement(const Replacement&) = delete;
+      Replacement& operator=(const Replacement&) = delete;
+
+      const fs::path& Name() const { return temporary; }
+      // This replaces a link, not the file that it points to.
+      void Finish(std::error_code& error)
+      {
+        fs::rename(temporary, target, error);
+        if (!error) temporary.clear();
+      }
+    };
+
+    // fs::copy_file() is not used here: if a file cannot be read, some versions of it end the program
+    // and others report success, and it fails if the permissions cannot be changed. That is so for the
+    // file of another user, and on file systems without permissions (FAT).
+    void CopyFile(const fs::path& from, const fs::path& to, bool keepTime, std::error_code& error)
+    {
+      // Read before copying: afterwards this may be the name of another file, or of none.
+      const fs::file_status status = fs::status(from, error);
+      if (error) return;
+      std::error_code unknown, ignored;
+      const fs::file_time_type modified = fs::last_write_time(from, unknown);
+      if (!fs::is_regular_file(status) || fs::is_other(fs::status(to, ignored))) {
+        error = std::make_error_code(std::errc::not_supported);
+        return;
+      }
+
+      const auto failed = [&error] { error.assign(errno != 0 ? errno : EIO, std::generic_category()); };
+      using File = std::unique_ptr<FILE, int (*)(FILE*)>;
+      const File in(fopen(gdlpath::ToString(from).c_str(), "rb"), &fclose);
+      if (!in) return failed();
+      File out(fopen(gdlpath::ToString(to).c_str(), "wb"), &fclose);
+      if (!out) return failed();
+      // At once: others must not be able to read the copy of a private file.
+      fs::permissions(to, (status.permissions() & fs::perms::all) | fs::perms::owner_write, ignored);
+      std::vector<char> buffer(64 * 1024);
+      size_t count;
+      do {
+        count = fread(buffer.data(), 1, buffer.size(), in.get());
+        if (ferror(in.get()) || fwrite(buffer.data(), 1, count, out.get()) != count) return failed();
+      } while (count > 0);
+      if (fclose(out.release()) != 0) return failed();
+      if (keepTime && !unknown) fs::last_write_time(to, modified, ignored);
+      fs::permissions(to, status.permissions(), ignored);
+    }
+
+    class Copier {
+      EnvT* e;
+      ActiveDirectories active;
+
+      void CopyDirectory(const Transfer& transfer)
+      {
+        const auto& [source, destination, inDirectory] = transfer;
+        const fs::path from = gdlpath::ToPath(source), to = gdlpath::ToPath(destination);
+        if (!recursive) e->Throw("Use /RECURSIVE to copy the directory " + source);
+        // This link may lead anywhere, even to a directory in the source.
+        if (gdlpath::IsLink(to))
+          e->Throw("Unable to copy the directory " + source + " to " + destination + ", which is a link");
+        CheckNotInside(e, transfer);
+        if (active.Contains(to))
+          e->Throw("Unable to copy " + source + " to " + destination + ", a directory that is being copied");
+        if (!active.Enter(from))
+          e->Throw("Unable to copy " + source + ", it leads back to a directory that contains it");
+        std::error_code error;
+        const fs::perms permissions = fs::status(from, error).permissions();
+        const bool isNew = !gdlpath::IsDirectory(destination);
+        if (!error && isNew) fs::create_directory(to, error);
+        FileListT names;
+        fs::directory_iterator entry;
+        if (!error) entry = fs::directory_iterator(from, error);
+        for (const fs::directory_iterator end; !error && entry != end; entry.increment(error)) {
+          const auto converted = gdlpath::EntryName(*entry);
+          if (!converted) e->Throw("Unable to represent a file name in " + source);
+          names.push_back(*converted);
         }
-//     bool isaDanglingSymLink = ( isaSymLink && (addlink != 0) ); 
+        // On FAT and exFAT, macOS keeps the extended attributes of "a" in "._a" and may create
+        // that file together with "a". Copy it first, or else it is already there.
+        std::stable_partition(names.begin(), names.end(), [](const string& name) { return name.compare(0, 2, "._") == 0; });
+        if (!error)
+          for (const string& name : names)
+            Copy({gdlpath::Join(source, name), gdlpath::Join(destination, name), true});
+        if (error) e->Throw("Unable to copy the directory " + source + " to " + destination + ": " + error.message());
+        // At the end: the source may be write-protected.
+        std::error_code ignored;
+        if (isNew) fs::permissions(to, permissions, ignored);
+        active.Leave();
+      }
 
-     if( actStat != 0 ) continue;
-        if (isaSymLink)
-        {
-          *(res->GetTag(tSymlink, f)) = DByteGDL(1);
-          if( addlink != 0 )
-        *(res->GetTag(tDanglingSymlink, f)) = DByteGDL(1);
+    public:
+      bool allowSame = false;
+      bool overwrite = false;
+      bool force = false;
+      bool recursive = false;
+      bool copyLinks = false;
+      bool keepTime = false; // the copy gets the time of the source, as if it were moved
+      bool verbose = false;
+
+      explicit Copier(EnvT* e_): e(e_) {}
+
+      void Copy(const Transfer& transfer)
+      {
+        const auto& [source, destination, inDirectory] = transfer;
+        const fs::path from = gdlpath::ToPath(source), to = gdlpath::ToPath(destination);
+        const bool asLink = copyLinks && gdlpath::IsLink(from);
+        const bool isDirectory = gdlpath::IsDirectory(source) && !asLink;
+        // A directory can be copied over an existing one: this checks the files in it.
+        if (!CheckTransfer(e, transfer, allowSame, overwrite || isDirectory)) return;
+        if (isDirectory) return CopyDirectory(transfer);
+
+        std::error_code error, ignored;
+        const auto copyTo = [&](const fs::path& name) {
+          if (asLink) fs::copy_symlink(from, name, error);
+          else CopyFile(from, name, keepTime, error);
+        };
+        // A name given as the destination stands for its file, also if this is a link or has other
+        // names (hard links). In a directory such a name is replaced: the file may be anywhere,
+        // and even be another one of those to copy.
+        const bool isShared = inDirectory && (gdlpath::IsLink(to) || fs::hard_link_count(to, ignored) > 1);
+        // A link cannot be written to an existing file, and nothing to a protected one: with /FORCE
+        // the name is replaced, also if it is that of a link to a protected file.
+        if (gdlpath::Exists(destination) && (asLink || isShared || (force && !IsWritable(to)))) {
+          Replacement replacement(to);
+          copyTo(replacement.Name());
+          // Windows does not replace a protected file.
+          if (gdlpath::onWindows && force && !error && !gdlpath::IsLink(to))
+            fs::permissions(to, fs::perms::owner_write, fs::perm_options::add, ignored);
+          if (!error) replacement.Finish(error);
+        } else {
+          copyTo(to);
         }
+        if (error) e->Throw("Unable to copy " + source + " to " + destination + ": " + error.message());
+        if (verbose) Message("FILE_COPY: Copied " + source + " to " + destination);
+      }
+    };
 
+    // A directory whose permissions do not allow to remove this file, or the files in it.
+    std::optional<fs::path> FindProtectedDirectory(const string& file)
+    {
+      std::optional<fs::path> found;
+      const auto check = [&](const fs::path& directory) {
+        std::error_code ignored;
+        if (!found && !IsWritable(directory) && !fs::is_empty(directory, ignored)) found = directory;
+      };
+      check(DirectoryOf(gdlpath::ToPath(file)));
+      ForEachDirectory(file, check);
+      return found;
+    }
 
-      // EXISTS (would not reach here if stat failed)
-      *(res->GetTag(tExists, f)) = DByteGDL(1);
-        
-      // READ, WRITE, EXECUTE
-
-      *(res->GetTag(tRead, f)) =    DByteGDL(access(actFile, R_OK) == 0);
-
-      *(res->GetTag(tWrite, f)) =   DByteGDL(access(actFile, W_OK) == 0);
-
-#ifndef _MSC_VER
-
-      *(res->GetTag(tExecute, f)) = DByteGDL(access(actFile, X_OK) == 0);
-
-#endif
-
-
-
-      // REGULAR, DIRECTORY, BLOCK_SPECIAL, CHARACTER_SPECIAL, NAMED_PIPE, SOCKET
-
-      *(res->GetTag(tRegular, f)) =          DByteGDL(S_ISREG( statStruct.st_mode) != 0);
-
-      *(res->GetTag(tDirectory, f)) =        DByteGDL(isaDir);
-
-#ifndef _WIN32
-
-      *(res->GetTag(tBlockSpecial, f)) =     DByteGDL(S_ISBLK( statStruct.st_mode) != 0);
-
-      *(res->GetTag(tCharacterSpecial, f)) = DByteGDL(S_ISCHR( statStruct.st_mode) != 0);
-
-      *(res->GetTag(tNamedPipe, f)) =        DByteGDL(S_ISFIFO(statStruct.st_mode) != 0);
-#ifndef __MINGW32__
-      *(res->GetTag(tSocket, f)) =           DByteGDL(S_ISSOCK(statStruct.st_mode) != 0);
-#endif
-
-#endif  
-
-      // SETUID, SETGID, STICKY_BIT
-
-#ifndef _WIN32
-
-      *(res->GetTag(tSetuid, f)) =           DByteGDL((S_ISUID & statStruct.st_mode) != 0);
-      *(res->GetTag(tSetgid, f)) =           DByteGDL((S_ISGID & statStruct.st_mode) != 0);
-      *(res->GetTag(tStickyBit, f)) =        DByteGDL((S_ISVTX & statStruct.st_mode) != 0);
-
-      // MODE
-
-      *(res->GetTag(tMode, f)) = DLongGDL(
-                          statStruct.st_mode & (S_IRWXU | S_IRWXG | S_IRWXO | S_ISUID | S_ISGID | S_ISVTX)
-                          );
+    // Two results differ if the name stands for another file now, or if the file has been changed.
+    // For a link this is about the link itself: it may point to the directory that GDL writes to.
+    auto Fingerprint(const string& file, std::error_code& error)
+    {
+      StatBuffer info{};
+      if (LinkStat(file.c_str(), &info) != 0) error.assign(errno, std::generic_category());
+#if defined(_WIN32)
+      const long nanoseconds = 0; // not known
+#elif defined(__APPLE__)
+      const long nanoseconds = info.st_mtimespec.tv_nsec;
 #else
-        if(tSetuid != 0) *(res->GetTag(tSetuid, f)) = 
-          DByteGDL( (FILE_ATTRIBUTE_SYSTEM & dwattrib) != 0);
-        if(tSetgid != 0) *(res->GetTag(tSetgid, f)) = 
-          DByteGDL( (FILE_ATTRIBUTE_HIDDEN & dwattrib) != 0);
-      *(res->GetTag(tMode, f)) = DLongGDL(dwattrib);
+      const long nanoseconds = info.st_mtim.tv_nsec;
 #endif
-
-      // ATIME, CTIME, MTIME
-      *(res->GetTag(tAtime, f)) = DLong64GDL(statStruct.st_atime);
-      *(res->GetTag(tCtime, f)) = DLong64GDL(statStruct.st_ctime);
-      *(res->GetTag(tMtime, f)) = DLong64GDL(statStruct.st_mtime);
-
-      // SIZE
-      *(res->GetTag(tSize, f)) = DLong64GDL(statStruct.st_size);
+      return std::make_tuple(info.st_dev, info.st_ino, info.st_size, info.st_mtime, nanoseconds);
     }
 
-      return res;
-
-} // file_info
-
-void file_mkdir( EnvT* e)
-{
-      // sanity checks
-      SizeT nParam=e->NParam( 1);
-      for (int i=0; i<nParam; i++)
+    // Like fs::rename(), but between file systems. Windows does this itself for files, and refuses to
+    // move directories.
+    void MoveByCopy(EnvT* e, const Transfer& transfer, std::error_code& error)
     {
-      if (dynamic_cast<DStringGDL*>(e->GetParDefined(i)) == NULL) 
-        e->Throw( "All arguments must be string scalars/arrays, argument " + i2s(i+1) + " is: " + e->GetParString(i));
-    }
-
-      static int noexpand_pathIx = e->KeywordIx( "NOEXPAND_PATH");
-      bool noexpand_path = e->KeywordSet( noexpand_pathIx);
-        int status;
-      for (int i=0; i<nParam; i++)
-    {
-      DStringGDL* pi = dynamic_cast<DStringGDL*>(e->GetParDefined(i));
-      for (int j=0; j<pi->N_Elements(); j++)
-        {
-          string tmp = (*pi)[j];
-          if (!noexpand_path) WordExp(tmp);
-        #ifndef _WIN32
-        status = mkdir(tmp.c_str(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
-        #else
-        status = mkdir(tmp.c_str());
-        #endif
-        if (status == 0) continue; // the easy case.
-        if (errno == EEXIST) {
-            ;
-           struct stat64 statStruct;
-           bool isaDir, isaSymLink;
-
-           int actStat = filestat(tmp.c_str(), statStruct, isaDir, isaSymLink);
-           if( isaDir) continue;
-//            std::cout << " File_mkdir error: a file (not directory) already exists:"<<tmp<<std::endl;
-            throw GDLException( " a file (not directory) already exists:"+tmp);
-
-        }  else if (errno == ENOENT) {
-
-            vector<std::string> paths;
-            paths.push_back(tmp);
-            string dn = Dirname(tmp);
-             while( dn != tmp ) {
-                tmp = dn;
-                #ifndef _WIN32
-                status = mkdir(tmp.c_str(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
-        #else
-                status = mkdir(tmp.c_str());
-        #endif
-                if( status == 0) break;
-                if (errno != ENOENT) break;
-                paths.push_back(tmp);
-                 dn = Dirname(tmp);
-        }
-            if(status == 0) {
-                SizeT szp = paths.size();
-                for (int d = 0; d < szp; ++d) {
-                    tmp = paths.back(); paths.pop_back();
-                    #ifndef _WIN32
-                    status = mkdir(tmp.c_str(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
-                    #else
-                    status = mkdir(tmp.c_str());
-                    #endif
-                    }
-                } else {
-//                std::cout << " File_mkdir: unable/unwilling to create "<<tmp<<std::endl;
-                throw GDLException( " unable/unwilling to create "+tmp);
-            }
-                    
-            } else 
-//                std::cout << " !!!! File_mkdir: unable to create "<<tmp<<std::endl;
-                throw GDLException(   " !!!! unable to create "+tmp);          
-      } // for (int j=0; j<pi->N_Elements(); j++)
-    }
-} // file_mkdir
-
-enum FileDeleteStatus {
-		       FD_FAIL = 0, // Generic failure
-		       FD_SUCCESS, // Success (never called)
-		       FD_NOT_FOUND, // File not found
-		       FD_NO_REC_DIR, // Attempt directory deletion without /rec
-		       FD_FILE_REMOVED, // File deleted
-		       FD_SYMLINK_REMOVED, // Symlink deleted
-		       FD_DIR_REMOVED // Directory deleted
-};
-
-// This function is an int so it can convey its status without saying messages
-// FileDelete operates on literal paths only,
-// Wildcard expansion MUST be done by PathSearch() before calling this function.
-static int FileDelete(const DString& name, bool recursive)
-{
-  struct stat64 st;
-
-  // Use lstat64 to know the file/path type, without wildcard expansion
-  if (lstat64(name.c_str(), &st) != 0) {
-    if (errno == ENOENT) return FD_NOT_FOUND;
-    return FD_FAIL;
-  }
-  
-  bool isDir = S_ISDIR(st.st_mode);
-  bool isSymLink = S_ISLNK(st.st_mode);
-
-  // Testing symlink first: if using rmdir on a symlink, dangerous
-  // It is removed like a file
-  if (isSymLink) {
-    if (remove(name.c_str()) == 0) return FD_SYMLINK_REMOVED;
-    return FD_FAIL;
-  }
-
-  // Directory
-  if (isDir) {
-    DIR* dir = opendir(name.c_str());
-    if (!dir) return FD_FAIL;
-
-    struct dirent* entry;
-    while ((entry = readdir(dir)) != NULL) {
-      // If the directory only contains "." or "..", it is empty
-      // Delete without recursive is possible
-      if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-
-      // If there is no /recursive, we want it to fail
-      // There should be no directory suppression without '/recursive')
-      if (!recursive) {
-	closedir(dir);
-	return FD_NO_REC_DIR;
+      const auto& [source, destination, inDirectory] = transfer;
+      const fs::path to = gdlpath::ToPath(destination);
+      // Find out what can go wrong before changing anything.
+      if (gdlpath::Exists(destination)) {
+        const bool isDirectory = IsRealDirectory(destination);
+        if (isDirectory != IsRealDirectory(source))
+          error = std::make_error_code(isDirectory ? std::errc::is_a_directory : std::errc::not_a_directory);
+        else if (isDirectory && !fs::is_empty(to, error) && !error)
+          error = std::make_error_code(std::errc::directory_not_empty);
+        if (error) return;
       }
+      if (const auto directory = FindProtectedDirectory(source))
+        e->Throw("Unable to move " + source + " to another file system, " + gdlpath::ToString(*directory) +
+                 " is write-protected");
 
-      // Recursively delete the directory entry.
-      // If a FileDelete fails, close directory --> stops recursive suppression
-      int recStatus = FileDelete(name+"/"+entry->d_name, recursive);
-      if (recStatus == FD_FAIL || recStatus == FD_NO_REC_DIR) {
-	closedir(dir);
-	return recStatus;
-      }
+      const auto original = Fingerprint(source, error);
+      if (error) return;
+      Copier copier(e);
+      copier.recursive = copier.copyLinks = copier.keepTime = true;
+      Replacement replacement(to);
+      copier.Copy({source, gdlpath::ToString(replacement.Name())});
+      // Do not remove what another process has written meanwhile.
+      if (Fingerprint(source, error) != original && !error)
+        e->Throw("Unable to move " + source + " to another file system, it has been changed meanwhile");
+      if (!error) replacement.Finish(error);
+      if (error) return;
+      RemoveTree(source, error);
+      if (error)
+        e->Throw(destination + " is complete, but " + source + " could not be removed completely: " + error.message());
     }
 
-    // Close directory that is either empty or entries were deleted
-    closedir(dir);
-    
-    // rmdir to remove empty directory. Return success status
-    if (rmdir(name.c_str()) == 0) return FD_DIR_REMOVED;
-    return FD_FAIL;
-  }
+  } // namespace
 
-  // To use if path is a regular file (or similar). Also return success status
-  if (remove(name.c_str()) == 0) return FD_FILE_REMOVED;
-  return FD_FAIL;
-}
-
-  
-void file_delete( EnvT* e)
-{
-    // sanity checks
-    SizeT nParam=e->NParam(1);
-    static int noexpand_pathIx = e->KeywordIx( "NOEXPAND_PATH");
-    bool noexpand_path = e->KeywordSet( noexpand_pathIx);
-    static int noexistokIx = e->KeywordIx( "ALLOW_NONEXISTENT");
-    bool noexistok = e->KeywordSet( noexistokIx);
-    static int recursiveIx = e->KeywordIx( "RECURSIVE");
-    bool recursive = e->KeywordSet( recursiveIx);
-    static int quietIx = e->KeywordIx( "QUIET");
-    bool quiet = e->KeywordSet( quietIx);
-    static int verboseIx = e->KeywordIx( "VERBOSE");
-    bool verbose = e->KeywordSet( verboseIx);
-    
-
-    for (int i=0; i<nParam; i++)
-    {
-      DStringGDL* pi = dynamic_cast<DStringGDL*>(e->GetParDefined(i));
-
-      if (pi == NULL) {
-	e->Throw("FILE_DELETE: parameter must be a string");
-      }
-
-      for (SizeT j=0; j<pi->N_Elements(); j++) {
-        DString srctmp = (*pi)[j];
-        FileListT fileList;
-	
-        // Verifying if filename contains a wildcard
-	bool hasWildcard =
-	  srctmp.find('*') != string::npos || srctmp.find('?') != string::npos;
-
-	if (hasWildcard && !noexpand_path) {
-	  PathSearch(fileList, srctmp, true);
-
-	  // IDL behavior: wildcard expands to ONLY one file
-	  if (fileList.size() > 1) {
-	    fileList.resize(1);
-	  }
-	}
-	
-	// Adding to the file_list
-	else {
-	  fileList.push_back(srctmp);
-	}	
-
-	if (fileList.size() == 0) {
-	  if (!quiet) {
-	    if (hasWildcard) {
-	      e->Throw("Unable to expand wildcards in file path, or file does not exist: "
-		       + srctmp);
-	    } else if (!noexistok) {
-	      e->Throw("Unable to delete file. File: " + srctmp +
-			 "\n No such file or directory");
-	    }
-	  }
-	  continue;
-	}
-	
-        for (SizeT k = 0; k < fileList.size(); k++) {
-	  const DString& filename = fileList[k];
-	  int status = FileDelete(filename, recursive);
-
-	  // get the basename
-	  size_t pos = filename.find_last_of("/\\");
-	  DString basename = (pos == string::npos) ? filename : filename.substr(pos+1);
-
-	  switch (status) {
-	  case FD_FILE_REMOVED:
-	  case FD_SYMLINK_REMOVED:
-	    if (verbose && !quiet) {
-	      cout << "FILE_DELETE: Removed file: " << basename << endl;
-	    }
-	    break;
-	    
-	  case FD_DIR_REMOVED:
-	    if (verbose && !quiet) {
-	      cout << "FILE_DELETE: Removed directory: " << basename << endl;
-	    }
-	    break;
-
-	  case FD_NOT_FOUND:
-	    if (!quiet && !noexistok) {
-	      e->Throw("Unable to delete file. File: " + basename +
-		       "\n No such file or directory");
-	    }
-	    break;
-
-	  case FD_NO_REC_DIR:
-	    if (!quiet) {
-	       e->Throw("Unable to delete file. File: " + basename +
-			"\n Directory not empty"); // without /RECURSIVE
-	    }
-	    break;
-
-	  case FD_FAIL:
-	  default:
-	    if (!quiet) e->Throw("Unable to delete file. File: " + basename);
-	    break;	     
-	  }
-	}
-      }
-    }
-}
-
-
-
-#include <utime.h>
-
-static int copy_basic(const char *source, const char *dest) 
-{
-//  // slower but simpler way, using C++ and avoid stack size problems. And shorter code.
-//    ifstream ssource(std::string(source), ios::binary);
-//    ofstream sdest(std::string(dest), ios::binary);
-//
-//    istreambuf_iterator<char> begin_source(ssource);
-//    istreambuf_iterator<char> end_source;
-//    ostreambuf_iterator<char> begin_dest(sdest); 
-//    try {
-//    copy(begin_source, end_source, begin_dest);
-//    }
-//    catch (...) {
-//      ssource.close();
-//      sdest.close();
-//      return 1;
-//    }
-//
-//    ssource.close();
-//    sdest.close();
-//    return 0;
-#define BIGBUFSIZ BUFSIZ*16
-        static char buf[BUFSIZ];
-        static char bigbuf[BIGBUFSIZ];
-        u_int64_t tsize;
-    size_t size;
-    struct stat64 statStruct;
-    int status = stat64(source, &statStruct);
-    if(status != 0) return status;
-    time_t src_mtime = statStruct.st_mtime;  // get mod time to stamp on dest
-    tsize = statStruct.st_size;
-    FILE* src = fopen(source, "rb");
-// overwrite is prevented in calling procedure (unless /OVERWRITE)
-    FILE* dst = fopen(dest, "w+b");
- //   if(trace_me) printf(" copy_basic: %s  to: %s size = %d \n",source,dest, tsize);
-    if(tsize < BIGBUFSIZ) {
-        while ((size = fread( buf, 1, BUFSIZ, src )) > 0) {
-//              if( trace_me) printf(" 0:%d ",size );
-            fwrite( buf, 1, size, dst);
-        }
-    }
-    else {
-        while ((size = fread( bigbuf, 1, BIGBUFSIZ, src )) > 0) {
-//              if( trace_me) printf(" 2:%d ",size );
-            fwrite( bigbuf, 1, size, dst);
-        }
-    }
-//  if( trace_me) printf(" done \n");
-    fclose(src);
-    struct utimbuf times[2];
-    times[0].actime = statStruct.st_atime;
-    times[1].actime = statStruct.st_atime;
-    times[0].modtime = statStruct.st_mtime;
-    times[1].modtime = statStruct.st_mtime;
-    fclose(dst);
-    status = utime( dest, times);
-
-    int srcmode = statStruct.st_mode;
-    status = lstat64(dest, &statStruct);
-    if( statStruct.st_mode != srcmode) 
-        status = chmod(dest, srcmode);
-
-    return status;
-  }
-
-static void FileCopy(   FileListT& fileList, const DString& destdir,
-            bool overwrite, bool recursive=false,
-            bool copy_symlink=false,
-            bool verbose = true)    
-{
-//  trace_me = trace_arg();
-    DString destination;
-    string srctmp;
-    struct stat64 statStruct;
-    SizeT nmove = fileList.size();
-    std::string PS = string("/");
-    #ifdef _WIN32
-         PS = string("\\");
-    #endif
-    string bname, dname;
-    for(SizeT isrc = 0; isrc < nmove; isrc++) {
-        char actualpath [PATH_MAX+1];
-        const char* fileC = fileList[isrc].c_str(); 
-        #ifdef _WIN32
-            char drive[_MAX_DRIVE];
-            char dir[_MAX_DIR];
-            char fname[_MAX_FNAME];
-            char ext[_MAX_EXT];
-            _splitpath( fileC ,drive,dir,fname,ext);
-            bname = string(fname)+ext;
-        #else
-            char buf[ PATH_MAX+1];
-            strncpy(buf, fileC , PATH_MAX+1);
-            bname = basename(buf);
-        #endif
-//      if(trace_me && (isrc ==0)) cout << 
-//                  " fileCopy[0]: bname>"<< bname << 
-//                  " destdir>"<< destdir <<
-//                  " recursive?"<< recursive << std::endl;
-        int actStat = lstat64(fileC , &statStruct);
-        #ifdef _WIN32
-            DWORD dwattrib;
-            int addlink = 0;
-            fstat_win32(fileList[isrc], addlink, dwattrib);
-            statStruct.st_mode |= addlink;
-        #endif
-        bool isalink = S_ISLNK(statStruct.st_mode);
-        bool isaDir = false;
-        SizeT lenpath= statStruct.st_size;
-            
-        if(isalink) actStat = stat64(fileC , &statStruct);
-        int srcmode = statStruct.st_mode;
-        if(actStat == 0)  isaDir = (S_ISDIR(srcmode) != 0);
-        if(!isaDir) {
-            destination = destdir + PS + bname;
-            int dstStat = lstat64(destination.c_str(), &statStruct);
-            int result = 1;
-            if(dstStat != 0 || overwrite) {
-                if( isalink && copy_symlink) {
-                    if(verbose) cout << " FILE_COPY: symlink " << fileList[isrc];
-                #ifndef _WIN32
-                    if(readlink(fileC, actualpath, PATH_MAX) != -1) {
-                        actualpath[lenpath] = '\0';
-                        result = symlink(actualpath,destination.c_str());
-                    }
-                    if(verbose) 
-                       printf(" to %s ->%s \n",destination.c_str(),actualpath);
-                #else
-                    if(verbose) 
-                       cout << " detected for  _WIN32. no /copy_symlink option ! "<<endl;
-            #endif
-                } else {
-                    if(verbose) std::cout << " FILE_COPY: copy "
-                    << fileList[isrc]+" to "<< destination;
-                    
-                    result = copy_basic(fileC,destination.c_str());
-                    if(verbose) cout << " done " << endl;
-                }
-
-                if(result != 0 && verbose) 
-                   std::cout << " FILE_COPYr: FAILED to copy "
-                        << fileList[isrc]+" to "<< destination << endl;
-                } // (dstStat != 0 || overwrite)
-                else
-                printf(" FILE_COPY: %s overwrite not allowed \n",fileC);
-         } // !isadir
-          else {
-            if(!recursive) {
-                if(verbose) cout << " FILE_COPY: it is an error to list "
-                    << " a directory to copy and not include a /recursive"
-                    << " keyword "<<endl;
-            continue;
-            }
-// -----
-// code to make "copy, srcdir/, newdir" create a new directory at same level.
-            actStat = lstat64(destdir.c_str() , &statStruct);
-            if(actStat == 0) destination = destdir + PS + bname;
-            else destination = destdir; // + PS;
-// -----
-            FileListT fL;
-            PathSearch( fL, fileList[isrc]+"/*");
-            #ifndef _WIN32
-            int status = mkdir(destination.c_str(), S_IRWXU | S_IRWXG | S_IROTH | S_IXOTH);
-            #else
-            int status = mkdir(destination.c_str());
-            #endif
-            if(status != 0) continue;
-
-            FileCopy(fL, destination, overwrite, recursive,  copy_symlink,verbose);// || trace_me );
-            }
-        }
-    return;
-}
-
-void file_copy( EnvT* e)
-{
-    SizeT nParam=e->NParam( 2); 
-    DStringGDL* p0S = dynamic_cast<DStringGDL*>(e->GetParDefined(0));
-    if( p0S == NULL)
-      e->Throw( "String expression required in this context: "+
-        e->GetParString(0));
-    DStringGDL* p1S = dynamic_cast<DStringGDL*>(e->GetParDefined(1));
-    if( p1S == NULL)
-      e->Throw( "String expression required in this context: "+
-        e->GetParString(1));
-
-    struct stat64 statStruct, srcStruct;
-
-//    trace_me = trace_arg();     
-    static int RECURSIVE = e->KeywordIx("RECURSIVE");
+  void file_copy( EnvT* e)
+  {
     static int NOEXPAND_PATH = e->KeywordIx("NOEXPAND_PATH");
-    static int COPY_SYMLINK = e->KeywordIx("COPY_SYMLINK");
+    static int REQUIRE_DIRECTORY = e->KeywordIx("REQUIRE_DIRECTORY");
     static int ALLOW_SAME = e->KeywordIx("ALLOW_SAME");
     static int OVERWRITE = e->KeywordIx("OVERWRITE");
-    static int REQUIRE_DIRECTORY = e->KeywordIx("REQUIRE_DIRECTORY");
+    static int FORCE = e->KeywordIx("FORCE");
+    static int RECURSIVE = e->KeywordIx("RECURSIVE");
+    static int COPY_SYMLINK = e->KeywordIx("COPY_SYMLINK");
     static int VERBOSE = e->KeywordIx("VERBOSE");
-    bool recursive = e->KeywordSet(RECURSIVE);
-    bool noexpand_path = e->KeywordSet(NOEXPAND_PATH);
-    bool copy_symlink = e->KeywordSet(COPY_SYMLINK);
-    bool allow_same = e->KeywordSet(ALLOW_SAME);
-    bool overwrite = e->KeywordSet(OVERWRITE);
-    bool require_directory = e->KeywordSet(REQUIRE_DIRECTORY);
-    bool verbose = e->KeywordSet(VERBOSE);
-    int nsrc = p0S->N_Elements();
-    int ndest = p1S->N_Elements();
-    string dsttmp = string("");
-    string srctmp = string("");
-    string dstdir = string("");
-    string cwd = GetCWD();
-    if(ndest > 0) dstdir = (*p1S)[0];
-//      trace_me = trace_arg();
-/*  if(trace_me) {
-        string test = dstdir;
-         if(!noexpand_path) WordExp(test);
-        std::cout << " file_copy:dstdir=<" << dstdir <<"> WordExp("")=<"
-            << test <<">"<<std::endl;
-    }*/
+    Copier copier(e);
+    copier.allowSame = e->KeywordSet(ALLOW_SAME);
+    copier.overwrite = e->KeywordSet(OVERWRITE);
+    copier.force = e->KeywordSet(FORCE);
+    copier.recursive = e->KeywordSet(RECURSIVE);
+    copier.copyLinks = e->KeywordSet(COPY_SYMLINK);
+    copier.verbose = e->KeywordSet(VERBOSE);
 
-     if(!noexpand_path) WordExp(dstdir);
-     if( dstdir[0] == '~')
-       {
-    char* homeDir = getenv( "HOME");
-    if( homeDir == NULL) homeDir = getenv("HOMEPATH");
-
-    if( homeDir != NULL)
-            dstdir = string( homeDir) + "/" + dstdir.substr(1);
-       }
-    if(nsrc > 0) srctmp = (*p0S)[0];
-    bool dest_is_directory= false;  // when parameter 2 is an existing directory.
-    int actStat, result, dstStat;
-    if(ndest == 1) {
-//      if(trace_me) std::cout << " dstdir: " << dstdir;
-        size_t dlen = dstdir.length();
-        if( dlen > 0) {
-          if( dstdir[0] == '.' ) {
-            if(dlen == 1) dstdir = GetCWD();
-            else if (dstdir[1] == '/') dstdir = GetCWD() + dstdir.substr(1);
-        #ifdef _WIN32
-            else if (dstdir[1] == '\\') dstdir = GetCWD() + dstdir.substr(1);
-        #endif
-            else if (dlen >= 2 && dstdir[1] =='.') {
-                if( dlen == 2) dstdir = Dirname(GetCWD());
-                else if (dstdir[2] == '/') dstdir = Dirname(GetCWD()) + dstdir.substr(2);
-            #ifdef _WIN32
-                else if (dstdir[2] == '\\') dstdir = Dirname(GetCWD()) + dstdir.substr(2);              
-            #endif
-                } // (dlen >= 2 && dstdir[1]='.')
-            }// dstdir[0] == '.'
-    // Now trim any marks off the trailing string
-//      if(trace_me) std::cout << " dstdir: " << dstdir;
-            size_t pp = dstdir.rfind( "/"); //remove and back if last
-            if (pp!=string::npos && pp==dstdir.size()-1) dstdir.erase(pp);
-                #ifdef _WIN32
-                pp = dstdir.rfind("\\");
-            if (pp!=string::npos && pp==dstdir.size()-1) dstdir.erase(pp);
-                #endif
-//      if(trace_me) std::cout << " dstdir: " << dstdir 
-//       << std::endl;
-         }  // dlen > 0
-         actStat = lstat64(dstdir.c_str(), &statStruct);
-         if(actStat == 0) {
-             dest_is_directory = (S_ISDIR(statStruct.st_mode) != 0);
-             if(require_directory && !dest_is_directory)
-                 e->Throw(" destination (arg #2) is not a directory, /REQUIRE_DIRECTORY specified");                
-                }
-         } // ndest == 1
-
-//  if(trace_me) {
-//      printf(" file_copy: nsrc= %d , 1st=%s ",nsrc,srctmp.c_str());
-//      printf("\n      ... ndest= %d dstdir = %s \n",ndest, dstdir.c_str());
-//      }
-    if(nsrc != ndest && !dest_is_directory)
-        e->Throw(" destination array must be same size as source ");
-    for(int k=0; k < nsrc; k++) { 
-
-        srctmp = (*p0S)[k];
-        FileListT fileList;
-        PathSearch( fileList, srctmp, noexpand_path);
-        SizeT nmove=fileList.size();
-//      if( trace_me) 
-//          printf(" file_copy: srctmp=%s ; nmove= %d",srctmp.c_str(),nmove);
-        if(nmove == 0) {
-            cout << " FILE_COPY: Invalid source file specified:"+srctmp<<endl;
-            continue;
-            }
-
-        bool dst_isadir = true;
-        dstStat = 0;
-        if( !dest_is_directory)  // Ruling out the single directory case.
-        {   // parameter 2 is not an existing directory (scalar)
-            dsttmp = (*p1S)[k];
-            if(!noexpand_path)  WordExp(dsttmp);
-            dstStat = stat64(dsttmp.c_str(), &statStruct);
-            dst_isadir = (dstStat == 0) &&
-                    (S_ISDIR(statStruct.st_mode) != 0);
-//          if( trace_me) cout << " XX dstStat, dsttmp " << dstStat, dsttmp ;
-            } 
-            else
-                dsttmp = dstdir;
-        // dsttmp = destination = a) the one and only directory (=dstdir, dst_isadir = true)
-        //          b) an existing directory name (=(*p1S)[k], dst_isadir = true)
-        //  c) a name of non-existant file/directory
-        //
-        //  d) 
-//      if(trace_me)
-//          printf(" dest_is_directory? %d dst_isadir? %d \n",dest_is_directory, dst_isadir);
-        if( !dst_isadir && recursive ) {
-//          if(trace_me) cout << " !dst_isadir && recursive " << std::endl;
-            ; } else
-        if( !dst_isadir ) {
-//          if( trace_me) cout << " !dst_isadir " << std::endl;
-            if(require_directory )  {
-                printf(" FILE_COPY: require_directory, %s%s\n"
-                        ,dsttmp.c_str()," is not a valid directory");
-                if(!verbose) continue;
-            }
-            if(nmove > 1) {
-                cout << " FILE_COPY: target for "<<nmove<<" multiple sources ("
-                <<srctmp<<") is not a directory:"+dsttmp<<endl;
-                continue;
-                }
-
-            result = 1;
-            char actualpath [PATH_MAX+1];
-            const char* fileC = fileList[0].c_str();
-            actStat = lstat64(fileC, &statStruct);
-        #ifdef _WIN32
-            DWORD dwattrib;
-            int addlink = 0;
-            fstat_win32(fileList[0], addlink, dwattrib);
-            statStruct.st_mode |= addlink;
-        #endif
-            bool isalink = S_ISLNK(statStruct.st_mode);
-            SizeT lenpath= statStruct.st_size;
-            if(isalink) actStat = stat64(fileC , &statStruct);
-                
-            if(S_ISDIR(statStruct.st_mode) != 0) {
-                if(verbose) cout << " FILE_COPY: FAILED to copy (directory) "
-                    << fileList[0]+" to "+dsttmp << endl;
-                    continue;
-                }
-            if( (strcmp(fileC, dsttmp.c_str()) == 0) ) {
-                if( allow_same && (dstStat == 0) ) continue;
-                printf(" FILE_COPY: '%s' and '%s' are the same file \n",
-                    fileC, dsttmp.c_str());
-                continue;
-            }
-
-            if(!require_directory && ((dstStat != 0) || overwrite)) 
-              if( isalink && copy_symlink) {
-        #ifndef _WIN32
-                if(verbose) cout << " FILE_COPY: symlink " << srctmp;
-                if( readlink(fileC, actualpath, PATH_MAX) != -1) {
-                        actualpath[lenpath] = '\0';
-                    result = symlink(actualpath,dsttmp.c_str());
-                    if(verbose) printf(" to %s->%s \n",
-                        dsttmp.c_str(),actualpath);
-                }
-        #else
-                if(verbose) 
-                   cout << " detected. WIN32 copy_symlink doesn't work"<<endl;
-        #endif
-                } else {
-                    if(verbose) cout << " FILE_COPY: copy "
-                    << srctmp+" to "<< dsttmp << endl;
-                    result = copy_basic(fileC,dsttmp.c_str());
-                } // (!require_directory && ((dstStat != 0) || overwrite)
-
-            else if(result!=0) 
-               cout << " FILE_COPY0: we FAILED to copy "
-                    << srctmp+" to "<< dsttmp << std::endl;
-// no dstdir
-            continue;
-            }  // !dst_isadir. We've provided a name, that is not a file, as target to directory.
-            else {  // dst_isadir || dstStat != 0
-//          if( trace_me) cout << " dst_isadir " << dst_isadir 
-//                          << " dsttmp: "<< dsttmp << 
-//                           " dstStat: "<< dstStat <<  std::endl;
-                if( dest_is_directory) ; else
-                if( dst_isadir && !recursive) continue;         // require /recursive, if appropriate, in FileCopy
-//           if(trace_me) cout << " file_copy, /recursive, dsttmp=" << dsttmp << std::endl;
-            }
-
-        FileCopy(fileList, dsttmp, overwrite, recursive,  copy_symlink, verbose);
-        }
-        return;
+    for (const Transfer& transfer : FindTransfers(e, Operation::copy, !e->KeywordSet(NOEXPAND_PATH),
+                                                   e->KeywordSet(REQUIRE_DIRECTORY))) {
+      CheckExists(e, transfer.source);
+      copier.Copy(transfer);
+    }
   }
 
-//exists as stub procedure for _WIN32 -- no need to compile here (and get errors) for WIN32.
-#ifndef _WIN32
-void file_link( EnvT* e)
-{ // code mostly originates in file_move (rename)
-    SizeT nParam=e->NParam( 2); 
-    DStringGDL* p0S = dynamic_cast<DStringGDL*>(e->GetParDefined(0));
-    if( p0S == NULL)
-      e->Throw( "String expression required in this context: "+
-        e->GetParString(0));
-    DStringGDL* p1S = dynamic_cast<DStringGDL*>(e->GetParDefined(1));
-    if( p1S == NULL)
-      e->Throw( "String expression required in this context: "+
-        e->GetParString(1));
-    string srctmp, dsttmp, dstdir;
-    struct stat64 statStruct;
-
+  void file_link( EnvT* e)
+  {
     static int NOEXPAND_PATH = e->KeywordIx("NOEXPAND_PATH");
     static int ALLOW_SAME = e->KeywordIx("ALLOW_SAME");
     static int HARDLINK = e->KeywordIx("HARDLINK");
     static int VERBOSE = e->KeywordIx("VERBOSE");
-    bool noexpand_path = e->KeywordSet(NOEXPAND_PATH);
-    bool allow_same = e->KeywordSet(ALLOW_SAME);
-    bool hardlink = e->KeywordSet(HARDLINK);
-    bool verbose = e->KeywordSet(VERBOSE);
-    int nsrc = p0S->N_Elements();
-    int ndest = p1S->N_Elements(); 
-    bool dest_is_directory= false;
-    int actStat, result, dststat;
-     if(ndest == 1) {
-          dstdir = (*p1S)[0];
-          if(!noexpand_path) WordExp(dstdir);
-         actStat = lstat64(dstdir.c_str(), &statStruct);
-         if(actStat == 0) {
-            dest_is_directory = (S_ISDIR(statStruct.st_mode) != 0);
-
-            if(dest_is_directory) 
-                 AppendIfNeeded(dstdir,lib::PathSeparator());
-            else
-                 e->Throw(" destination (arg #2) is not a directory, /REQUIRE_DIRECTORY specified");
-            
-        }
-     }
-
-    if(nsrc != ndest && !dest_is_directory)
-        e->Throw(" destination array must be same size as source ");
-    for(int k=0; k < nsrc; k++) { 
-        srctmp = (*p0S)[k];
-
-        FileListT fileList;
-        PathSearch( fileList, srctmp, noexpand_path);
-        
-        SizeT nmove=fileList.size();
-        if(nmove == 0) {
-            cout << " FILE_LINK: Invalid source file to link:"+srctmp<<endl;
-            continue;
-        }
-        char actualpath [PATH_MAX+1];
-        const char* fileC = fileList[0].c_str();
-
-        bool dst_isadir = true;
-        int dstStat = 0;
-        if(dest_is_directory)
-            dsttmp = dstdir;
-        else {
-            dsttmp = (*p1S)[k];
-            if(!noexpand_path)  WordExp(dsttmp);
-            dstStat = lstat64(dsttmp.c_str(), &statStruct);
-            dst_isadir = (dstStat == 0) &&
-                    (S_ISDIR(statStruct.st_mode) != 0);
-            }
-        result = 1;
-        if(!dst_isadir) {
-
-            if(nmove > 1) {
-                cout << " FILE_LINK: target for "<<nmove<<" multiple sources ("
-                <<srctmp<<") is not a directory:"+dsttmp<<endl;
-                continue;
-            }
-// (Single file) 
-            if((dstStat != 0)) {
-//
-// this is not right but these links work much better:
-//              if(!noexpand_path) fileC = realpath(fileC, actualpath);
-#ifndef _WIN32
-                if(hardlink)
-                    result = link(fileC,dsttmp.c_str());
-                else
-                    result = symlink(fileC,dsttmp.c_str());
-#endif
-                if(verbose && result==0) cout << " FILE_LINK: linked "
-                        << srctmp+" to "<< dsttmp << endl;
-                if(result != 0) cout << " FILE_LINK0: FAILED to link "
-                        << srctmp+" to "<< dsttmp << endl;
-                }
-            continue;
-            }
-
-        AppendIfNeeded(dsttmp,lib::PathSeparator());
-        for(SizeT isrc = 0; isrc < nmove; isrc++) {
-            fileC = fileList[isrc].c_str();
-//
-// this is not right but these links work much better:
-//          if(!noexpand_path) fileC = realpath(fileC, actualpath);         
-#ifndef _WIN32
-            char buf[ PATH_MAX+1];
-            strncpy(buf, fileC, PATH_MAX+1);
-            string bname = basename(buf);
-            srctmp = dsttmp+bname;
-            if(hardlink)
-                result = link(fileC,srctmp.c_str());
-            else
-                result = symlink(fileC,srctmp.c_str());
-#endif
-            if(verbose && result==0) printf(" FILE_LINK: linked %s %s %s \n"
-                ,fileC, " to ", srctmp.c_str());
-            if(result != 0) cout << " FILE_LINK1: FAILED to link "
-                    << fileList[isrc]+" to "<< srctmp << endl;
-            }
-        }
-        return;
-//
-}
-#endif
-    
-void file_move( EnvT* e)
-{
-    SizeT nParam=e->NParam( 2); 
-    DStringGDL* p0S = dynamic_cast<DStringGDL*>(e->GetParDefined(0));
-    if( p0S == NULL)
-      e->Throw( "String expression required in this context: "+
-        e->GetParString(0));
-    DStringGDL* p1S = dynamic_cast<DStringGDL*>(e->GetParDefined(1));
-    if( p1S == NULL)
-      e->Throw( "String expression required in this context: "+
-        e->GetParString(1));
-    string srctmp, dsttmp, dstdir;
-    struct stat64 statStruct;
-        
-    static int NOEXPAND_PATH = e->KeywordIx( "NOEXPAND_PATH");
-    static int ALLOW_SAME = e->KeywordIx( "ALLOW_SAME");
-    static int OVERWRITE = e->KeywordIx( "OVERWRITE");
-    static int REQUIRE_DIRECTORY = e->KeywordIx( "REQUIRE_DIRECTORY");
-    static int VERBOSE = e->KeywordIx( "VERBOSE");
-    bool noexpand_path = e->KeywordSet(NOEXPAND_PATH);
-    bool allow_same = e->KeywordSet(ALLOW_SAME);
-    bool overwrite = e->KeywordSet(OVERWRITE);
-    bool require_directory = e->KeywordSet(REQUIRE_DIRECTORY);
-    bool verbose = e->KeywordSet(VERBOSE);
-    int nsrc = p0S->N_Elements();
-    int ndest = p1S->N_Elements(); 
-    if(ndest > 0) dstdir = (*p1S)[0];
-    if(!noexpand_path) WordExp(dstdir);
-    if( dstdir[0] == '~') {
-        char* homeDir = getenv( "HOME");
-        if( homeDir == NULL) homeDir = getenv("HOMEPATH");
-        if( homeDir != NULL)
-            dstdir = string( homeDir) + lib::PathSeparator() + dstdir.substr(1);
-       }
-    bool dest_is_directory= false;
-    int actStat, result, dststat;
-    if(ndest == 1) {
-        size_t dlen = dstdir.length();
-        if( dlen > 0) {
-          if( dstdir[0] == '.' ) {
-            if(dlen == 1) dstdir = GetCWD();
-            else if (dstdir[1] == '/') dstdir = GetCWD() + dstdir.substr(1);
-        #ifdef _WIN32
-            else if (dstdir[1] == '\\') dstdir = GetCWD() + dstdir.substr(1);
-        #endif
-            else if (dlen >= 2 && dstdir[1] =='.') {
-                if( dlen == 2) dstdir = Dirname(GetCWD());
-                else if (dstdir[2] == '/') dstdir = Dirname(GetCWD()) + dstdir.substr(2);
-            #ifdef _WIN32
-                else if (dstdir[2] == '\\') dstdir = Dirname(GetCWD()) + dstdir.substr(2);              
-            #endif
-                } // (dlen >= 2 && dstdir[1]='.')
-            }// dstdir[0] == '.'
-            size_t pp = dstdir.rfind( lib::PathSeparator());//remove and back if last
-            if (pp!=string::npos && pp==dstdir.size()-1) dstdir.erase(pp);
-                #ifdef _WIN32
-                pp = dstdir.rfind("\\");
-            if (pp!=string::npos && pp==dstdir.size()-1) dstdir.erase(pp);
-            #endif
-         }  // dlen > 0
-        actStat = lstat64(dstdir.c_str(), &statStruct);
-        if(actStat == 0) {
-             dest_is_directory = (S_ISDIR(statStruct.st_mode) != 0);
-             if(require_directory && !dest_is_directory)
-                 e->Throw(" destination (arg #2) is not a directory, /REQUIRE_DIRECTORY specified");
-             if(dest_is_directory) 
-                 AppendIfNeeded(dstdir,lib::PathSeparator());
-            }
-        } // (ndest == 1)
-
-    if(nsrc != ndest && !dest_is_directory) { 
-        e->Throw("Requested operation requires arguments to have same number of elements.");
+    // A symbolic link contains the name, not the file: a relative name starts at the directory of
+    // the link, and the file does not have to exist (yet).
+    const bool isHard = e->KeywordSet(HARDLINK);
+    const Operation operation = isHard ? Operation::hardLink : Operation::symbolicLink;
+    for (const Transfer& transfer : FindTransfers(e, operation, !e->KeywordSet(NOEXPAND_PATH))) {
+      if (!CheckTransfer(e, transfer, e->KeywordSet(ALLOW_SAME), false)) continue;
+      const auto& [source, destination, inDirectory] = transfer;
+      const fs::path from = gdlpath::ToPath(source), to = gdlpath::ToPath(destination);
+      std::error_code error;
+      if (isHard) fs::create_hard_link(from, to, error);
+      else if (fs::is_directory(DirectoryOf(to) / from, error)) fs::create_directory_symlink(from, to, error);
+      else fs::create_symlink(from, to, error);
+      if (error) e->Throw("Unable to link " + source + " to " + destination + ": " + error.message());
+      if (e->KeywordSet(VERBOSE)) Message("FILE_LINK: Linked " + source + " to " + destination);
     }
-    for(int k=0; k < nsrc; k++) { 
-        srctmp = (*p0S)[k];
-        FileListT fileList;
-        PathSearch( fileList, srctmp, noexpand_path );
-        SizeT nmove=fileList.size();
-        if(nmove == 0) e->Throw("Unable to obtain file status. File: "+srctmp);
-        bool dst_isadir = true;
-        int dstStat = 0;
-        if(dest_is_directory)
-            dsttmp = dstdir;
-        else {
-            dsttmp = (*p1S)[k];
-            if(!noexpand_path)  WordExp(dsttmp);
-            dstStat = lstat64(dsttmp.c_str(), &statStruct);
-            dst_isadir = (dstStat == 0) &&
-                    (S_ISDIR(statStruct.st_mode) != 0);
-        }
-        result = 1;
-        if(!dst_isadir) {
-            if(require_directory && !verbose) continue;
-            if(nmove > 1) e->Throw("Destination must be a directory. File: "+dsttmp);
-// Single file rename: rename(source, destination). Some rename() will not work, e.g., cross-device links.
-// to avoid this, if rename returns -1 (error) then we try silently a copy + delete.
-            if(!require_directory && ((dstStat != 0) || overwrite)) {
-                result = rename(fileList[0].c_str(),dsttmp.c_str());
-                if(result != 0) 
-                {
-                  std::string initial_reason=std::string(strerror(errno)); 
-                  //try a copy
-                  try {
-                    std::ifstream  src(fileList[0], std::ios::binary);
-                    std::ofstream  dst(dsttmp,   std::ios::binary);
-                    dst << src.rdbuf();
-                  } catch( ... ) {
-                    e->Throw("Unable to move file "+srctmp+", reason: "+std::string(strerror(errno)));
-                  }
-                  if( remove(fileList[0].c_str()) != 0 ) {
-                    std::string further_reason=std::string(strerror(errno)); 
-                    Warning("Unable to delete file "+fileList[0]+", reason: "+std::string(strerror(errno)));
-                  }
-                }
-                if(verbose && result==0) cout << " FILE_MOVE: moved "
-                        << srctmp+" to "<< dsttmp << endl;
-            }
-            continue;
-            }
-//
-        AppendIfNeeded(dsttmp,lib::PathSeparator());
-        for(SizeT isrc = 0; isrc < nmove; isrc++) {
-        #ifdef _WIN32
-            char drive[_MAX_DRIVE];
-            char dir[_MAX_DIR];
-            char fname[_MAX_FNAME];
-            char ext[_MAX_EXT];
-
-            _splitpath( fileList[isrc].c_str(),drive,dir,fname,ext);
-            string bname = string(fname)+ext;
-        #else
-            char buf[ PATH_MAX+1];
-            strncpy(buf, fileList[isrc].c_str(), PATH_MAX+1);
-            string bname = basename(buf);
-        #endif
-            srctmp = dsttmp+bname;
-            result = rename(fileList[isrc].c_str(),srctmp.c_str());
-            if(verbose && result==0) cout << " FILE_MOVE: moved "
-                    << fileList[isrc]+" to "<< srctmp << endl;
-            if(result != 0) cout << " FILE_MOVE: FAILED to move "
-                    << fileList[isrc]+" to "<< srctmp << endl;
-            }
-        }
-        return;
   }
 
-  BaseGDL* routine_dir_fun( EnvT* e)
+  void file_move( EnvT* e)
   {
-    EnvStackT& callStack = e->Interpreter()->CallStack();
-
-    string path=callStack.back()->GetFilename();
-    string toto=Dirname(path, true);
-
-    return new DStringGDL(toto);
+    static int NOEXPAND_PATH = e->KeywordIx("NOEXPAND_PATH");
+    static int REQUIRE_DIRECTORY = e->KeywordIx("REQUIRE_DIRECTORY");
+    static int ALLOW_SAME = e->KeywordIx("ALLOW_SAME");
+    static int OVERWRITE = e->KeywordIx("OVERWRITE");
+    static int VERBOSE = e->KeywordIx("VERBOSE");
+    for (const Transfer& transfer : FindTransfers(e, Operation::move, !e->KeywordSet(NOEXPAND_PATH),
+                                                   e->KeywordSet(REQUIRE_DIRECTORY))) {
+      CheckExists(e, transfer.source);
+      CheckRemovable(e, transfer.source);
+      const auto& [source, destination, inDirectory] = transfer;
+      if (inDirectory || !IsOtherSpelling(source, destination)) {
+        if (!CheckTransfer(e, transfer, e->KeywordSet(ALLOW_SAME), e->KeywordSet(OVERWRITE))) continue;
+        if (IsRealDirectory(source)) CheckNotInside(e, transfer);
+      }
+      std::error_code error;
+      fs::rename(gdlpath::ToPath(source), gdlpath::ToPath(destination), error);
+      if (error == std::errc::cross_device_link) {
+        error.clear();
+        MoveByCopy(e, transfer, error);
+      }
+      if (error) e->Throw("Unable to move " + source + " to " + destination + ": " + error.message());
+      if (e->KeywordSet(VERBOSE)) Message("FILE_MOVE: Moved " + source + " to " + destination);
+    }
   }
 
 } // namespace lib

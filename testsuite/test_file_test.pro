@@ -13,6 +13,21 @@
 ;     * Adding tests on Dangling Symlinks ...
 ;     * Adding new tests on Unix files (get_mode=, special type ...)
 ; - 2020-06-03 : small change for *BSD 
+; - 2026 : dasergatskov : use any block device that exists, and test
+;     GET_MODE with files that have known modes. The checks for GDL only are
+;     in TEST_FILE_TEST_GDL
+;
+; -----------------------------------------------
+;
+; a block device of this computer; '' if there is none (containers)
+;
+function TFT_BLOCK_DEVICE
+;
+devices=FILE_SEARCH('/dev/*', /TEST_BLOCK_SPECIAL, count=nb_devices)
+for ii=0, nb_devices-1 do if ~FILE_TEST(devices[ii], /SYMLINK) then return, devices[ii]
+return, ''
+;
+end
 ;
 ; -----------------------------------------------
 ;
@@ -40,9 +55,15 @@ FILE_DELETE, tdirsym1
 ; if "tdirsym1" fully removed ? dir, symlink & dangling_symlink ?
 if FILE_TEST(tdirsym1) then ERRORS_ADD, nb_errors, 'dir 1 not removed !!' 
 ;
-if ~FILE_TEST(tdirsym2) then ERRORS_ADD, nb_errors, 'dir. 2 (a symlink) was removed' 
+; 2026 : dasergatskov : as in IDL, a dangling link does not exist for
+;   FILE_TEST, except with /DANGLING_SYMLINK
+if ~(FILE_INFO(tdirsym2)).exists then ERRORS_ADD, nb_errors, 'dir. 2 (a symlink) was removed'
+if FILE_TEST(tdirsym2) then ERRORS_ADD, nb_errors, 'dir. 2 (dangling) exists'
+info=FILE_INFO(tdirsym2)
+if ~ARRAY_EQUAL([info.symlink, info.dangling_symlink, info.size], [0,1,0]) then $
+   ERRORS_ADD, nb_errors, 'FILE_INFO of a dangling link'
 if FILE_TEST(tdirsym2, /regular) then ERRORS_ADD, nb_errors, 'dir. 2 is now regular'
-if ~FILE_TEST(tdirsym2, /symlink) then ERRORS_ADD, nb_errors, 'dir. 2 is not a symlink' 
+if FILE_TEST(tdirsym2, /symlink) then ERRORS_ADD, nb_errors, 'dir. 2 (dangling) is a symlink'
 if ~FILE_TEST(tdirsym2, /dangling) then ERRORS_ADD, nb_errors, 'dir. 2 NOT seen as dangling'
 ;
 ; removing dangling file 2
@@ -257,12 +278,9 @@ if FILE_TEST(special_file, /regular) then ERRORS_ADD, nb_errors, mess+'is NOT a 
 ;
 ; testing /block file
 ;
-special_file=''
-if (!version.os EQ 'linux') then special_file='/dev/sda'
-if (!version.os EQ 'darwin') then special_file='/dev/disk0'
+special_file=TFT_BLOCK_DEVICE()
 if (STRLEN(special_file) EQ 0) then begin
-   MESSAGE, /continue, 'We don''t know a special Block file on your OS'
-   MESSAGE, /continue, 'Please contribute !! FixMe'
+   MESSAGE, /continue, 'No block device found, not tested'
 endif else begin
    mess='This special file '+special_file+' '
    if ~FILE_TEST(special_file) then ERRORS_ADD, nb_errors, mess+'should exist !'
@@ -297,16 +315,16 @@ endif
 ;
 nb_errors=0
 ;
-file=FILE_WHICH('Saturn.jpg', /INCLUDE_CURRENT_DIR)
-mess='This file '+file+' '
-expected_modes=[511L,436L,420L]
-exist=FILE_TEST(file, get_mode=mode)
-if ~exist then begin
-   ERRORS_ADD, nb_errors, mess+'should exist !'
-endif else begin
-   w=where(mode eq expected_modes, count)
-   if (count eq 0) then ERRORS_ADD, nb_errors, mess+'has a bad mode !'
-endelse
+file='tfile_for_FILE_TEST_mode'
+modes=['600'o, '640'o, '755'o]
+for ii=0, N_ELEMENTS(modes)-1 do begin
+   OPENW, lun, file, /get_lun
+   FREE_LUN, lun
+   FILE_CHMOD, file, modes[ii]
+   if ~FILE_TEST(file, get_mode=mode) || (mode NE modes[ii]) then $
+      ERRORS_ADD, nb_errors, 'bad mode, expected '+STRING(modes[ii], format='(O3.3)')
+   FILE_DELETE, file
+endfor
 ;
 ; testing /char file
 ;
@@ -321,29 +339,35 @@ endif else begin
         ERRORS_ADD, nb_errors, mess+'has a bad mode !'
 endelse
 ;
-; testing /block file
-;
-file_block=''
-if (!version.os EQ 'linux') then file_block='/dev/sda'
-if (!version.os EQ 'darwin') then file_block='/dev/disk0'
-if (STRLEN(file_block) EQ 0) then begin
-   MESSAGE, /continue, 'We don''t know a special Block file on your OS'
-   MESSAGE, /continue, 'Please contribute !! FixMe'
-endif else begin
-   mess='This file '+file_block+' '
-   expected_mode=432L
-   exist=FILE_TEST(file_block, get_mode=mode)
-   if ~exist then begin
-      ERRORS_ADD, nb_errors, mess+'should exist !'
-   endif else begin
-      if (mode ne expected_mode)  then $
-        ERRORS_ADD, nb_errors, mess+'has a bad mode !'
-   endelse
-endelse
-;
 ; ----- final ----
 ;
 BANNER_FOR_TESTSUITE, 'TEST_FILE_TEST_GET_MODE', nb_errors, /status
+ERRORS_CUMUL, cumul_errors, nb_errors
+if KEYWORD_SET(test) then STOP
+;
+end
+;
+; -----------------------------------------------
+; GDL only (IDL: not known)
+;
+pro TEST_FILE_TEST_GDL, cumul_errors, test=test
+;
+nb_errors=0
+;
+; the same variable for the names and the modes
+file='tfile_for_FILE_TEST_same_variable'
+OPENW, lun, file, /get_lun
+FREE_LUN, lun
+exist=FILE_TEST(file, get_mode=mode)
+names=[file, 'no_such_file']
+exist=FILE_TEST(names, get_mode=names)
+if ~ARRAY_EQUAL(exist, [1,0]) then ERRORS_ADD, nb_errors, 'names used for GET_MODE'
+if ~ARRAY_EQUAL(names, [mode,0]) then ERRORS_ADD, nb_errors, 'modes instead of names'
+FILE_DELETE, file
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_FILE_TEST_GDL', nb_errors, /status
 ERRORS_CUMUL, cumul_errors, nb_errors
 if KEYWORD_SET(test) then STOP
 ;
@@ -369,6 +393,9 @@ TEST_FILE_TEST_FILE_SYMLINK, cumul_errors, test=test
 TEST_FILE_TEST_DIR_BASIC, cumul_errors, test=test
 TEST_FILE_TEST_DIR_SYMLINK, cumul_errors, test=test
 TEST_FILE_TEST_DIR_DANGLING, cumul_errors, test=test
+;
+DEFSYSV, '!GDL', exists=is_gdl
+if is_gdl then TEST_FILE_TEST_GDL, cumul_errors, test=test
 ;
 ; ----------------- final message ----------
 ;

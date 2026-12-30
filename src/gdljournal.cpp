@@ -34,6 +34,7 @@
 #include "initsysvar.hpp"
 #include "basic_pro.hpp"
 #include "file.hpp"
+#include "gdlpath.hpp"
 
 namespace lib
 {
@@ -73,6 +74,7 @@ namespace lib
       } else if (nParam == 1) {
         //case 1b: open with filename
         e->AssureStringScalarPar(0, gdljournal_filename);
+        gdljournal_filename = gdlpath::Expand(gdljournal_filename, gdlpath::Access::write);
       }
 
       DLong jLUN = GetLUN();
@@ -146,7 +148,7 @@ namespace lib
 
       write_journal_comment("Journal File for " + user + "@" + host);
 
-      DString cur = GetCWD();
+      DString cur = gdlpath::CurrentDirectory();
 
       write_journal_comment("Working directory: " + cur);
 

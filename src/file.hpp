@@ -19,8 +19,6 @@
 #define FILE_HPP_
 #include "dinterpreter.hpp"
 
-std::string replaceAllOccurencesOfDefaultTokens(const std::string& s, const std::string& f, const std::string& r);
-
 namespace lib {
   // library functions
   BaseGDL* file_test( EnvT* e);
@@ -34,6 +32,7 @@ namespace lib {
 
   BaseGDL* file_expand_path( EnvT* e);
   BaseGDL* file_search( EnvT* e);
+  BaseGDL* findfile( EnvT* e);
 
   BaseGDL* file_same( EnvT* e);
 
@@ -48,12 +47,13 @@ namespace lib {
   void file_link( EnvT* e);
   
   // helper functions
-  void ExpandPath( FileListT& result,
-		   const DString& dirN, 
-		   const DString& pat,
-		   bool all_dirs = false);
-
-  DString GetCWD(); // also used by gdljournal.cpp
+  // The directories in a path definition string, see EXPAND_PATH: "+dir" stands for dir and all
+  // directories below it, but only those with files of the given kind unless allDirectories is set.
+  enum class PathOf { routines, modules, help };
+  // An incomplete "${" is an error, or an ordinary part of a name with keepMalformed.
+  FileListT ExpandSearchPath(const std::string& definition, PathOf kind, bool allDirectories = false,
+                             bool keepMalformed = false);
+  std::string JoinSearchPath(const FileListT& directories);
 
   // SA:
   void file_mkdir( EnvT* e);

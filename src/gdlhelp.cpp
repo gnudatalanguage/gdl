@@ -55,45 +55,9 @@
 #endif
 
 
-#ifndef _MSC_VER
-#	include <dirent.h>
-#else
-// MSC workaround implementation in file.cpp
-/*
-  Declaration of POSIX directory browsing functions and types for Win32.
+#include <filesystem>
 
-  Author:  Kevlin Henney (kevlin@acm.org, kevlin@curbralan.com)
-  History: Created March 1997. Updated June 2003.
-  Rights:  See end of file.
-*/
-extern "C" {
-  
-  typedef struct DIR DIR;
-  
-  struct dirent {
-    char *d_name;
-  };
-  
-  DIR           *opendir(const char *);
-  int           closedir(DIR *);
-  struct dirent *readdir(DIR *);
-  void          rewinddir(DIR *);
-  
-  /*
-    Copyright Kevlin Henney, 1997, 2003. All rights reserved.
-    
-    Permission to use, copy, modify, and distribute this software and its
-    documentation for any purpose is hereby granted without fee, provided
-    that this copyright and permissions notice appear in all copies and
-    derivatives.
-    
-    This software is supplied "as is" without express or implied warranty.
-    
-    But that said, if there are any problems please get in touch.
-  */
-  
-} // extern "C"
-#endif
+#include "gdlpath.hpp"
 
 #if 0
 #ifdef __APPLE__
@@ -446,39 +410,22 @@ static void help_Output(BaseGDL** outputKW, ostringstream& ostr, SizeT &nlines, 
 // showing HELP, /path_cache
 void help_path_cached(ostream& ostr, SizeT &lines_count) {
 
-  struct dirent *dp;
-  const char *ProSuffix1 = ".pro";
-  const char *ProSuffix2 = ".sav";
-  int ProSuffixLen = strlen(ProSuffix1);
-
-  string tmp_fname;
-  size_t found;
-
   StrArr path = StrArr(CurrentPathList);
 
   std::sort(path.begin(),path.end());
   ostr << "!PATH Cache (Enabled, "<< path.size() <<" directories)" << '\n';
   lines_count = 1;
 
-  for (StrArr::iterator CurrentDir = path.begin(); CurrentDir != path.end(); ++CurrentDir) {
-    //	  cout << "1>>" << (*CurrentDir).c_str() << "<<" <<'\n';
-    DIR* dirp = opendir((*CurrentDir).c_str());
-    //cout << "2>>" << dirp << "<<" <<'\n';
-    if (dirp != NULL) {
-      int NbProFilesInCurrentDir = 0;
-      while ((dp = readdir(dirp)) != NULL) {
-	tmp_fname = dp->d_name;
-	found = tmp_fname.rfind(ProSuffix1);
-	if (found == std::string::npos) found = tmp_fname.rfind(ProSuffix2);
-	if (found != std::string::npos) {
-	  if ((found + ProSuffixLen) == tmp_fname.length())
-	    ++NbProFilesInCurrentDir;
-	}
-      }
-      closedir(dirp);
-      ++lines_count;
-      ostr << *CurrentDir << " (" << NbProFilesInCurrentDir << " files)" << '\n';
-    }
+  const gdlpath::Pattern routines("*.{pro,sav}");
+  for (const string& directory : path) {
+    std::error_code error;
+    std::filesystem::directory_iterator entry(gdlpath::ToPath(gdlpath::ExpandHome(directory)), error);
+    if (error) continue;
+    int nbFiles = 0;
+    for (const std::filesystem::directory_iterator end; !error && entry != end; entry.increment(error))
+      if (const auto name = gdlpath::EntryName(*entry); name && routines.MatchesName(*name)) ++nbFiles;
+    ++lines_count;
+    ostr << directory << " (" << nbFiles << " files)" << '\n';
   }
 }
 

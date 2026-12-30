@@ -28,8 +28,24 @@ for ii=0, N_ELEMENTS(to_delete)-1 do begin
 endfor
 ;
 end
+;
+; 2026 : dasergatskov : FILE_COPY halts if it cannot copy
+;
+pro TFC_REFUSED, sources, destinations, _extra=extra
+CATCH, error_status
+if error_status NE 0 then begin
+   CATCH, /cancel
+   return
+endif
+FILE_COPY, sources, destinations, _extra=extra
+MESSAGE, /continue, 'this copy should be refused'
+EXIT, status=1
+end
+;
+; 2026 : dasergatskov : a literal name, as in DEL_TEST_FILES
+;
 pro create_dummyfile, filename
-openw,lun,/get, filename & free_lun,lun
+openw,lun,/get, filename, /noexpand_path & free_lun,lun
 return
 end
 pro FILE_APPEND,filename, more
@@ -44,9 +60,14 @@ end
 pro TEST_FILE_COPY, test=test, verbose=verbose
 ;
 
-; Clean up any residue and create test directory
+; Work in a private directory, even when the caller already has files with these names.
+work=DIRECTORY_FOR_TESTSUITE()
+CD, current=old_dir
+CD_FOR_TESTSUITE, work
+old_path=!PATH
+!PATH=old_dir+PATH_SEP(/SEARCH_PATH)+!PATH
+
 tdir='tdir_test_f_copy_gdl'
-if FILE_TEST(tdir) then file_delete,tdir,/recursive
 file_mkdir,tdir
 
 all_files_and_directories=tdir 
@@ -95,7 +116,7 @@ for ii=0, N_ELEMENTS(files1)-1 do file_append, files1[ii], more
 ;
 print , 'COPY N2'
 ; Copy files1 into tdir again
- FILE_COPY, files1 , tdir, verbose=verbose
+ TFC_REFUSED, files1 , tdir, verbose=verbose
 ;
 sce=FILE_INFO(files1)
 dest=FILE_INFO(f1) 
@@ -127,7 +148,7 @@ for ii=0, N_ELEMENTS(files1)-1 do file_append, files1[ii], more
 ;
 print , 'Require_dir (but not a dir)' 
 
- FILE_COPY, files1 , files2 , /require_dir, verbose=verbose
+ TFC_REFUSED, files1 , files2 , /require_dir, verbose=verbose
 ; if files2 exist : error
 ;
 ;	print,file_test(files2)
@@ -153,7 +174,7 @@ if ~array_equal(sce.size, dest.size) then begin &$
 ; Without allow_same
 print , 'WITHOUT ALLOW_SAME: files1 , files1'
 ;'
- FILE_COPY, files1 , files1, verbose=verbose
+ TFC_REFUSED, files1 , files1, verbose=verbose
 ;
 ; With Allow_same
 print , 'WITH ALLOW_SAME  :files1 , files1'
@@ -180,7 +201,7 @@ for ii=0,N_ELEMENTS(tdir2)-1 do $
 ;
 print , 'WITHOUT RECURSIVE'
 ;	if KEYWORD_SET(test) then STOP
- FILE_COPY, tdir2 , tdir , verbose=verbose
+ TFC_REFUSED, tdir2 , tdir , verbose=verbose
 ;
 ;tdir/tdir2 : copy not allowed
 ;
@@ -203,6 +224,9 @@ if ~array_equal(FILE_TEST(td2cp),1) then begin  &$
 ;
 ;delete all
 DEL_TEST_FILES, all_files_and_directories
+!PATH=old_path
+CD_FOR_TESTSUITE, old_dir
+FILE_DELETE, work, /RECURSIVE, /NOEXPAND_PATH
 ;
 print, 'All tests done'
 ;

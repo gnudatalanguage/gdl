@@ -24,10 +24,14 @@ end
 
 pro TEST_FILE_DELETE, cumul_errors, test=test, help=help, verbose=verbose
 
-; AC 2026-04-02 temporary short-cut for tests on MSwin
-if (!version.os_family eq 'Windows') then EXIT, status=77
-
 errors = 0
+
+; Work in a private directory, even when the caller already has files with these names.
+work=DIRECTORY_FOR_TESTSUITE()
+CD, current=old_dir
+CD_FOR_TESTSUITE, work
+old_path=!PATH
+!PATH=old_dir+PATH_SEP(/SEARCH_PATH)+!PATH
 
 ; ----------
 ; File tests
@@ -35,22 +39,22 @@ errors = 0
 
 files_simple = ['fd_test1a', 'fd_test1b', 'fd_test2']
 
-; NOTE: IDL truncates filenames containing '$' in verbose output
+; The caller may have an environment variable named chops.
 file_special = '$chops &up st.rings'
 allfiles = [files_simple, file_special]
 
 ; Creation of test files
 
 foreach f, allfiles do begin
-   if FILE_TEST(f) EQ 0 then begin
-      openw, lun, f, /get
+   if FILE_TEST(f, /NOEXPAND_PATH) EQ 0 then begin
+      openw, lun, f, /get, /NOEXPAND_PATH
       free_lun, lun
    endif
 endforeach
 
 ; Verify creation
 
-err = where(FILE_TEST(allfiles) EQ 0, nerr)
+err = where(FILE_TEST(allfiles, /NOEXPAND_PATH) EQ 0, nerr)
 if nerr GT 0 then begin
    ERRORS_ADD, errors, 'Setup failure, following files were not created: ' + STRJOIN(allfiles[err], ', ')
 endif 
@@ -58,10 +62,11 @@ endif
 ;
 ; Try Deletion, then Verify Deletion
 
-FILE_DELETE, allfiles, verbose=verbose
+FILE_DELETE, files_simple, verbose=verbose
+FILE_DELETE, file_special, /NOEXPAND_PATH, verbose=verbose
 
 foreach f, allfiles do begin
-   if FILE_TEST(f) NE 0 then begin
+   if FILE_TEST(f, /NOEXPAND_PATH) NE 0 then begin
       ERRORS_ADD, errors, 'File not deleted: ' + f
    endif
 endforeach
@@ -72,7 +77,7 @@ endforeach
 ; ---------------
 
 tdir_empty = ['test_dir1', '$&dir2_&-spec$'] ; what abt a * or space
-tdir_nonempty = ['td2_1', 'td2_2']
+tdir_nonempty = ['test_dir2', 'test_dir3'] ; not those of test_file_copy, it may run at the same time
 
 ;
 ; --- Create and Delete empty directories
@@ -147,7 +152,9 @@ endforeach
 
 ; Rename tmp into wildcard file, making sure it doesn't exist before
 
-FILE_MOVE, 'exp_tmp.txt', 'exp_*.txt', /noexpand_path
+; Brackets are valid on Windows too. Without /NOEXPAND_PATH the pattern matches two files.
+literal = 'exp_[12].txt'
+FILE_MOVE, 'exp_tmp.txt', literal, /noexpand_path
 
 ; Sanity check
 
@@ -159,10 +166,10 @@ endif
 ;
 ; Test WITH /NOEXPAND_PATH (literal deletion only)
 
-FILE_DELETE, 'exp_*.txt', /noexpand_path, verbose=verbose
+FILE_DELETE, literal, /noexpand_path, verbose=verbose
 
 ; Literal file must be gone
-if FILE_TEST('exp_*.txt', /noexpand_path) NE 0 then begin
+if FILE_TEST(literal, /noexpand_path) NE 0 then begin
    ERRORS_ADD, errors, 'ERROR: literal wildcard file not deleted with /NOEXPAND_PATH'
 endif
 
@@ -241,6 +248,10 @@ endif
 ; -----
 ; Final
 ; -----
+
+!PATH=old_path
+CD_FOR_TESTSUITE, old_dir
+FILE_DELETE, work, /RECURSIVE, /NOEXPAND_PATH
 
 BANNER_FOR_TESTSUITE, 'TEST_FILE_DELETE', errors ;, /short
 

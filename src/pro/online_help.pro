@@ -191,7 +191,7 @@ endif
 ; if not found in the !PATH, this file is downloaded the first time
 ;
 if KEYWORD_SET(ourPdf) then begin
-   local_pdf=FILE_WHICH(!path, 'gdl.pdf',/include_current_dir)
+   local_pdf=FILE_WHICH(!path, 'gdl.pdf',/include_current_dir, /literal)
    ;;
    ;; if no "gdl.pdf" in the !Path, trying to download it
    if STRLEN(local_pdf) EQ 0 then begin
@@ -206,7 +206,7 @@ if KEYWORD_SET(ourPdf) then begin
       if (STRLEN(script) GT 0) then begin
          SPAWN, script+path2pdf+'gdl.pdf', ok, pb
       endif
-      local_pdf=FILE_WHICH(!path, 'gdl.pdf',/include_current_dir)
+      local_pdf=FILE_WHICH(!path, 'gdl.pdf',/include_current_dir, /literal)
    endif
    ;;
    if (STRLEN(local_pdf) GT 0) then begin
@@ -214,9 +214,9 @@ if KEYWORD_SET(ourPdf) then begin
          ;; activating the search capability inside PDF, 
          ;; worked on Acroread pluging
          ;; should worked withing 
-         link='file://'+FILE_EXPAND_PATH(local_pdf)+'#search="'+name+'"'
+         link='file://'+local_pdf+'#search="'+name+'"'
       endif else begin
-         link='file://'+FILE_EXPAND_PATH(local_pdf)
+         link='file://'+local_pdf
       endelse
    endif else begin
       MESSAGE, /continue, 'GDL pdf documentaion not found :('
