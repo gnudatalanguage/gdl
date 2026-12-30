@@ -252,6 +252,9 @@ pro sax_resource_fixtures, directory, good, bad, external
 end
 
 pro test_xmlsax_resources, iterations=iterations
+
+FORWARD_FUNCTION EXPAT_EXISTS
+
   common sax_resource_results, errors
   common sax_resource_copies, copied, savefile
   errors = 0
@@ -261,7 +264,7 @@ pro test_xmlsax_resources, iterations=iterations
     message, 'GDL only, skipped.', /informational
     return
   endif
-  if ~expat_exists() then exit, status=77
+  if ~EXPAT_EXISTS() then exit, status=77
   if n_elements(iterations) eq 0 then iterations = 20
   ; Use generated fixtures independently of test_xmlsax's path fix.
   suffix = strtrim(string(systime(/seconds), format='(F20.6)'), 2)

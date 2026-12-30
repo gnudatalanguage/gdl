@@ -340,13 +340,17 @@ pro sax_compat_gdl_only, parser
 end
 
 pro test_xmlsax_compat
-  common sax_compat_result, events, text, errors, input
-  defsysv, '!GDL', exists=is_gdl
-  if is_gdl then if ~expat_exists() then exit, status=77
-  errors = 0
-  sax_compat_options, 'undefined', [1,0,0], [2,2,1]
-  sax_compat_options, '!NULL', [1,0,0], [2,2,1], mode=!null, schema=!null, prefixes=!null
-  sax_compat_options, 'zero', [0,0,0], [0,0,0], mode=0, schema=0, prefixes=0
+
+FORWARD_FUNCTION EXPAT_EXISTS
+
+common sax_compat_result, events, text, errors, input
+DEFSYSV, '!GDL', exists=is_gdl
+if is_gdl then if ~EXPAT_EXISTS() then EXIT, status=77
+;
+errors = 0
+sax_compat_options, 'undefined', [1,0,0], [2,2,1]
+sax_compat_options, '!NULL', [1,0,0], [2,2,1], mode=!null, schema=!null, prefixes=!null
+sax_compat_options, 'zero', [0,0,0], [0,0,0], mode=0, schema=0, prefixes=0
   sax_compat_options, 'mixed', [1,1,0], [2,1,1], schema=1, prefixes=!null
   parser = obj_new('sax_compat_probe')
   parser->GetProperty, namespace_prefixes=ns, schema_checking=sc, validation_mode=vm
