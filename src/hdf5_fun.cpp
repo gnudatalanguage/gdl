@@ -36,6 +36,7 @@
 #endif /* defined(H5_USE_16_API) && defined(H5_NO_DEPRECATED_SYMBOLS) */
 
 #include <list>
+#include <vector>
 
 namespace lib {
 
@@ -1297,17 +1298,16 @@ hid_t
   {
     /* Dec 2022, Oliver Gressel <ogressel@gmail.com>
     */
-    SizeT nParam=e->NParam(2);
+    e->NParam(2);
 
-    hid_t h5f_id = hdf5_input_conversion(e, 0);
+    const hid_t h5f_id = hdf5_input_conversion(e, 0);
 
     DString h5gGroupname;
     e->AssureScalarPar<DStringGDL>( 1, h5gGroupname);
 
-    size_t size_hint=-1; /* use default size for name heap */
-
-    hid_t h5g_id;
-    h5g_id = H5Gcreate(h5f_id, h5gGroupname.c_str(), size_hint);
+    /* A size hint of 0 selects the default size of the name heap. The hint is
+       unsigned: -1 is a huge value, which newer HDF5 versions reject. */
+    const hid_t h5g_id = H5Gcreate(h5f_id, h5gGroupname.c_str(), 0);
     if (h5g_id < 0) { string msg; e->Throw(hdf5_error_message(msg)); }
 
     return hdf5_output_conversion( h5g_id );
@@ -2336,9 +2336,28 @@ hid_t
 
   void h5f_close_pro( EnvT* e)
   {
-    SizeT nParam=e->NParam(1);
+    e->NParam(1);
 
-    hid_t h5f_id = hdf5_input_conversion(e,0);
+    const hid_t h5f_id = hdf5_input_conversion(e,0);
+
+    /* As in IDL, close the objects which were opened through this file too: HDF5
+       keeps the file open otherwise. H5F_CLOSE_STRONG would do the same, but such
+       a file cannot be reached through an external link while it is open. */
+    if (H5Iget_type(h5f_id) == H5I_FILE) {
+      const unsigned types = H5F_OBJ_LOCAL | H5F_OBJ_DATASET | H5F_OBJ_GROUP
+                           | H5F_OBJ_DATATYPE | H5F_OBJ_ATTR;
+      const auto count = H5Fget_obj_count(h5f_id, types);
+      if (count < 0) { string msg; e->Throw(hdf5_error_message(msg)); }
+
+      if (count > 0) {
+        std::vector<hid_t> ids(count);
+        const auto nIds = H5Fget_obj_ids(h5f_id, types, ids.size(), ids.data());
+        if (nIds < 0) { string msg; e->Throw(hdf5_error_message(msg)); }
+        ids.resize(nIds); // can be fewer than counted
+        for (const hid_t id : ids)
+          if (H5Idec_ref(id) < 0) { string msg; e->Throw(hdf5_error_message(msg)); }
+      }
+    }
 
     if (H5Fclose(h5f_id) < 0) { string msg; e->Throw(hdf5_error_message(msg)); }
   }
@@ -2378,14 +2397,27 @@ hid_t
   {
     /* Dec 2022, Oliver Gressel <ogressel@gmail.com>
     */
-    SizeT nParam=e->NParam(1);
+    e->NParam(1);
 
     /* mandatory 'Loc_id' parameter */
-    hid_t loc_id = hdf5_input_conversion(e, 0);
+    const hid_t loc_id = hdf5_input_conversion(e, 0);
 
     /* query the file ID */
-    hid_t h5f_id;
-    if ( (h5f_id = H5Iget_file_id(loc_id))  < 0 )
+    const hid_t h5f_id = H5Iget_file_id(loc_id);
+    if (h5f_id < 0) { string msg; e->Throw(hdf5_error_message(msg)); }
+
+    /* H5Iget_file_id() adds a reference to the ID. Release it: as in IDL, one
+       H5F_CLOSE makes the ID invalid. A single reference means that HDF5 made a
+       new ID, for example for an object reached through an external link: the
+       caller has to close it. */
+    const int nRefs = H5Iget_ref(h5f_id);
+    if (nRefs < 0) {
+      string msg;
+      hdf5_error_message(msg); // before H5Fclose() clears the error
+      H5Fclose(h5f_id);
+      e->Throw(msg);
+    }
+    if (nRefs > 1 && H5Fclose(h5f_id) < 0)
       { string msg; e->Throw(hdf5_error_message(msg)); }
 
     return hdf5_output_conversion( h5f_id );

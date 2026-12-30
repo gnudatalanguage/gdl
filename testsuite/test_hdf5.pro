@@ -19,6 +19,67 @@
 ;
 ; -----------------------------------------------
 ;
+; Pass paths as separate arguments on Unix. Windows SPAWN takes a command string.
+function TEST_HDF5_TOOL_STATUS, args
+   if !version.os_family eq 'Windows' then begin
+      cmd = args[0]+' "'+strjoin(args[1:*], '" "')+'"'
+      spawn, cmd, output, errout, exit_status=status
+   endif else begin
+      spawn, args, output, errout, /noshell, exit_status=status
+   endelse
+   return, status
+end
+;
+; -----------------------------------------------
+;
+; Use a shell: its exit status is not 0 when the tool is missing. With /NOSHELL,
+; IDL can return 0 in that case.
+function TEST_HDF5_HAS_TOOL, tool
+   cmd = tool+' -V'
+   if !version.os_family eq 'Windows' then begin
+      spawn, cmd, output, errout, exit_status=status
+   endif else begin
+      spawn, cmd, output, errout, /sh, exit_status=status
+   endelse
+   available = status eq 0
+   if ~available then message, /continue, tool+' unavailable, skipping its checks.'
+   return, available
+end
+;
+; -----------------------------------------------
+;
+; /CREATE writes the reference file. Normal runs use temporary files.
+function TEST_HDF5_CREATE_FILE, file_name, output_name, create=create
+   if keyword_set(create) then return, h5f_create(file_name)
+
+   prefix = 'gdl-'+file_basename(file_name, '.h5')+'_'
+   for attempt=1,5 do begin
+      suffix = strtrim(randomu(seed, /ulong), 2)
+      output_name = filepath(prefix+suffix+'.h5', /tmp)
+      if file_test(output_name) then continue
+
+      ; Another process can create the same file between FILE_TEST and H5F_CREATE.
+      catch, error
+      if error eq 0 then return, h5f_create(output_name)
+      catch, /cancel
+      if ~file_test(output_name) then message, !error_state.msg, /noname
+   endfor
+   message, 'Could not get a unique temporary filename for '+file_name
+end
+;
+; -----------------------------------------------
+;
+pro TEST_HDF5_COMPARE, output_name, full_file_name, errors, have_h5diff
+   ; Allow individual subtests to run without the main test driver.
+   if n_elements(have_h5diff) eq 0 then have_h5diff = test_hdf5_has_tool('h5diff')
+   if ~have_h5diff then return
+
+   if test_hdf5_tool_status(['h5diff', output_name, full_file_name]) ne 0 then $
+      errors_add, errors, 'h5diff failed for '+output_name
+end
+;
+; -----------------------------------------------
+;
 pro TEST_HDF5_BYTE_ARRAY, cumul_errors, test=test
 ;
 errors=0
@@ -35,6 +96,8 @@ data_id = H5D_OPEN(file_id, 'g1/d1')
 ;
 vector=0
 ok=EXECUTE('vector = H5D_READ(data_id)')
+H5D_CLOSE, data_id
+H5F_CLOSE, file_id
 ;
 expected=BYTE([127,1, 23])
 ;
@@ -162,6 +225,8 @@ pro TEST_HDF5_OBJ_INFO, cumul_errors, create=create, test=test
    if (stat.nlink ne 3) then errors++
    if (stat.type ne 'GROUP') then errors++
 
+   h5f_close, file_id
+
    ; --- print banner
 
    BANNER_FOR_TESTSUITE, 'TEST_HDF5_OBJ_INFO', errors, /short
@@ -172,7 +237,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_EXTEND, cumul_errors, create=create, test=test
+pro TEST_HDF5_EXTEND, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
 
    errors=0
 
@@ -187,8 +252,7 @@ pro TEST_HDF5_EXTEND, cumul_errors, create=create, test=test
 
    data=[ [1,2,3,4,5,6], [7,8,9,10,11,12], [13,14,15,16,17,18] ]
 
-   if keyword_set(create) then f_id = h5f_create(file_name) $
-   else                        f_id = h5f_create("gdl-"+file_name)
+   f_id = test_hdf5_create_file(file_name, output_name, create=create)
 
    t_id = h5t_idl_create(data)
    s_id = h5s_create_simple([4,2], max_dim=[6,-1])
@@ -198,15 +262,16 @@ pro TEST_HDF5_EXTEND, cumul_errors, create=create, test=test
    h5d_extend, d_id, [6,3] &  h5d_write, d_id, data
 
    h5d_close, d_id
+   h5s_close, s_id
+   h5t_close, t_id
    h5f_close, f_id
 
    if keyword_set(create) then return
 
    ; --- test the result against HDF5 file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
-   spawn, 'rm -f gdl-'+file_name
+   test_hdf5_compare, output_name, full_file_name, errors, have_h5diff
+   file_delete, output_name
 
    ; --- print banner
 
@@ -218,7 +283,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_ATTR, cumul_errors, create=create, test=test
+pro TEST_HDF5_ATTR, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
 
    errors=0
 
@@ -282,8 +347,7 @@ pro TEST_HDF5_ATTR, cumul_errors, create=create, test=test
 
    ; --- write mock attributes to HDF5 file (now implemented in GDL)
 
-   if keyword_set(create) then f_id = h5f_create(file_name) $
-   else                        f_id = h5f_create("gdl-"+file_name)
+   f_id = test_hdf5_create_file(file_name, output_name, create=create)
 
    for i=0,n_elements(attr_data)-1 do begin
 
@@ -316,22 +380,21 @@ pro TEST_HDF5_ATTR, cumul_errors, create=create, test=test
 
    ; --- test GDL output against reference file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
+   test_hdf5_compare, output_name, full_file_name, errors, have_h5diff
 
    ; --- test 'H5F_OPEN, /write' and 'H5A_DELETE' functionality
 
-   spawn, 'h5dump -a "attr-02" gdl-'+file_name, res, exit_status=exit
-   errors += (exit ne 0)
+   have_h5dump = test_hdf5_has_tool('h5dump')
+   dump_args = ['h5dump', '-a', 'attr-02', output_name]
+   if have_h5dump then errors += (test_hdf5_tool_status(dump_args) ne 0)
 
-   f_id = h5f_open("gdl-"+file_name, /write)
+   f_id = h5f_open(output_name, /write)
    h5a_delete, f_id, "attr-02"
    h5f_close, f_id
 
-   spawn, 'h5dump -a "attr-02" gdl-'+file_name, res, exit_status=exit
-   errors += (exit eq 0)
+   if have_h5dump then errors += (test_hdf5_tool_status(dump_args) eq 0)
 
-   spawn, 'rm -f gdl-'+file_name
+   file_delete, output_name
 
    ; --- read HDF5 attributes
 
@@ -363,7 +426,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_DATA, cumul_errors, create=create, test=test
+pro TEST_HDF5_DATA, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
 
    errors=0
 
@@ -427,8 +490,7 @@ pro TEST_HDF5_DATA, cumul_errors, create=create, test=test
 
    ; --- write mock datasets to HDF5 file (now implemented in GDL)
 
-   if keyword_set(create) then f_id = h5f_create(file_name) $
-   else                        f_id = h5f_create("gdl-"+file_name)
+   f_id = test_hdf5_create_file(file_name, output_name, create=create)
 
    for i=0,n_elements(mock_data)-1 do begin
 
@@ -461,9 +523,8 @@ pro TEST_HDF5_DATA, cumul_errors, create=create, test=test
 
    ; --- test GDL output against reference file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
-   spawn, 'rm -f gdl-'+file_name
+   test_hdf5_compare, output_name, full_file_name, errors, have_h5diff
+   file_delete, output_name
 
    ; --- read HDF5 datasets
 
@@ -595,7 +656,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_GROUP, cumul_errors, create=create, test=test
+pro TEST_HDF5_GROUP, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
 
    errors=0
 
@@ -608,8 +669,7 @@ pro TEST_HDF5_GROUP, cumul_errors, create=create, test=test
 
    ; --- create group within HDF5 file
 
-   if keyword_set(create) then f_id = h5f_create(file_name) $
-   else                        f_id = h5f_create("gdl-"+file_name)
+   f_id = test_hdf5_create_file(file_name, output_name, create=create)
 
    g1_id = h5g_create(f_id, "a_sample_group")
    h5g_set_comment, f_id,  "a_sample_group", "a_sample_comment"
@@ -639,9 +699,8 @@ pro TEST_HDF5_GROUP, cumul_errors, create=create, test=test
 
    ; --- test GDL output against reference file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
-   spawn, 'rm -f gdl-'+file_name
+   test_hdf5_compare, output_name, full_file_name, errors, have_h5diff
+   file_delete, output_name
 
    ; --- test the 'H5G_GET_COMMENT' function
 
@@ -677,7 +736,7 @@ end
 ;
 ; -----------------------------------------------
 ;
-pro TEST_HDF5_COMP, cumul_errors, create=create, test=test
+pro TEST_HDF5_COMP, cumul_errors, create=create, test=test, have_h5diff=have_h5diff
   
    errors=0
 
@@ -688,8 +747,7 @@ pro TEST_HDF5_COMP, cumul_errors, create=create, test=test
       return
    endif
 
-   if keyword_set(create) then f_id = h5f_create(file_name) $
-   else                        f_id = h5f_create("gdl-"+file_name)
+   f_id = test_hdf5_create_file(file_name, output_name, create=create)
 
    ; --- create some mock GDL structures
 
@@ -742,9 +800,8 @@ pro TEST_HDF5_COMP, cumul_errors, create=create, test=test
 
    ; --- test the result against HDF5 file created using IDL
 
-   spawn, 'h5diff gdl-'+file_name+' '+full_file_name, res, exit_status=exit
-   errors += (exit ne 0)
-   spawn, 'rm -f gdl-'+file_name
+   test_hdf5_compare, output_name, full_file_name, errors, have_h5diff
+   file_delete, output_name
 
    ; --- read HDF5 compound datasets into GDL structures
 
@@ -801,9 +858,7 @@ pro TEST_HDF5_INTER, cumul_errors, test=test
 
    errors=0
 
-   file_name = "hdf5-interface-test.h5"
-
-   f_id = h5f_create(file_name)
+   f_id = test_hdf5_create_file("hdf5-interface-test.h5", output_name)
    g_id = h5g_create(f_id,"a_sample_group")
    t_id = h5t_idl_create(errors)
    s_id = h5s_create_scalar()
@@ -826,16 +881,78 @@ pro TEST_HDF5_INTER, cumul_errors, test=test
    errors += ( h5i_get_file_id(d_id) ne f_id )
    errors += ( h5i_get_file_id(a_id) ne f_id )
 
-   h5a_close, a_id
-   h5d_close, d_id
+   ; --- 'H5F_CLOSE' also closes the objects in the file ---
+
+   ; Neither they nor H5I_GET_FILE_ID may keep the file open: Windows cannot
+   ; delete an open file. The datatype and dataspace do not belong to the file.
+   h5f_close, f_id
+   errors += ( strcmp("BADID", h5i_get_type(f_id)) eq 0 )
+   errors += ( strcmp("BADID", h5i_get_type(g_id)) eq 0 )
+   errors += ( strcmp("BADID", h5i_get_type(d_id)) eq 0 )
+   errors += ( strcmp("BADID", h5i_get_type(a_id)) eq 0 )
+   errors += ( strcmp("DATATYPE", h5i_get_type(t_id)) eq 0 )
+   errors += ( strcmp("DATASPACE", h5i_get_type(s_id)) eq 0 )
+
    h5s_close, s_id
    h5t_close, t_id
-   h5g_close, g_id
-   h5f_close, f_id
 
-   spawn, 'rm -f '+file_name
+   ; --- 'H5F_CLOSE' keeps what was opened through another ID of the same file ---
+
+   f_id = h5f_open(output_name)
+   g_id = h5g_open(f_id, "a_sample_group")
+   other_f_id = h5f_open(output_name)
+   other_g_id = h5g_open(other_f_id, "a_sample_group")
+
+   h5f_close, f_id
+   errors += ( strcmp("BADID", h5i_get_type(g_id)) eq 0 )
+   errors += ( strcmp("FILE", h5i_get_type(other_f_id)) eq 0 )
+   errors += ( strcmp("GROUP", h5i_get_type(other_g_id)) eq 0 )
+
+   h5f_close, other_f_id
+   errors += ( strcmp("BADID", h5i_get_type(other_g_id)) eq 0 )
+
+   file_delete, output_name
 
    BANNER_FOR_TESTSUITE, 'TEST_HDF5_INTER', errors, /short
+   ERRORS_CUMUL, cumul_errors, errors
+   if KEYWORD_SET(test) then STOP
+
+end
+;
+; -----------------------------------------------
+;
+; 'H5I_GET_FILE_ID' for an object reached through an external link: HDF5 makes a
+; new file ID, which has to stay valid until it is closed.
+; The file has a group "group" and an external link "external" to that group in
+; the same file, made with H5Lcreate_external() from the HDF5 library.
+pro TEST_HDF5_EXTERNAL_LINK, cumul_errors, test=test
+
+   errors=0
+
+   full_file_name = file_search_for_testsuite("hdf5-external-link-test.h5", /warning)
+
+   if (strlen(full_file_name) EQ 0) then begin
+      ERRORS_CUMUL, cumul_errors, 1
+      return
+   endif
+
+   f_id = h5f_open(full_file_name)
+   g_id = h5g_open(f_id, "external")
+   new_id = h5i_get_file_id(g_id)
+
+   errors += ( new_id eq f_id )
+   errors += ( h5i_get_file_id(g_id) ne new_id )
+
+   h5g_close, g_id
+   errors += ( strcmp("FILE", h5i_get_type(new_id)) eq 0 )
+
+   h5f_close, new_id
+   errors += ( strcmp("BADID", h5i_get_type(new_id)) eq 0 )
+   errors += ( strcmp("FILE", h5i_get_type(f_id)) eq 0 )
+
+   h5f_close, f_id
+
+   BANNER_FOR_TESTSUITE, 'TEST_HDF5_EXTERNAL_LINK', errors, /short
    ERRORS_CUMUL, cumul_errors, errors
    if KEYWORD_SET(test) then STOP
 
@@ -863,43 +980,32 @@ if (is_it_gdl EQ 1) then begin
    endif
 endif
 ;
-; Do we have h5diff & h5diff (external exe codes)
-; (provided by "hdf5-tools" on Debian/Ubuntu)
-;
-missing_tools=0
-spawn, "h5diff -V", res1
-if STRLEN(res1) EQ 0 then MESSAGE,/con, "Missing third party code >>h5diff<<"
-spawn, "h5dump -V", res2
-if STRLEN(res2) EQ 0 then MESSAGE,/con, "Missing third party code >>h5dump<<"
-if ((STRLEN(res1) EQ 0) or (STRLEN(res2) EQ 0)) then begin
-   MESSAGE,/con, "Limited tests on HDF5"
-   MESSAGE,/con, "Please consider install package : hdf5-tools"
-   missing_tools=1
-endif
-;
+; Only the external comparisons need h5diff (part of hdf5-tools).
+have_h5diff = test_hdf5_has_tool('h5diff')
 cumul_errors=0
 ;
 TEST_HDF5_BYTE_ARRAY, cumul_errors
 ;
 TEST_HDF5_STRING, cumul_errors
 ;
-TEST_HDF5_ATTR, cumul_errors
+TEST_HDF5_EXTEND, cumul_errors, have_h5diff=have_h5diff
 ;
-TEST_HDF5_DATA, cumul_errors
+TEST_HDF5_ATTR, cumul_errors, have_h5diff=have_h5diff
 ;
-TEST_HDF5_GROUP, cumul_errors
+TEST_HDF5_DATA, cumul_errors, have_h5diff=have_h5diff
+;
+TEST_HDF5_GROUP, cumul_errors, have_h5diff=have_h5diff
 ;
 TEST_HDF5_OBJ_INFO, cumul_errors
 ;
-TEST_HDF5_COMP, cumul_errors
+TEST_HDF5_COMP, cumul_errors, have_h5diff=have_h5diff
 ;
 TEST_HDF5_INTER, cumul_errors
 ;
-BANNER_FOR_TESTSUITE, 'TEST_HDF5', cumul_errors
+; not checked in IDL
+if (is_it_gdl EQ 1) then TEST_HDF5_EXTERNAL_LINK, cumul_errors
 ;
-if missing_tools then begin
-   BANNER_FOR_TESTSUITE, 'TEST_HDF5', 'Please re-run after install *hdf5-tools*"
-endif
+BANNER_FOR_TESTSUITE, 'TEST_HDF5', cumul_errors
 ;
 if (cumul_errors GT 0) AND ~KEYWORD_SET(no_exit) then EXIT, status=1
 ;
