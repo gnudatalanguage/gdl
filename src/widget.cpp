@@ -2531,47 +2531,36 @@ BaseGDL* widget_info( EnvT* e ) {
     }
     if (dobadid) e->SetKW(badidIx, new DLongGDL(0)); //if id is OK, but BAD_ID was given, we must return 0 in BAD_ID.
 
-    DLong id;
     int infinity = (nowait) ? 0 : 1;
     DStructGDL* ev;
-        
-    WidgetIDT top=-1;
     
 	do { // outer while loop, will run once if NOWAIT
 	  while (1) { //inner loop, catch controlC, default return if no event trapped in nowait mode
 		GDLWidget::CallWXEventLoop();
-        top=GDLWidget::NullID;
 		if (!all) {
-		  //specific widget(s)
-		  while ((ev = GDLWidget::widgetEventQueue.Pop()) != NULL) { // get event
-            static unsigned idIx = ev->Desc()->TagIndex("ID");
-			id = (*static_cast<DLongGDL*> (ev->GetTag(idIx, 0)))[0]; // get its id
-            //check TLW destroyed here
-            if (ev->Desc()->Name() == "*TOPLEVEL_DESTROYED*") {
-              for (SizeT i = 0; i < WatchedWidgetIDList.size(); i++) { //is ID corresponding to a TLB of any widget in list?
-                WidgetIDT top=TopWidgetIDList.at(i);
-                if (top == id) { //if yes, all is consumed.
-                   GDLDelete(ev);
-                   return defaultRes;
-                 }
-              }
+          // Requeuing during the scan would revisit unrelated events forever.
+          // Restore them in FIFO order before dispatching any user handler.
+          std::vector<DStructGDL*> deferred;
+          while ((ev = GDLWidget::widgetEventQueue.Pop()) != NULL) {
+            unsigned idIx = ev->Desc()->TagIndex("ID");
+            DLong id = (*static_cast<DLongGDL*>(ev->GetTag(idIx, 0)))[0];
+            SizeT i = 0;
+            while (i < WatchedWidgetIDList.size() && WatchedWidgetIDList[i] != id) ++i;
+            if (i < WatchedWidgetIDList.size()) {
+              if (ev->Desc()->Name() != "*TOPLEVEL_DESTROYED*")
+                (*static_cast<DLongGDL*>(ev->GetTag(1, 0)))[0] = TopWidgetIDList[i];
+              break;
             }
-            for (SizeT i = 0; i < WatchedWidgetIDList.size(); i++) { //is ID corresponding to any widget in list?
-			  if (WatchedWidgetIDList.at(i) == id) { //if yes
-                WidgetIDT top=TopWidgetIDList.at(i);
-                // top must be the TOP of the event, as we look for top and children here
-                (*static_cast<DLongGDL*> (ev->GetTag(1, 0)))[0] = top ; //1:TOP
-				goto endwait;
-			  }
-			}
-// GD 2025: suppress mouse movements while in this loop (if they have been not trapped above)
-            if (ev->Desc()->Name() !=  "WIDGET_DRAW" ) GDLWidget::widgetEventQueue.PushBack(ev);
-            else {
-              DInt type = (*static_cast<DIntGDL*> (ev->GetTag( 3, 0 )))[0]; //TYPE Tag
-              if (type != 2) GDLWidget::widgetEventQueue.PushBack(ev);  //remove unhandled mouse MOVEMENTS
-            }
-		GDLWidget::CallWXEventLoop();
-		  }
+            // Continue to suppress unhandled draw-widget mouse movements.
+            if (ev->Desc()->Name() == "WIDGET_DRAW" &&
+                (*static_cast<DIntGDL*>(ev->GetTag(3, 0)))[0] == 2)
+              GDLDelete(ev);
+            else
+              deferred.push_back(ev);
+          }
+          for (auto it = deferred.rbegin(); it != deferred.rend(); ++it)
+            GDLWidget::widgetEventQueue.PushFront(*it);
+          if (ev) goto endwait;
 		} else {
 		  //wait for ALL . This is the case  /XMANAGER_BLOCK for example.
 		  if ((ev = GDLWidget::widgetEventQueue.Pop()) != NULL) goto endwait;
