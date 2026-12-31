@@ -106,7 +106,7 @@ FUNCTION LookupManagedWidget, name
 end
 
 
-pro XMANAGER, name, id, NO_BLOCK = noBlock, GROUP_LEADER=groupLeader, EVENT_HANDLER=eventHandler, $
+pro XMANAGER, name, widgetId, NO_BLOCK = noBlock, GROUP_LEADER=groupLeader, EVENT_HANDLER=eventHandler, $
    CLEANUP=Cleanup, JUST_REG=just_reg, CATCH=catch, MODAL=modal, BACKGROUND=background
 
   compile_opt hidden, idl2
@@ -146,7 +146,8 @@ pro XMANAGER, name, id, NO_BLOCK = noBlock, GROUP_LEADER=groupLeader, EVENT_HAND
      if not keyword_set(eventHandler) then begin
         eventHandler = name + '_event'
      endif
-;if id is not the top base, get the top base:
+     ; Walk up to the top base without overwriting the caller's widget ID.
+     id = widgetId
      while (widget_info(id,/parent) ne 0) do id=widget_info(id,/parent)
      
 ; add to common

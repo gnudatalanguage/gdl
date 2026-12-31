@@ -34,6 +34,9 @@ if(WIN32 AND NOT CYGWIN)
 endif()
 
 string(REGEX MATCHALL "test[_a-zA-Z0-9]+\\.pro" TESTS ${TESTLIST})
+if(NOT HAVE_LIBWXWIDGETS)
+  list(REMOVE_ITEM TESTS test_xmanager.pro)
+endif()
 if(WIN32 OR NOT HAVE_EXT_STDIO_FILEBUF_H)
   # SPAWN, UNIT uses the POSIX pipe implementation and GNU stdio_filebuf.
   list(REMOVE_ITEM TESTS test_spawn_unit.pro)
