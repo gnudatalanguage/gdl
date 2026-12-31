@@ -1403,12 +1403,15 @@ DLongGDL* GDLWidget::GetAllHeirs(){
       if (has_children.at(i)) {
         has_children.at(i) = false;
         GDLWidget *widget = GDLWidget::GetWidget(widgetIDList.at(i));
-        DLongGDL* list = static_cast<GDLWidgetContainer*> (widget)->GetChildrenList();
+        if (!widget) continue;
+        DLongGDL* list = widget->GetChildrenList();
         for (SizeT j = 0; j < list->N_Elements(); j++) {
+          GDLWidget* child = GDLWidget::GetWidget((*list)[j]);
+          if (!child) continue;
           widgetIDList.push_back((*list)[j]);
-          if (GDLWidget::GetWidget((*list)[j])->NChildren() > 0) has_children.push_back(true);
-          else has_children.push_back(false);
+          has_children.push_back(child->NChildren() > 0);
         }
+        GDLDelete(list);
       }
     }
     if (widgetIDList.size() == currentVectorSize) break; //no changes
@@ -1999,6 +2002,9 @@ GDLWidget::~GDLWidget()
 
   GDLWidget* gdlParent = GetMyParent();
   if (gdlParent) { //not the TLB
+    // A destroyed child must leave its parent's child list. During parent
+    // teardown the parent has already popped this ID, so this is a no-op.
+    gdlParent->RemoveChild(widgetID);
 //    gdlParent->RemoveIfFollower(widgetID);
 
 //    UpdateGui();  //way too long! use a more subtle command!

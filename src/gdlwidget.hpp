@@ -669,6 +669,7 @@ public:
 
   virtual WidgetIDT GetChild( DLong) const {return NullID;}
   virtual DLong NChildren() const { return 0;}
+  virtual void RemoveChild(WidgetIDT) {}
   DLong GetSibling();
   virtual DLongGDL* GetChildrenList() const {return new DLongGDL(0);}
   
@@ -807,7 +808,7 @@ public:
    // as this is called in the constructor, no type checking of c can be done
   // hence the AddChild() function should be as simple as that
   void AddChildID( WidgetIDT c) { children.push_back( c);}
-  void RemoveChild( WidgetIDT  c) {
+  void RemoveChild(WidgetIDT c) override {
       WidgetIterator it = find(children.begin(), children.end(), c); // Find first,
       if (it != children.end()) children.erase(it);                                   // ... and remove.
   }
@@ -1174,7 +1175,7 @@ public:
    // as this is called in the constructor, no type checking of c can be done
   // hence the AddChild() function should be as simple as that
   void AddChildID( WidgetIDT c) { children.push_back( c);}
-  void RemoveChild( WidgetIDT  c) {
+  void RemoveChild(WidgetIDT c) override {
       WidgetIterator it = find(children.begin(), children.end(), c); // Find first,
       if (it != children.end()) children.erase(it);                                   // ... and remove.
   }
@@ -1482,7 +1483,7 @@ public:
   }
   //same as containers
   void AddChildID( WidgetIDT c) { children.push_back( c);}
-  void RemoveChild( WidgetIDT  c) {
+  void RemoveChild(WidgetIDT c) override {
       WidgetIterator it = find(children.begin(), children.end(), c); // Find first,
       if (it != children.end()) children.erase(it);                                   // ... and remove.
       }
@@ -1544,7 +1545,7 @@ public:
   }
   //same as containers
   void AddChildID( WidgetIDT c) { children.push_back( c);}
-  void RemoveChild( WidgetIDT  c) {
+  void RemoveChild(WidgetIDT c) override {
       WidgetIterator it = find(children.begin(), children.end(), c); // Find first,
       if (it != children.end()) children.erase(it);                                   // ... and remove.
       }

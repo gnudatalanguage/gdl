@@ -239,6 +239,8 @@ test_value_locate.pro
 test_voigt.pro
 test_wavelet.pro
 test_where.pro
+test_widget_clear_events.pro
+test_widget_event_nowait.pro
 test_window_background.pro
 test_wordexp.pro
 test_xdr.pro
