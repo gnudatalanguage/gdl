@@ -170,6 +170,31 @@ end
 ;
 ; --------------------------------------------------
 ;
+; /NOPRINT only suppresses the output, the error state must be complete
+;
+pro MESSAGE_NOPRINT, errors, test=test, debug=debug
+;
+txt='retained text'
+;
+CATCH, err
+if (err NE 0) then begin
+   CATCH, /cancel
+   res=(!ERROR_STATE.name EQ 'IDL_M_USER_ERR') AND (STRPOS(!ERROR_STATE.msg, txt) GE 0)
+   if (res EQ 0) then begin
+      BANNER_FOR_TESTSUITE, 'MESSAGE_NOPRINT', 1, /SHORT
+      errors++
+   endif
+   if KEYWORD_SET(debug) then HELP, !ERROR_STATE, /structure
+   if KEYWORD_SET(test) then STOP
+   return
+endif
+;
+MESSAGE, txt, /noprint
+;
+end
+;
+; --------------------------------------------------
+;
 pro TEST_MESSAGE, help=help, test=test, debug=debug, no_exit=no_exit
 ;
 if KEYWORD_SET(help) then begin
@@ -180,6 +205,7 @@ endif
 errors=0
 ;
 LEVEL1, errors, test=test, debug=debug
+MESSAGE_NOPRINT, errors, test=test, debug=debug
 ;
 ; ----------------- final message ----------
 ;

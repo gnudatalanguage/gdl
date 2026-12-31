@@ -144,6 +144,9 @@ function(check_session name commands expected_output expected_error)
       "${output}" MATCHES "UNEXPECTED_SUCCESS")
     message(FATAL_ERROR "${name} failed (${result}):\n${output}\n${error}")
   endif()
+  if(ARGC GREATER 4 AND "${error}" MATCHES "${ARGV4}")
+    message(FATAL_ERROR "${name} unexpectedly printed ${ARGV4}:\n${error}")
+  endif()
   if(expected_error STREQUAL "")
     if("${error}" MATCHES "Execution halted|Syntax error|Cannot compile")
       message(FATAL_ERROR "${name} had unexpected errors:\n${error}")
@@ -408,6 +411,168 @@ check_session(rr_suspended_run
   "MAIN_RECOVERY_OK[\r\n]+RUN_OK" "Stop encountered")
 check_session(rr_suspended_retall ".run rr_suspended\nretall\n.run rr_recovery_main"
   "MAIN_RECOVERY_OK" "Stop encountered")
+
+# Only a direct prompt error should be reduced to a warning. EXECUTE and
+# routines called from the stopped prompt still handle their own errors.
+file(WRITE "${TEST_DIR}/prompt_catch.pro" [=[
+pro prompt_fail
+  message, 'expected failure'
+  print, 'UNEXPECTED_SUCCESS'
+end
+pro prompt_catch
+  catch, error
+  if error ne 0 then begin
+    catch, /cancel
+    print, 'PROMPT_CAUGHT'
+    return
+  endif
+  prompt_fail
+end
+]=])
+check_session(suspended_execute [=[
+.run rr_suspended
+print, execute('missing_in_execute, 1')
+if strpos(!error_state.msg, 'MISSING_IN_EXECUTE') lt 0 then exit, status=1
+prompt_catch
+if execute('prompt_fail') ne 0 then exit, status=2
+if execute('value = 42') ne 1 then exit, status=3
+missing_at_prompt, 1
+if strpos(!error_state.msg, 'MISSING_AT_PROMPT') lt 0 then exit, status=4
+if strpos(!err_string, 'MISSING_AT_PROMPT') lt 0 then exit, status=5
+message, 'retained text', /noprint
+if strpos(!error_state.msg, 'retained text') lt 0 then exit, status=6
+if !error_state.name ne 'IDL_M_USER_ERR' then exit, status=7
+.continue
+]=] "0[\r\n]+PROMPT_CAUGHT[\r\n]+PRO_CONTINUED[\r\n]+MAIN_CONTINUED" "undefined procedure: MISSING_AT_PROMPT")
+
+# ON_IOERROR in a called routine must also work from the stopped prompt (#2017).
+file(WRITE "${TEST_DIR}/prompt_ioerror.pro" [=[
+pro prompt_ioerror
+  on_ioerror, bad
+  value = double('abc')
+  print, 'UNEXPECTED_SUCCESS'
+  return
+bad:
+  print, 'PROMPT_IOERROR'
+end
+]=])
+check_session(suspended_ioerror ".run rr_suspended\nprompt_ioerror\n.continue"
+  "PROMPT_IOERROR[\r\n]+PRO_CONTINUED[\r\n]+MAIN_CONTINUED" "Stop encountered")
+
+# An error returned to the stopped routine by ON_ERROR is reported once.
+file(WRITE "${TEST_DIR}/prompt_on_error.pro" [=[
+pro prompt_on_error
+  on_error, 2
+  message, 'expected failure'
+end
+]=])
+check_session(suspended_on_error ".run rr_suspended\nprompt_on_error\nretall" ""
+  "PROMPT_ON_ERROR: expected failure[\r\n]+% Error occurred at:[^$]*[$]MAIN[$][^%]*$")
+
+# Lines typed after .RUN are part of the prompt command. Their errors must not
+# enter the handlers of the stopped routine or stop in it a second time.
+file(WRITE "${TEST_DIR}/prompt_handler.pro" [=[
+pro prompt_handler
+  catch, error
+  if error ne 0 then begin
+    print, 'UNEXPECTED_SUCCESS'
+    return
+  endif
+  stop
+  print, 'PRO_CONTINUED'
+end
+]=])
+foreach(start ".run rr_suspended" "prompt_handler")
+  check_session(suspended_run_block
+    "${start}\n.run\nprint, 'IN_BLOCK'\nmissing_in_block, 1\nprint, 'UNEXPECTED_SUCCESS'\nend\n.continue"
+    "IN_BLOCK[\r\n]+PRO_CONTINUED" "undefined procedure: MISSING_IN_BLOCK")
+endforeach()
+
+# Implied PRINT, @file and restoring a .sav file run statements in the stopped
+# main program. Their errors must not enter its CATCH handler either.
+file(WRITE "${TEST_DIR}/prompt_main.pro" [=[
+item = 1
+catch, error
+if error ne 0 then begin
+  catch, /cancel
+  print, 'UNEXPECTED_SUCCESS'
+endif
+stop
+print, 'MAIN_CONTINUED'
+end
+]=])
+file(WRITE "${TEST_DIR}/prompt_batch.pro"
+  "missing_in_batch, 1\nmissing_in_batch, 2\nprint, 'BATCH_CONTINUED'\n")
+file(WRITE "${TEST_DIR}/prompt_saved.sav" "not a save file\n")
+check_session(suspended_implied_print ".run prompt_main\nitem, missing_item\n.continue"
+  "MAIN_CONTINUED" "undefined: MISSING_ITEM")
+check_session(suspended_batch ".run prompt_main\n@prompt_batch\n.continue"
+  "BATCH_CONTINUED[\r\n]+MAIN_CONTINUED" "undefined procedure: MISSING_IN_BATCH")
+foreach(command "resolve_routine, 'prompt_saved'" "prompt_saved")
+  check_session(suspended_restore ".run prompt_main\n${command}\n.continue"
+    "MAIN_CONTINUED" "Not a valid save file")
+endforeach()
+
+# An exception rethrown to EXECUTE by ON_ERROR still honors /NOPRINT.
+foreach(mode 1 2)
+  check_session(suspended_quiet_${mode}
+    ".run rr_suspended\non_error, ${mode}\nprint, execute(\"message, 'HIDDEN_PAYLOAD', /noprint\")\nif strpos(!error_state.msg, 'HIDDEN_PAYLOAD') lt 0 then exit, status=1\nif !err_string ne !error_state.msg then exit, status=2\n.continue"
+    "0[\r\n]+PRO_CONTINUED[\r\n]+MAIN_CONTINUED" "Stop encountered" "HIDDEN_PAYLOAD")
+endforeach()
+
+# The suspended CATCH cannot handle a prompt command, so it must not
+# take precedence over ON_ERROR in a procedure called at the prompt.
+file(WRITE "${TEST_DIR}/prompt_local.pro" [=[
+pro prompt_local
+  on_error, 3
+  message, 'local failure'
+  print, 'LOCAL_CONTINUED'
+end
+]=])
+check_session(suspended_parent_catch
+  "prompt_handler\nprompt_local\n.skip\n.continue\n.continue"
+  "LOCAL_CONTINUED[\r\n]+PRO_CONTINUED" "Execution halted at: PROMPT_LOCAL")
+
+# The stopped caller's ON_ERROR must not unwind a new prompt call either.
+file(WRITE "${TEST_DIR}/prompt_parent.pro" [=[
+pro prompt_child
+  message, 'child failure'
+  print, 'CHILD_CONTINUED'
+end
+pro prompt_parent
+  on_error, 2
+  stop
+  print, 'PARENT_CONTINUED'
+end
+]=])
+check_session(suspended_parent_on_error
+  "prompt_parent\nprompt_child\n.skip\n.continue\n.continue"
+  "CHILD_CONTINUED[\r\n]+PARENT_CONTINUED" "Execution halted at: PROMPT_CHILD")
+
+# A STOP inside EXECUTE must allow debugging a new call, then restore
+# the outer EXECUTE so it returns zero for its own error after resuming.
+file(WRITE "${TEST_DIR}/prompt_outer.pro" [=[
+pro prompt_outer
+  stop
+  print, 'OUTER_CONTINUED'
+  message, 'outer failure'
+end
+]=])
+check_session(suspended_outer_execute
+  "print, execute('prompt_outer')\nprompt_local\n.skip\n.continue\n.continue"
+  "LOCAL_CONTINUED[\r\n]+OUTER_CONTINUED[\r\n]+[ ]*0" "Execution halted at: PROMPT_LOCAL")
+
+# RETURN typed at a STOP in the EXECUTE string must keep the local variable.
+file(WRITE "${TEST_DIR}/prompt_return.pro" [=[
+function prompt_return
+  item = 5
+  status = execute('stop')
+  return, item
+end
+]=])
+check_session(suspended_execute_return
+  "print, 'RETURNED', prompt_return()\nreturn, item"
+  "RETURNED +5" "Stop encountered: PROMPT_RETURN")
 
 # A later compilation error cancels the main queued by an earlier file.
 # If an active routine was already replaced, the command must still unwind it.

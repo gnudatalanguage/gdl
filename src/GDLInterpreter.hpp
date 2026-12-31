@@ -183,6 +183,7 @@ protected:
 
     bool interruptEnable;
     EnvUDT* executeEnv = nullptr; // caller of the innermost active EXECUTE
+    EnvUDT* promptEnv = nullptr; // routine stopped at the innermost prompt, not set inside EXECUTE
 public:
     bool InterruptEnable() const { return interruptEnable;}
     // procedure (searchForPro == true) or function (searchForPro == false)
@@ -785,6 +786,9 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
     // compiler (lexer, parser, treeparser) def in dinterpreter.cpp
     static void ReportCompileError( GDLException& e, const std::string& file = "");
 
+    // records an error in !ERROR_STATE, def in dinterpreter.cpp
+    static void SetErrorState(const GDLException& e);
+
     // interpreter
     static void ReportError( GDLException& e, const std::string &emsg, 
 			     bool dumpStack=true)
@@ -792,7 +796,7 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
 	DString msgPrefix = SysVar::MsgPrefix();
 
 	std::cout << std::flush;
-	if( dumpStack)
+	if( dumpStack && !e.IsReported())
 	    {
 		if( e.Prefix())
 		    {
@@ -804,6 +808,7 @@ std::cout << add << " + <ObjHeapVar" << id << ">" << std::endl;
 			std::cerr << e.toString() << std::endl;
 			lib::write_journal_comment(e.toString());
 		    }
+		e.SetReported();
 	    }
 
 	std::cerr << msgPrefix << emsg << " " << 

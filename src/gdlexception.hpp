@@ -54,6 +54,7 @@ private:
 
 public:
   static constexpr DLong BAD_SYNTAX = -40; // IDL_M_BADSYNTAX
+  static constexpr DLong USER_ERROR = -5; // IDL_M_USER_ERR, raised by MESSAGE
 
   static DInterpreter* Interpreter() { return interpreter;}
   static void SetInterpreter( DInterpreter* i) { interpreter = i;}

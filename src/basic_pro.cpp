@@ -1416,21 +1416,23 @@ namespace lib {
     }
 
     if (!info) {
-      (*static_cast<DStringGDL*> (errorState->GetTag(nameTag)))[0] = "IDL_M_USER_ERR"; //unfortunately will be erased by gdlexception below...
+      (*static_cast<DStringGDL*> (errorState->GetTag(nameTag)))[0] = "IDL_M_USER_ERR";
       (*static_cast<DLongGDL*> (errorState->GetTag(codeTag)))[0] = -5;
       (*static_cast<DStringGDL*> (errorState->GetTag(msgTag)))[0] = msg;
 
       SysVar::SetErr_String(msg);
-      SysVar::SetErrError(-5); //IDL_M_USER_ERR is -5
+      SysVar::SetErrError(GDLException::USER_ERROR);
     }
 
-    if (noprint)
-      msg = "";
+    if (!continueKW && !info) {
+      GDLException error(GDLException::USER_ERROR, msg, !noprefix, false);
+      if (noprint) error.SetReported(); // keeps the text for !ERROR_STATE
+      throw error;
+    }
 
-    if (!continueKW && !info)
-      throw GDLException(-5, msg, !noprefix, false);
+    if (noprint) return;
 
-    if (!noprint && !noprefix)
+    if (!noprefix)
       msg = SysVar::MsgPrefix() + msg;
 
     if (!info || (SysVar::Quiet() == 0))
