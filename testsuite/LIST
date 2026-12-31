@@ -120,6 +120,7 @@ test_histogram.pro
 test_hist_2d.pro
 test_hist_equal.pro
 test_idl8.pro
+test_idl_getpid.pro
 test_idl_validname.pro
 test_idlneturl.pro
 test_imsl_zeropoly.pro

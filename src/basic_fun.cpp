@@ -35,7 +35,9 @@ strtok_fun, getenv_fun, tag_names_fun, stregex_fun:
 
 #include "includefirst.hpp"
 
-#ifndef _WIN32
+#ifdef _WIN32
+#include <tlhelp32.h> // for the parent process ID
+#else
 #include <unistd.h>
 #endif
 
@@ -7814,6 +7816,30 @@ if (nEl0 != nEl1) {
     stru->InitTag("MACHINE_NAME", DStringGDL(info.nodename));
 #endif
     return stru;
+  }
+
+  // The process ID of GDL or, with /PARENT, of the process that started GDL.
+
+  BaseGDL* idl_getpid(EnvT* e) {
+    static int parentIx = e->KeywordIx("PARENT");
+    const bool parent = e->KeywordSet(parentIx);
+#ifdef _WIN32
+    const DWORD pid = GetCurrentProcessId();
+    if (!parent) return new DLongGDL(pid);
+
+    // Windows gives the parent only in the list of all processes
+    const HANDLE processes = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (processes == INVALID_HANDLE_VALUE) e->Throw("Failed to get the list of processes from the OS");
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    BOOL found = Process32FirstW(processes, &entry);
+    while (found && entry.th32ProcessID != pid) found = Process32NextW(processes, &entry);
+    CloseHandle(processes);
+    if (!found) e->Throw("Failed to get the parent process from the OS");
+    return new DLongGDL(entry.th32ParentProcessID);
+#else
+    return new DLongGDL(parent ? getppid() : getpid());
+#endif
   }
 
   // SA: base64 logic in base64.hpp, based on code by Bob Withers (consult base64.hpp)
