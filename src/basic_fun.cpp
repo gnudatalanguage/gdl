@@ -6047,9 +6047,8 @@ if (nEl0 != nEl1) {
       if (fileUnits[ lun - 1].Eof())
         return new DIntGDL(1);
     } else {
-      // Socket
-      string *recvBuf = &fileUnits[ lun - 1].RecvBuf();
-      if (recvBuf->size() == 0)
+      // Socket: waits until data arrive or the peer closes the connection
+      if (fileUnits[ lun - 1].SocketInput().peek() == std::char_traits<char>::eof())
         return new DIntGDL(1);
     }
     return new DIntGDL(0);

@@ -1,4 +1,4 @@
-; Invoked by test_xmlsax_url.py with a private loopback server.
+; Read XML over HTTP from the private server of with_http_server.py.
 pro sax_url_parser::StartDocument
   common sax_url_results, expected, events, text, errors
   self->GetProperty, filename=f, parser_uri=uri, parser_publicid=pub
@@ -46,8 +46,11 @@ pro sax_url_attempt, parser, url, failure
   parser->ParseFile, url, /url
 end
 
-pro xmlsax_url_probe, base
+pro test_xmlsax_url, no_exit=no_exit
   common sax_url_results, expected, events, text, errors
+  base = http_test_url(no_exit=no_exit)
+  if base eq '' then return
+  base += '/xmlsax'
   errors = 0
   parser = obj_new('sax_url_parser')
   foreach path, ['/redirect','/stop','/raise','/bad','/unfinished','/empty', $
@@ -93,6 +96,6 @@ pro xmlsax_url_probe, base
   if obj_valid(parser) or (events ne 'start destroy') or (failure ne '') then $
     errors_add, errors, 'destroying SELF during transfer ' + failure
   if obj_valid(parser) then obj_destroy, parser
-  if errors gt 0 then exit, status=1
-  print, 'XMLSAX URL OK'
+  banner_for_testsuite, 'TEST_XMLSAX_URL', errors
+  if (errors gt 0) and ~keyword_set(no_exit) then exit, status=1
 end

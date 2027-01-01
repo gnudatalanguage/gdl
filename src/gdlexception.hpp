@@ -181,6 +181,15 @@ public:
   { ioException = true;}
 };
 
+// READ, READF and READS: a text is not a number, or it is missing on the line
+class GDLConversionException: public GDLIOException
+{
+public:
+  explicit GDLConversionException(const std::string& s = "Input conversion error."):
+    GDLIOException(s)
+  {}
+};
+
 // warnings ignore !QUIET
 void Warning(const std::string& s);
 

@@ -120,6 +120,7 @@ public:
   SizeT NBytes() const { return tagOffset.back();}
 
   bool ContainsStringPtrObject();
+  bool ContainsPtrObject();
 };
 
 

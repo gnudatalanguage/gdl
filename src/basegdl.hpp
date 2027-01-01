@@ -501,12 +501,6 @@ public:
   inline void     SetDim(const dimension& d) { dim=d;}
   inline void     MakeArrayFromScalar()      { dim.MakeArrayFromScalar();} 
 
-  friend std::istream& operator>>(std::istream& i, BaseGDL& data_)
-  {
-    throw GDLException("Variable is of type UNDEF.");
-    return i;
-  }
-
 //  private:
   virtual BaseGDL& operator=(const BaseGDL& right);
   virtual BaseGDL& operator<<=(const BaseGDL& right); //for DStructGDL only

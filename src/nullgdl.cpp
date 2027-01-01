@@ -154,8 +154,7 @@ std::ostream& NullGDL::ToStream(std::ostream& o, SizeT width,
 }
 std::istream& NullGDL::FromStream(std::istream& i)
 {
-  i >> *this;
-  return i;
+  throw GDLException("Variable is of type UNDEF.");
 }
 
 bool NullGDL::Scalar() const { return false;}

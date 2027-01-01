@@ -18,7 +18,11 @@
 #include "includefirst.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cstring>
 #include <cstdio> // std::remove(...)
+#include <iostream>
 #include <limits>
 #include "objects.hpp"
 #include "io.hpp"
@@ -28,9 +32,11 @@
 #ifdef __MINGW32__
 #include <unistd.h> // for close()
 #endif
+#if !defined(_WIN32) || defined(__CYGWIN__)
+#include <poll.h>
+#endif
 
 #ifdef HAVE_EXT_STDIO_FILEBUF_H
-#include <iostream>
 #include <ext/stdio_filebuf.h>// TODO: is it portable across compilers?
 using __gnu_cxx::stdio_filebuf;
 
@@ -70,6 +76,135 @@ bool GDLStream::CanOpenAsPipes(){return true;}
 #else
 bool GDLStream::CanOpenAsPipes(){return false;}
 #endif
+
+namespace {
+// Reading waits until data arrive. The end of the file is reached when the peer
+// has closed the connection and all data are read.
+class SocketInputBuffer : public std::streambuf {
+  static constexpr int maxPutback = 4; // for unget(), as in gzstreambuf
+  static constexpr int maxReceive = 8192;
+  std::array<char, maxPutback + maxReceive> buffer;
+  char* const start = buffer.data() + maxPutback;
+  const int sockNum;
+
+public:
+  explicit SocketInputBuffer(int sockNum_) : sockNum(sockNum_) { setg(start, start, start); }
+
+private:
+  // Ctrl-C does not end recv(): the system restarts it after the signal.
+  void WaitForData() const {
+#if !defined(_WIN32) || defined(__CYGWIN__)
+    constexpr int interval = 200; // ms
+    pollfd input{sockNum, POLLIN, 0};
+    int ready;
+    do {
+      if (sigControlC) throw GDLIOException("Interrupted while waiting for data from the socket.");
+      ready = poll(&input, 1, interval);
+    } while (ready == 0 || (ready < 0 && errno == EINTR));
+#endif
+  }
+
+protected:
+  int_type underflow() override {
+    const auto nPutback = std::min(gptr() - eback(), std::ptrdiff_t{maxPutback});
+    // Another EOF probe can leave the putback bytes in exactly the same place.
+    std::memmove(start - nPutback, gptr() - nPutback, nPutback);
+    setg(start - nPutback, start, start);
+    for (;;) {
+      WaitForData();
+      const auto received = recv(sockNum, start, maxReceive, 0);
+      if (received == 0) return traits_type::eof();
+      if (received > 0) {
+        setg(start - nPutback, start, start + received);
+        return traits_type::to_int_type(*start);
+      }
+#if defined(_WIN32) && !defined(__CYGWIN__)
+      const int error = WSAGetLastError();
+      if (error != WSAEINTR || sigControlC)
+        throw GDLIOException("Winsock receive error " + std::to_string(error));
+#else
+      const int error = errno;
+      if (error != EINTR || sigControlC)
+        throw GDLIOException("Error reading from socket: " + std::string(strerror(error)));
+#endif
+    }
+  }
+};
+
+// The program that sends the data can write a CR and wait for our reply before it
+// writes anything else. So do not wait for the LF of a CR LF: the next read skips it.
+class DeferredLF {
+protected:
+  bool pendingLF = false;
+  ~DeferredLF() = default;
+
+public:
+  void DeferLF() { pendingLF = true; }
+};
+
+template<class Buffer>
+class PeerInputBuffer final : public Buffer, public DeferredLF {
+public:
+  using Buffer::Buffer;
+
+protected:
+  typename Buffer::int_type underflow() override {
+    const auto c = Buffer::underflow();
+    if (!pendingLF) return c;
+    pendingLF = false;
+    if (c != '\n') return c;
+    this->sbumpc();
+    return this->sgetc();
+  }
+
+  std::streamsize xsgetn(char* dest, std::streamsize count) override {
+    // The filebuf reads large binary data without underflow().
+    if (pendingLF && count > 0 && this->sgetc() == Buffer::traits_type::eof()) return 0;
+    return Buffer::xsgetn(dest, count);
+  }
+};
+
+// Takes the place of the buffer of std::cin. All code that reads the standard input must
+// use std::cin and not the C stream stdin, because the LF to skip is only known here.
+class StdinBuffer final : public std::streambuf, public DeferredLF {
+  std::streambuf* const source;
+
+  void SkipPendingLF() {
+    if (!pendingLF) return;
+    pendingLF = false;
+    if (source->sgetc() == '\n') source->sbumpc();
+  }
+
+public:
+  StdinBuffer() : source(std::cin.rdbuf(this)) {}
+  ~StdinBuffer() override { std::cin.rdbuf(source); }
+
+protected:
+  int_type underflow() override {
+    SkipPendingLF();
+    return source->sgetc();
+  }
+
+  int_type uflow() override {
+    SkipPendingLF();
+    return source->sbumpc();
+  }
+
+  int_type pbackfail(int_type c) override {
+    return c == traits_type::eof() ? source->sungetc() : source->sputbackc(traits_type::to_char_type(c));
+  }
+};
+
+class SocketStream final : public std::istream {
+  PeerInputBuffer<SocketInputBuffer> buffer;
+
+public:
+  explicit SocketStream(int sockNum) : std::istream(nullptr), buffer(sockNum) {
+    rdbuf(&buffer);
+    exceptions(std::ios::badbit); // pass on the exception of underflow()
+  }
+};
+}
 
 #if defined(_WIN32) && !defined(__CYGWIN__)
 #define NS_INT16SZ       2
@@ -215,18 +350,26 @@ int inet_pton(int af, const char *src, void *dst) {
 using namespace std;
 
 const string StreamInfo(ios* searchStream) {
-  if (dynamic_cast<istringstream*> (searchStream) != NULL)
+  if (dynamic_cast<istringstream*> (searchStream) != nullptr)
     return "Unit: 0, <stdin> (redirected)";
 
   if (searchStream == &cin) return "Unit: 0, <stdin>";
   if (searchStream == &cout) return "Unit: -1, <stdout>";
   if (searchStream == &cerr) return "Unit: -2, <stderr>";
   for (SizeT i = 0; i < fileUnits.size(); i++) {
-    if (fileUnits[ i].anyStream != NULL && fileUnits[ i].anyStream->FStream() == searchStream) {
-      return "Unit: " + i2s(i + 1) + ", File: " + fileUnits[ i].Name();
-    }
+    const auto& unit = fileUnits[i];
+    const bool found = unit.socketInput.get() == searchStream ||
+      (unit.anyStream && (unit.anyStream->FStream() == searchStream || unit.anyStream->IgzStream() == searchStream));
+    if (found) return "Unit: " + i2s(i + 1) + ", File: " + unit.name;
   }
   return "Internal error: Stream not found.";
+}
+
+void SkipLF(std::istream& is) {
+  if (&is == &std::cin) static StdinBuffer stdinBuffer;
+  auto* peer = dynamic_cast<DeferredLF*>(is.rdbuf());
+  if (peer && is.rdbuf()->in_avail() <= 0) peer->DeferLF();
+  else if (is.peek() == '\n') is.get();
 }
 
 void AnyStream::Close() {
@@ -243,7 +386,7 @@ void AnyStream::OpenAsPipes(const std::string& name_, std::ios_base::openmode mo
                             int pipeInFd, int pipeOutFd) {
 #ifdef HAVE_EXT_STDIO_FILEBUF_H
   // GNU stdio_filebuf owns the descriptor passed to its constructor.
-  auto input = (mode_ & ios::in) ? std::make_unique<stdio_filebuf<char>>(pipeInFd, ios::in) : nullptr;
+  auto input = (mode_ & ios::in) ? std::make_unique<PeerInputBuffer<stdio_filebuf<char>>>(pipeInFd, ios::in) : nullptr;
   auto output = (mode_ & ios::out) ? std::make_unique<PipeOutputBuffer>(pipeOutFd) : nullptr;
   auto openPipe = [](std::streambuf* buffer, ios::openmode mode) {
     std::unique_ptr<fstream> stream;
@@ -649,12 +792,6 @@ void GDLStream::Socket(const string& host,
     DUInt port, bool swapEndian_,
     DDouble c_timeout_, DDouble r_timeout_,
     DDouble w_timeout_, SizeT width) {
-  if (iSocketStream == NULL)
-    iSocketStream = std::make_unique<istringstream>();
-
-  if (recvBuf == NULL)
-    recvBuf = std::make_unique<string>();
-
   name = host + "." + i2s(port);;
 
   sockNum = socket(AF_INET, SOCK_STREAM, 0);
@@ -697,12 +834,6 @@ void GDLStream::Socket(const string& host,
   DUInt port, bool swapEndian_,
   DDouble c_timeout_, DDouble r_timeout_,
   DDouble w_timeout_, SizeT width) {
-  if (iSocketStream == NULL)
-    iSocketStream = std::make_unique<istringstream>();
-
-  if (recvBuf == NULL)
-    recvBuf = std::make_unique<string>();
-
   const std::string service = i2s(port);
   name = host + "." + service;
 
@@ -781,6 +912,7 @@ void GDLStream::Close() {
 #endif
   }
   sockNum = -1;
+  socketInput.reset();
   c_timeout = 0.0;
   r_timeout = 0.0;
   w_timeout = 0.0;
@@ -790,10 +922,6 @@ void GDLStream::Free() {
   Close();
 
   anyStream.reset();
-
-  iSocketStream.reset();
-
-  recvBuf.reset();
 
   getLunLock = false;
 }
@@ -833,10 +961,11 @@ fstream& GDLStream::OStream() { //OStream may be oFStream if oFStream is not NUL
   return anyStream->FileFor(AnyStream::FileAccess::Write);
 }
 
-istringstream& GDLStream::ISocketStream() {
-  if (iSocketStream == NULL)
-    throw GDLIOException("Socket unit is not open.");
-  return *iSocketStream;
+std::istream& GDLStream::SocketInput() {
+  if (sockNum == -1) throw GDLIOException("Socket unit is not open.");
+  if (!socketInput) socketInput = std::make_unique<SocketStream>(sockNum);
+  socketInput->clear();
+  return *socketInput;
 }
 
 void GDLStream::Pad(std::streamsize nBytes) {

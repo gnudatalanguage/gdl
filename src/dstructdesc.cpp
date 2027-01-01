@@ -75,6 +75,15 @@ DStructDesc* FindObjectInStructList(StructListT v, const string& s)
    return false;
   }
 
+  bool DStructBase::ContainsPtrObject()
+  {
+	return std::any_of(tags.begin(), tags.end(), [](BaseGDL* tag) {
+	  const DType type = tag->Type();
+	  return type == GDL_PTR || type == GDL_OBJ ||
+		(type == GDL_STRUCT && static_cast<DStructGDL*>(tag)->Desc()->ContainsPtrObject());
+	});
+  }
+
 void DUStructDesc::AddTag( const string& tagName, const BaseGDL* data)
 {
   string TN = StrUpCase( tagName);  // prevent non-capitalized chars.

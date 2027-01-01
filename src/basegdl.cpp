@@ -149,8 +149,7 @@ std::ostream& BaseGDL::ToStream(std::ostream& o, SizeT width,
 }
 std::istream& BaseGDL::FromStream(std::istream& i)
 {
-  i >> *this;
-  return i;
+  throw GDLException("Variable is of type UNDEF.");
 }
 
 //bool BaseGDL::OutOfRangeOfInt() const { return false;}
