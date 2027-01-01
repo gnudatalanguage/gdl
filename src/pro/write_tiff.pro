@@ -36,6 +36,9 @@
 ;
 ; MODIFICATION HISTORY:
 ;  Written by Gilles Duvert
+;  2026-12-24: dasergatskov. files are little-endian on every machine (issue #2381);
+;              /L64 writes unsigned and /L64, /SIGNED signed integers;
+;              COMPRESSION no longer stops with an error, the file is written uncompressed.
 ;-
 ; LICENCE:
 ; Copyright (C) 2023: GD
@@ -159,14 +162,13 @@ pro WRITE_TIFF, filename, imageDonotTouch, append=append, bigtiff=bigtiff, bits_
   compile_opt HIDDEN
 
 ;; compression UNSUPPORTED
-  compression= keyword_set(compression)
-  if (compression) then Mesage,/informational,"Compression not supported by GDL, writing uncompressed."
+  if keyword_set(compression) then Message,/informational,"Compression not supported by GDL, writing uncompressed."
   
 
 
   tiffbyte=1us & tiffascii=2us & tiffshort=3us & tifflong=4us & tiffrational=5us & tiffsbyte=6us & tiffundef=7us &$
      stiffshort=8us & stifflong=9us & stiffrational=10us & tifffloat=11us & tiffdouble=12us & tifflong8=16us
-  samples=[4,1,2,2,3,3,6,4,4,6, 4, 4, 1, 1, 1, 1]
+  samples=[4,1,2,2,3,3,6,4,4,6, 4, 4, 1, 1, 2, 1] ; SampleFormat for each GDL type code: 1 unsigned, 2 signed, 3 float, 6 complex
 
   ;;default
   PlanarConfiguration=1
@@ -262,7 +264,7 @@ if dodcomplex then begin & image=fix(temporary(image),type=9) & bps=128 & endif 
    if docomplex  then begin & image=fix(temporary(image),type=6) & bps=64 & endif else $
       if dodouble   then begin & image=fix(temporary(image),type=5) & bps=64 & endif else $
          if dofloat    then begin & image=fix(temporary(image),type=4) & bps=32 & endif else $
-            if dol64      then begin & if dosigned then image=fix(temporary(image),type=15) else image=fix(temporary(image),type=14) & bps=64 & endif else $
+            if dol64      then begin & if dosigned then image=fix(temporary(image),type=14) else image=fix(temporary(image),type=15) & bps=64 & endif else $
                if dolong     then begin & if dosigned then image=fix(temporary(image),type=3) else image=fix(temporary(image),type=13) & bps=32 & endif else $
                   if doshort    then begin & if dosigned then image=fix(temporary(image),type=2) else image=fix(temporary(image),type=12) & bps=16 & endif else $
                      if dobyte     then begin & image=fix(temporary(image),type=1) & bps=8 & endif
@@ -296,14 +298,15 @@ if dodcomplex then begin & image=fix(temporary(image),type=9) & bps=128 & endif 
    tagbytes=65536ULL+n_elements(icc_profile)+n_elements(photoshop)+n_elements(document_name)
    big=keyword_set(bigtiff) || (ulong64(n_bytes(image))+tagbytes ge 2ULL^32)
    doAppend=keyword_set(append)
+   ;; The header says little-endian ('4949'x), so swap everything on a big-endian machine.
    if (doAppend) then begin
       if query_tiff(filename) ne 1 then message,filename+" is not existing or is not a TIFF file!"
-      openu,unit,filename,/get_lun
+      openu,unit,filename,/get_lun,/swap_if_big_endian
       ifdLink=FindLastTIFFLink(unit,image,big)
       point_lun,unit,(fstat(unit)).size
       WriteTIFFPadding,unit,big
    endif else begin
-      openw,unit,filename,/get_lun
+      openw,unit,filename,/get_lun,/swap_if_big_endian
       if big then begin
          writeu,unit,'4949'xus,'002b'xus,8us,0us,0ULL
          ifdLink=8

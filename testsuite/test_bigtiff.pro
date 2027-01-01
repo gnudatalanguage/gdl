@@ -10,6 +10,10 @@
 ; - Initial version: round trips for each pixel type, RGB, /APPEND and /GEOTIFF,
 ;   classic versus BigTIFF. Files over 4 GB are not written here (too large for CI).
 ;
+; 2026-12-24 : dasergatskov
+; - Compare type and pixels with the image written; unsigned and negative 64-bit integers.
+; - VERSION in QUERY_TIFF; COMPRESSION (GDL writes the file uncompressed)
+;
 ; ------------------------------------------
 ;
 ; TIFF version number in the header: 42 classic, 43 BigTIFF
@@ -21,6 +25,29 @@ free_lun, u
 return, fix(head[2]) + 256*fix(head[3])
 end
 ;
+; Value of a one-element tag in the first directory of a little-endian file, -1 if the tag is not there.
+function BIGTIFF_TAG, file, tag
+openr, u, file, /get_lun, /swap_if_big_endian
+order=0us & version=0us
+readu, u, order, version
+if version eq 43 then begin
+   sizes=0ul & ifd=0ull & n=0ull
+   entry={tag:0us, type:0us, count:0ull, value:0ull}
+   readu, u, sizes, ifd
+endif else begin
+   ifd=0ul & n=0us
+   entry={tag:0us, type:0us, count:0ul, value:0ul}
+   readu, u, ifd
+endelse
+point_lun, u, ifd
+readu, u, n
+entries=replicate(entry, n)
+readu, u, entries
+free_lun, u
+w=where(entries.tag eq tag, count)
+return, count eq 1 ? long64(entries[w[0]].value) : -1LL
+end
+;
 ; Write the same image as classic TIFF and as BigTIFF; both must read back identically.
 pro BIGTIFF_ROUNDTRIP, nerr, image, name, dir, _extra=extra
 classic=dir+path_sep()+name+'_classic.tif'
@@ -29,11 +56,19 @@ WRITE_TIFF, classic, image, _extra=extra
 WRITE_TIFF, big, image, /bigtiff, _extra=extra
 if BIGTIFF_VERSION(classic) ne 42 then ERRORS_ADD, nerr, name+': classic file does not have version 42'
 if BIGTIFF_VERSION(big) ne 43 then ERRORS_ADD, nerr, name+': /BIGTIFF file does not have version 43'
+; VERSION in QUERY_TIFF is checked in GDL only
+DEFSYSV, '!gdl', exists=is_gdl
+if is_gdl then begin
+   if QUERY_TIFF(classic, info) ne 1 || info.version ne 42 then ERRORS_ADD, nerr, name+': QUERY_TIFF does not give version 42 for the classic file'
+   if QUERY_TIFF(big, info) ne 1 || info.version ne 43 then ERRORS_ADD, nerr, name+': QUERY_TIFF does not give version 43 for the /BIGTIFF file'
+endif
 a=READ_TIFF(classic)
 b=READ_TIFF(big)
 if ~ARRAY_EQUAL(size(a), size(b)) then ERRORS_ADD, nerr, name+': classic and BigTIFF differ in type or dimensions' $
 else if ~ARRAY_EQUAL(a, b) then ERRORS_ADD, nerr, name+': classic and BigTIFF pixel values differ'
 if ~ARRAY_EQUAL(size(b,/dim), size(image,/dim)) then ERRORS_ADD, nerr, name+': BigTIFF dimensions differ from the image written'
+if size(b,/type) ne size(image,/type) then ERRORS_ADD, nerr, name+': BigTIFF type differs from the image written'
+if ~ARRAY_EQUAL(b, image) then ERRORS_ADD, nerr, name+': BigTIFF pixel values differ from the image written'
 end
 ;
 pro TEST_BIGTIFF_TYPES, ntoterr, dir, test=test, verbose=verbose
@@ -43,7 +78,8 @@ BIGTIFF_ROUNDTRIP, nerr, img, 'byte', dir
 BIGTIFF_ROUNDTRIP, nerr, uint(img)*251us, 'uint', dir, /short
 BIGTIFF_ROUNDTRIP, nerr, fix(img)-100s, 'int', dir, /short, /signed
 BIGTIFF_ROUNDTRIP, nerr, ulong(img)*100003UL, 'ulong', dir, /long
-BIGTIFF_ROUNDTRIP, nerr, long64(img)*10000000003LL, 'l64', dir, /l64, /signed
+BIGTIFF_ROUNDTRIP, nerr, (long64(img)-100)*10000000003LL, 'l64', dir, /l64, /signed
+BIGTIFF_ROUNDTRIP, nerr, not ulong64(img), 'ul64', dir, /l64
 BIGTIFF_ROUNDTRIP, nerr, float(img)/7., 'float', dir, /float
 BIGTIFF_ROUNDTRIP, nerr, double(img)/7d, 'double', dir, /double
 ; 3 samples: BitsPerSample and SampleFormat take 6 bytes, which sit inside the entry in BigTIFF
@@ -52,6 +88,12 @@ BIGTIFF_ROUNDTRIP, nerr, bytscl(randomu(1, 3, 40, 30)), 'rgb', dir
 BIGTIFF_ROUNDTRIP, nerr, bytscl(randomu(2, 4, 40, 30)), 'rgba', dir
 ; a document name of up to 8 bytes is also stored inside the entry
 BIGTIFF_ROUNDTRIP, nerr, img, 'shortname', dir, document_name='ab'
+; IDL compresses these files, GDL must mark them as uncompressed (Compression tag, 259, equal to 1)
+BIGTIFF_ROUNDTRIP, nerr, img, 'compression', dir, /compression
+DEFSYSV, '!gdl', exists=is_gdl
+if is_gdl then foreach kind, ['classic', 'bigtiff'] do $
+   if BIGTIFF_TAG(dir+path_sep()+'compression_'+kind+'.tif', 259) ne 1 then $
+      ERRORS_ADD, nerr, 'compression: the '+kind+' file is not marked as uncompressed'
 BANNER_FOR_TESTSUITE, 'TEST_BIGTIFF_TYPES', nerr, /short, verb=verbose
 ERRORS_CUMUL, ntoterr, nerr
 if KEYWORD_SET(test) then STOP

@@ -65,8 +65,7 @@ namespace lib {
 
   BaseGDL* hdf_ishdf( EnvT* e)
   {
-    SizeT nParam=e->NParam();
-    DLong hdf_id;
+    e->NParam(1);
 
     DString hdfFilename;
     e->AssureScalarPar<DStringGDL>( 0, hdfFilename); 
@@ -74,8 +73,13 @@ namespace lib {
 
     intn access = DFACC_RDONLY;
 
-    hdf_id = Hopen(hdfFilename.c_str(), access, 0);
-    if (hdf_id==-1) return new DLongGDL(0); else return new DLongGDL( 1 );
+    const int32 hdf_id = Hopen(hdfFilename.c_str(), access, 0);
+    if (hdf_id == FAIL) return new DLongGDL( 0 );
+
+    // While a file is open, HDF does not create it again, and does not look at
+    // the disk when the same name is opened.
+    Hclose(hdf_id);
+    return new DLongGDL( 1 );
   }
 
   BaseGDL* hdf_vg_getid_fun( EnvT* e)

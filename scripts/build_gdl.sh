@@ -18,7 +18,7 @@ gdl_caller_settings=()
 for gdl_setting in Configuration INSTALL_PREFIX PYTHONVERSION GSL_CBLAS_PROVIDER \
     WITH_WXWIDGETS WITH_X11 WITH_OPENMP WITH_PYTHON WITH_GRAPHICSMAGICK \
     WITH_NETCDF WITH_HDF5 WITH_MPI WITH_TIFF WITH_GEOTIFF WITH_LIBPROJ \
-    WITH_FFTW WITH_UDUNITS2 WITH_GLPK WITH_HDF4 WITH_GRIB WITH_LLD; do
+    WITH_FFTW WITH_UDUNITS2 WITH_GLPK WITH_HDF4 WITH_GRIB WITH_LLD WITH_CURL; do
     if [[ -n ${!gdl_setting} ]]; then
         gdl_caller_settings+=("${gdl_setting}")
     fi
@@ -126,6 +126,7 @@ WITH_LIBPROJ=${WITH_LIBPROJ:-ON}
 WITH_FFTW=${WITH_FFTW:-ON}
 WITH_UDUNITS2=${WITH_UDUNITS2:-ON}
 WITH_GLPK=${WITH_GLPK:-ON}
+WITH_CURL=${WITH_CURL:-ON}
 # Prefer an installed optimized CBLAS for GSL. CMake validates candidates.
 # AUTO: FlexiBLAS, Accelerate (macOS), OpenBLAS, then bundled GSL CBLAS.
 # Override with GSL_CBLAS_PROVIDER=FLEXIBLAS|ACCELERATE|OPENBLAS|GSL, or pass an explicit
@@ -171,6 +172,7 @@ if [ ${BUILD_OS} == "Windows" ]; then
         readline zlib libpng gsl wxwidgets3.2 libgd libtiff libgeotiff netcdf hdf4 hdf5 fftw proj msmpi udunits
         eigen3 eccodes glpk shapelib expat openssl qhull graphicsmagick
     )
+    if feature_enabled "${WITH_CURL}"; then MSYS2_PACKAGES+=(curl); fi
     if [[ ${Platform} == "clang-aarch64" ]]; then # Do not existe in clangarm64
         MSYS2_PACKAGES=( ${MSYS2_PACKAGES[@]/msmpi/} )
     fi
@@ -199,7 +201,12 @@ elif [ ${BUILD_OS} == "Linux" ]; then
 	udunits2-devel eigen3-devel eccodes-devel glpk-devel libshp-devel,shapelib-devel qhull
         expat-devel,libexpat-devel
     ) # JP 2021 Mar 21: SuSE lacks eccodes
+    if feature_enabled "${WITH_CURL}"; then
+        APT_PACKAGES+=(libcurl4-openssl-dev,libcurl4-gnutls-dev)
+        RPM_PACKAGES+=(libcurl-devel)
+    fi
 elif [ ${BUILD_OS} == "macOS" ]; then
+    # The macOS SDK provides libcurl.
     # llvm supplies clang/clang++ and the archive tools. Homebrew manages
     # transitive dependencies, including any Fortran runtimes provided by gcc.
     # dylibbundler is used by the macOS pack action.
@@ -585,7 +592,8 @@ function configure_gdl {
         WITH_WXWIDGETS:WXWIDGETS WITH_X11:X11 WITH_GRAPHICSMAGICK:GRAPHICSMAGICK \
         WITH_NETCDF:NETCDF WITH_HDF4:HDF WITH_HDF5:HDF5 WITH_MPI:MPI \
         WITH_TIFF:TIFF WITH_GEOTIFF:GEOTIFF WITH_LIBPROJ:LIBPROJ WITH_PYTHON:PYTHON \
-        WITH_FFTW:FFTW WITH_UDUNITS2:UDUNITS2 WITH_GLPK:GLPK WITH_GRIB:GRIB WITH_OPENMP:OPENMP; do
+        WITH_FFTW:FFTW WITH_UDUNITS2:UDUNITS2 WITH_GLPK:GLPK WITH_GRIB:GRIB WITH_OPENMP:OPENMP \
+        WITH_CURL:CURL; do
         gdl_variable=${gdl_pair%%:*}
         gdl_option=${gdl_pair#*:}
         if ${gdl_new_build} || caller_set "${gdl_variable}"; then

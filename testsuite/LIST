@@ -113,6 +113,7 @@ test_gh00716.pro
 test_grib.pro
 test_hash.pro
 test_hdf_sd_rank.pro
+test_hdf_open_close.pro
 test_help.pro
 test_heap_refcount.pro
 test_histogram.pro
@@ -242,4 +243,6 @@ test_window_background.pro
 test_wordexp.pro
 test_xdr.pro
 test_xmlsax.pro
+test_xmlsax_compat.pro
+test_xmlsax_resources.pro
 test_zero_divide.pro
