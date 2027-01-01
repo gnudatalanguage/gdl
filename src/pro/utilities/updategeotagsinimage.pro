@@ -33,6 +33,7 @@
 ;
 ; History:
 ;       Original: 2023-Feb-26; Gilles Duvert
+;       2026-12-24: dasergatskov. works on big-endian machines (issue #2381)
 ;-
 ; LICENCE:
 ; Copyright (C) 2023: GD
@@ -341,7 +342,7 @@ pro updategeotagsinimage,filename,g
  
 ; The file
   if query_tiff(filename) ne 1 then message,filename+" is not existing or is not a TIFF file!"
-  openu,unit,filename,/get_lun
+  openu,unit,filename,/get_lun,/swap_if_big_endian ; only little-endian files are updated
   signature=0s
   magic=0s
   readu,unit,signature,magic

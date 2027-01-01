@@ -13,9 +13,79 @@
 ;
 ; Modifications history :
 ;
-;* AC 2017-10-01 : 
+; * 2017-10-01 : AC
 ; - removed internal BANNER_FOR_TESTSUITE & MY_MESS (now ADD_ERROR)
-; 
+;
+; * 2026-12-30 : sharavanapriyanss2007-alt (PR 2348)
+; - tests for the new functionnality : keyword /DIFFERENT_LENGTHS
+;
+; --------------------------------------------
+; Tests for DIFFERENT_LENGTHS keyword
+;
+pro TEST_ARRAY_EQUAL_DIFFERENT_LENGTHS, cumul_errors, $
+                                        verbose=verbose, test=test, help=help
+;
+case_name='TEST_ARRAY_EQUAL_DIFFERENT_LENGTHS'
+;
+if KEYWORD_SET(help) then begin
+   print, 'pro '+case_name+', cumul_errors, verbose=verbose, test=test, help=help'
+   return
+endif
+;
+nb_pbs=0
+;
+a=[1,2,3]
+b=[1,2]
+c=[1,9]
+;
+; Equal elements in the common part should return 1
+;
+if ARRAY_EQUAL(a,b,/DIFFERENT_LENGTHS) NE 1 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: equal common elements'
+;
+; Different elements in the common part should return 0
+;
+if ARRAY_EQUAL(a,c,/DIFFERENT_LENGTHS) NE 0 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: unequal common elements'
+;
+; Without the keyword, different lengths should return 0
+;
+if ARRAY_EQUAL(a,b) NE 0 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: default behaviour'
+;
+; Check when the second array is longer
+;
+if ARRAY_EQUAL(b,a,/DIFFERENT_LENGTHS) NE 1 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: reverse order'
+;
+; NOT_EQUAL with a matching element should return 0
+;
+if ARRAY_EQUAL(a,[4,2],/DIFFERENT_LENGTHS,/NOT_EQUAL) NE 0 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS with NOT_EQUAL: matching element'
+;
+; NOT_EQUAL when no common elements match should return 1
+;
+if ARRAY_EQUAL(a,[4,5],/DIFFERENT_LENGTHS,/NOT_EQUAL) NE 1 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS with NOT_EQUAL: no matching elements'
+;
+; Scalar versus longer array should preserve existing behaviour
+;
+if ARRAY_EQUAL(1,[1,1,1],/DIFFERENT_LENGTHS) NE 1 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: scalar versus array'
+;
+; Scalar versus longer array with different values
+;
+if ARRAY_EQUAL(1,[2,2,2],/DIFFERENT_LENGTHS) NE 0 then $
+   ERRORS_ADD, nb_pbs, 'DIFFERENT_LENGTHS: scalar versus array mismatch'
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, case_name, nb_pbs, /status
+ERRORS_CUMUL, cumul_errors, nb_pbs
+if KEYWORD_SET(test) then STOP
+;
+end
+;
 ; --------------------------------------------
 ;
 pro TEST_ARRAY_EQUAL_DIFF_TYPE, cumul_errors, verbose=verbose, test=test, help=help
@@ -190,23 +260,25 @@ if KEYWORD_SET(help) then begin
    return
 endif
 ;
-nb_errors=0
+cumul_errors=0
 ;
 ; TB continue
 ;
-TEST_ARRAY_EQUAL_DIFF_TYPE, nb_errors, verbose=verbose, test=test, help=help
-TEST_ARRAY_EQUAL_NOT_EQUAL, nb_errors, verbose=verbose, test=test, help=help
+TEST_ARRAY_EQUAL_DIFF_TYPE, cumul_errors, verbose=verbose, test=test, help=help
+TEST_ARRAY_EQUAL_NOT_EQUAL, cumul_errors, verbose=verbose, test=test, help=help
 ;
 ; ready
 ;
-TEST_ARRAY_EQUAL_CHECK_DIM, nb_errors, verbose=verbose, test=test, help=help
-TEST_ARRAY_EQUAL_SAME_TYPE, nb_errors, verbose=verbose, test=test, help=help
+TEST_ARRAY_EQUAL_CHECK_DIM, cumul_errors, verbose=verbose, test=test, help=help
+TEST_ARRAY_EQUAL_SAME_TYPE, cumul_errors, verbose=verbose, test=test, help=help
+;
+TEST_ARRAY_EQUAL_DIFFERENT_LENGTHS, cumul_errors, verbose=verbose, test=test, help=help
 ;
 ; ----------------- final message ----------
 ;
-BANNER_FOR_TESTSUITE, "TEST_ARRAY_EQUAL", nb_errors
+BANNER_FOR_TESTSUITE, "TEST_ARRAY_EQUAL", cumul_errors
 ;
-if (nb_errors GT 0) AND ~KEYWORD_SET(no_exit) then EXIT, status=1
+if (cumul_errors GT 0) AND ~KEYWORD_SET(no_exit) then EXIT, status=1
 ;
 if KEYWORD_SET(test) then STOP
 ;
