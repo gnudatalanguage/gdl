@@ -51,6 +51,10 @@ const int maxUserLun=99; // within GDL, internal always lun-1 is used
 
 const std::string StreamInfo( std::ios* searchStream); 
  
+bool InputRecordEnded(std::istream& is);
+// After a CR: skips the LF of a CR LF. Does not wait for it on a socket or a pipe.
+void SkipLF( std::istream& is);
+
 const SizeT defaultStreamWidth = 80; // used by open_lun
 
 class AnyStream
@@ -131,9 +135,8 @@ class GDLStream
   bool compress;
   std::unique_ptr<XDR> xdrs;
 
-  std::unique_ptr<std::istringstream> iSocketStream;
   int sockNum;
-  std::unique_ptr<std::string> recvBuf;
+  std::unique_ptr<std::istream> socketInput;
   DDouble c_timeout;
   DDouble r_timeout;
   DDouble w_timeout;
@@ -249,8 +252,8 @@ public:
   std::fstream& OStream(); 
 
   int SockNum() { return sockNum;}
-  std::istringstream& ISocketStream(); 
-  std::string& RecvBuf() { return *recvBuf;}
+  // Stream for reading from the socket, without the state of an earlier error or end of file.
+  std::istream& SocketInput();
   DDouble cTimeout() { return c_timeout;}
   DDouble rTimeout() { return r_timeout;}
   DDouble wTimeout() { return w_timeout;}

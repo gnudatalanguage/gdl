@@ -996,7 +996,6 @@ namespace lib {
     bool swapEndian = false;
     bool compress = false;
     XDR *xdrs = NULL;
-    int sockNum = fileUnits[lun - 1].SockNum();
 
     bool stdLun = check_lun(e, lun);
     if (stdLun) {
@@ -1004,46 +1003,9 @@ namespace lib {
         e->Throw("Cannot read from stdout and stderr."
         " Unit: " + i2s(lun));
       is = &cin;
-    } else if (sockNum != -1) {
-      // GD: Socket Read: we use an intermediate buffer seen as a istringstream. (yes all this is too complicated!)
-      // So we NEED to get the EXACT amount of bytes to be "read". In order to get the rest to be read next time.
-      // the code was wrong in this respect.
-      // Get total amount of bytes to transfer. Should be factorized between the various cases.
-      SizeT nBytes=0;
-      for (SizeT i = 1; i < nParam; i++) {
-        BaseGDL* p = e->GetPar(i);
-        if (p == NULL) {
-          nBytes += sizeof(DFloat); // will be a DFloatGDL
-        } else {
-          if (p->Type() == GDL_STRUCT) nBytes += static_cast<DStructGDL*> (p)->NBytesToTransfer(); //p->NBytes does not give sum of length of struct elements, due to alignment.We decompose.
-          else nBytes += p->NBytes();
-        }
-      }        
+    } else if (fileUnits[lun - 1].SockNum() != -1) {
+      is = &fileUnits[lun - 1].SocketInput();
       swapEndian = fileUnits[lun - 1].SwapEndian();
-
-      compress = fileUnits[lun - 1].Compress();
-
-      string *recvBuf = &fileUnits[lun - 1].RecvBuf();
-      recvBuf->clear();
-      recvBuf->reserve(nBytes+1); //make recvBuf great again
-
-      // Get istringstream, write recv string, & assign to istream
-      istringstream *iss = &fileUnits[lun - 1].ISocketStream();
-      // Read socket until finished & store in recv string
-      char c;
-      int nread;
-      for (auto i=0; i< nBytes;) {
-        nread = read(sockNum, &c, 1);//, 0);
-        if (nread < 0) {
-          e->Throw("read associated Socket error.");
-        }
-        if (nread) {
-          recvBuf->push_back(c);
-          i++;
-        }
-      }
-      iss->str(*recvBuf);
-      is = iss;
     } else {
       compress = fileUnits[lun - 1].Compress();
       if (!compress)
@@ -1138,13 +1100,6 @@ namespace lib {
           p->Read(*is, swapEndian, compress, xdrs);
         } else{
           p->Read(*is, swapEndian, compress, xdrs);
-        }
-        // Socket Read
-        if (sockNum != -1) {
-          int pos = is->tellg();
-          string *recvBuf = &fileUnits[lun - 1].RecvBuf();
-          //	    cout << "pos: " << pos << endl;
-          recvBuf->erase(0, pos);
         }
       }
     } catch (GDLIOException&) {

@@ -184,8 +184,8 @@ namespace lib {
       cin.get(c);
     }
     else {
-      c=std::fgetc(stdin);
-      if(c==EOF) c='\0';
+      const int key = cin.rdbuf()->sbumpc();
+      if (key != EOF) c = key;
     }
 
     DStringGDL* res = new DStringGDL( DString( i2s( c)));
@@ -249,11 +249,10 @@ namespace lib {
 	get.c_cc[VMIN]=0;
 	(void)tcsetattr(fd, TCSANOW, &get); 
 
-	//the trick is *not to use C++ functions here. cin.get would wait.*
-	c=std::fgetc(stdin);
-	//and to convert EOF to null (otherwise GDL may exit if not compiled with
+	// cin.get would wait. EOF becomes null (otherwise GDL may exit if not compiled with
 	//[lib][n]curses)
-	if(c==EOF) c='\0';
+	const int key = cin.rdbuf()->sbumpc();
+	if (key != EOF) c = key;
       }
     
     // Restore original terminal settings. 

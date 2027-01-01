@@ -38,9 +38,23 @@ if(WIN32 OR NOT HAVE_EXT_STDIO_FILEBUF_H)
   # SPAWN, UNIT uses the POSIX pipe implementation and GNU stdio_filebuf.
   list(REMOVE_ITEM TESTS test_spawn_unit.pro)
 endif()
+if(WIN32)
+  # SOCKET does not work on Windows, GDL never calls WSAStartup().
+  list(REMOVE_ITEM TESTS test_socket.pro)
+endif()
+if(NOT USE_XMLSAX_CURL)
+  list(REMOVE_ITEM TESTS test_xmlsax_url.pro)
+endif()
+find_package(Python3 QUIET COMPONENTS Interpreter)
+# These tests need the local HTTP server. They are skipped without Python.
+set(HTTP_TESTS test_idlneturl.pro test_socket.pro test_xmlsax_url.pro)
 foreach(TEST ${TESTS})
   string(REGEX REPLACE "\\.pro$" "" TESTNAME ${TEST})
-  add_test(NAME ${TEST} COMMAND ${GDL_BINARY} -quiet -e "if execute('${TESTNAME}') ne 1 then exit, status=1")
+  set(TEST_LAUNCHER "")
+  if(Python3_Interpreter_FOUND AND "${TEST}" IN_LIST HTTP_TESTS)
+    set(TEST_LAUNCHER "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/with_http_server.py")
+  endif()
+  add_test(NAME ${TEST} COMMAND ${TEST_LAUNCHER} ${GDL_BINARY} -quiet -e "if execute('${TESTNAME}') ne 1 then exit, status=1")
   if(TESTNAME STREQUAL "test_call_external")
     set_tests_properties(${TEST} PROPERTIES
       FIXTURES_REQUIRED call_external_library
@@ -90,14 +104,7 @@ if(UNIX AND USE_EIGEN)
     ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=" PASS_REGULAR_EXPRESSION "(^|[\r\n])Eigen maps passed[\r\n]")
 endif()
 
-find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-  if(USE_XMLSAX_CURL)
-    add_test(NAME test_xmlsax_url
-      COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_xmlsax_url.py" ${GDL_BINARY})
-    set_tests_properties(test_xmlsax_url PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 45
-      ENVIRONMENT "GDL_PATH=${BASE_SOURCE}/testsuite;GDL_STARTUP=;IDL_STARTUP=")
-  endif()
   add_test(NAME test_save_restore_offsets
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_save_restore_offsets.py" ${GDL_BINARY})
   set_tests_properties(test_save_restore_offsets PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120

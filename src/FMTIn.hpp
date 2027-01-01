@@ -140,47 +140,15 @@ private:
                                   StreamInfo( is));
         }
 
-//        std::string retStr;
-//        getline( *is, retStr);
-//        ioss.str( retStr);
-        
-        std::string initStr("");
-        ioss.str( initStr);
-//        ioss.seekg( 0);
-//        ioss.seekp( 0);
-        ioss.rdbuf()->pubseekpos(0,std::ios_base::in | std::ios_base::out);
+        // get( streambuf&) would hide the reason why a socket cannot be read
+        std::string line;
+        if( !std::getline( *is, line))
+            throw GDLException( e->CallingNode(),
+                (is->bad() ? "Error reading line. " : "End of file encountered. ")+
+                StreamInfo( is));
+
         ioss.clear();
-        is->get( *ioss.rdbuf());
-
-        if ( (is->rdstate() & std::ifstream::failbit ) != 0 )
-        {
-            if ( (is->rdstate() & std::ifstream::eofbit ) != 0 )
-            throw GDLException( e->CallingNode(),
-                "End of file encountered. "+
-			    StreamInfo( is));
-      
-            if ( (is->rdstate() & std::ifstream::badbit ) != 0 )
-            throw GDLException( e->CallingNode(),
-                "Error reading line. "+
-			    StreamInfo( is));
-      
-            is->clear();
-            is->get();   // remove delimiter
-            return;     // assuming rdbuf == ""
-        }
-
-        if( !is->good())
-        { 
-           if( !is->eof()) 
-              throw GDLException( e->CallingNode(), "Error 1 reading data. "+
-              StreamInfo( is));
-        }
-
-        if( !is->eof()) is->get(); // remove delimiter
-
-        //***
-//        std::cout << "FMTIn::GetLine: " << ioss.str() << "." << std::endl;
-//        std::cout << "tellg: " << ioss.tellg() << std::endl;
+        ioss.str( line);
     }
 
     bool noPrompt;

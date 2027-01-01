@@ -103,7 +103,7 @@ std::stringstream accept_comma_and_complex_default_format_string(std::stringstre
   return temp;
 }
 //for FILES:
-std::stringstream accept_comma_and_complex_default_format_file(std::istream *is, BaseGDL* parIn) {
+std::stringstream accept_comma_and_complex_default_format_file(std::istream *is, BaseGDL* parIn, bool& endsWithCR) {
   assert (parIn->Type() != GDL_STRING);
 
   bool debug = false;
@@ -124,6 +124,7 @@ std::stringstream accept_comma_and_complex_default_format_file(std::istream *is,
 
   for (int ielem = 0; ielem < NToTransfer; ++ielem) {
 
+	endsWithCR = false;
 	loop++;
 	while (is->get(c)) { //remove starting blanks, commas, tabs, newlines
 	  if (c == '(') open_brace++;
@@ -141,7 +142,8 @@ std::stringstream accept_comma_and_complex_default_format_file(std::istream *is,
 		if (c == ')') open_brace--;
 		temp.put(c);
 	  } else {
-		if (c != '\r' ) is->unget(); //remove cr if cr/lf
+		endsWithCR = c == '\r';
+		if (!endsWithCR) is->unget(); //remove cr if cr/lf
 		break;
 	  }
 	}
@@ -188,40 +190,12 @@ namespace lib {
         e->Throw("Formatted IO not allowed with F77_UNFORMATTED "
           "files. Unit: " + i2s(lun));
 
-      int sockNum = fileUnits[ lun - 1].SockNum();
-      //	cout << "sockNum: " << sockNum << endl;
-
-      if (sockNum == -1) {
-        // *** File Read *** //
-        if (fileUnits[ lun - 1].Compress())
-          is = &fileUnits[ lun - 1].IgzStream();
-        else
-          is = &fileUnits[ lun - 1].IStream();
-
-      } else {
-        string *recvBuf = &fileUnits[ lun - 1].RecvBuf();
-        char c=0;
-        while (1) {
-//does not work on windows          int nread = recv(sockNum, &c, 1, MSG_DONTWAIT); //cannot reproduce behaviour of IDL since we use buffered processing in read_is().
-          // we need to use lower level C reads, not read_is() in this special case OR find a way to get a socket behave like a file.
-          int nread = read(sockNum, &c, 1); //, 0); //IDL reads byte by byte to test for \n and stop reading
-          if (nread == 0)  break; //closed 
-          if (nread < 1) {
-            if (errno == EAGAIN) break; //nothing more yet in pipeline.
-            if (errno == EWOULDBLOCK) break; //idem.
-            else e->Throw("Error accessing underlying socket, reason: "+std::string(strerror(errno)));
-          }
-          if (c=='\n') break; else recvBuf->push_back(c);
-        }
-        //ALL READ.
-        istringstream *iss = &fileUnits[ lun - 1].ISocketStream();
-        iss->str(*recvBuf);
-        is = iss;
-        streampos one = 1;
-        streampos readpos=read_is(is, e, 1);
-        recvBuf->erase(0,readpos-one); //consume already read. Note this is a readf, so at every call, one line is consumed.
-        return;
-      }
+      if (fileUnits[ lun - 1].SockNum() != -1)
+        is = &fileUnits[ lun - 1].SocketInput();
+      else if (fileUnits[ lun - 1].Compress())
+        is = &fileUnits[ lun - 1].IgzStream();
+      else
+        is = &fileUnits[ lun - 1].IStream();
     }
 
     read_is(is, e, 1);
@@ -232,15 +206,15 @@ namespace lib {
     read_is( &cin, e, 0);
   }
   
-streampos read_is(istream* is, EnvT* e, int parOffset) {
+void read_is(istream* is, EnvT* e, int parOffset) {
 	// PROMPT keyword
 	BaseGDL* prompt = e->GetKW(4);
 	if (prompt != NULL && !prompt->Scalar())
 	  throw GDLException(e->CallingNode(),
 	  "PROMPT keyword expression must be a scalar in this context.");
 
-	bool lastParIsString = true; // default set to 'true' so that nothing is done 
-	streampos posBeforeLast;
+	bool discardRemainder = false;
+	bool endsWithCR = false; // a CR after a number is consumed, a following LF is not
 
 	// FORMAT keyword
 	if (e->GetKW(0) != NULL) {
@@ -260,7 +234,7 @@ streampos read_is(istream* is, EnvT* e, int parOffset) {
 	  bool noPrompt = true;
 
 	  int nParam = e->NParam();
-	  if (nParam == parOffset) { return is->tellg() ;}
+	  if (nParam == parOffset) return;
 
 	  ostringstream oss;
 
@@ -361,37 +335,32 @@ streampos read_is(istream* is, EnvT* e, int parOffset) {
 			}
 
 			if (sigControlC)
-			  return is->tellg();
+			  return;
 		  } 
 		  else
 #endif
 		  {
 
 			if (parIn->Type() != GDL_STRING && parIn->Type() != GDL_STRUCT) { //special treatment for decoding commas
-			  std::stringstream temp=accept_comma_and_complex_default_format_file(is,parIn);
+			  std::stringstream temp=accept_comma_and_complex_default_format_file(is, parIn, endsWithCR);
 			  parIn->FromStream(temp);
-			} else { //so much simpler
+			  discardRemainder = true;
+			} else {
 			  parIn->FromStream(*is);
+			  discardRemainder = !InputRecordEnded(*is);
+			  endsWithCR = false;
 			}
-			lastParIsString = ( parIn->Type() == GDL_STRING );
 		  }
 		}
 	  }
 	  // read until end of line
-	  if (!lastParIsString && !is->eof()) // && is->peek() != '\n' && is->peek() != '\r')
+	  if (endsWithCR) {
+		SkipLF(*is);
+	  } else if (discardRemainder && !is->eof())
 	  {
-		streampos actPos = is->tellg();
-
-		// 	is->seekg( posBeforeLast);
-		assert(actPos > 0);
-
-		streamoff one = 1;
-		is->seekg(actPos - one);
-
 		DStringGDL gdlString("");
 		gdlString.FromStream(*is);
 	  }
-      return is->tellg();
 	}
 
 	void reads(EnvT * e) {
