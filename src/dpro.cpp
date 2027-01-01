@@ -35,8 +35,6 @@
 #include "print_tree.hpp"
 #endif
 
-SCCodeListT     sccList;
-
 using namespace std;
 
   bool is_nonleaf(RefDNode node) {
@@ -49,13 +47,12 @@ using namespace std;
 
   void convertNodeToStruct(RefDNode node, SCCStructV &nodes, SCCodeAddresses &addrList) {
     sccstruct savenode;
-    SCCodeAddressesIterator it;
 	// address is not that simple to retrieve. The address is what ' std::cout<<this " prints, and it is NOT easy to get it right. 'This is the way'.
 	DNode* ast=node.get();
 	if (ast->GetVar() != NULL) std::cerr<<"Var = "<<ast->GetVar()<<std::endl; //TBD: check if var is used.
 	RefDNode dNode = static_cast<RefDNode> (node);
 	//write node index
-    it = addrList.find(ast);
+    auto it = addrList.find(ast);
 	if (it != addrList.end()) savenode.node = (*it).second; else savenode.node =0;
 	RefDNode right = dNode->GetNextSibling();
 	ast = right.get();
@@ -71,10 +68,10 @@ using namespace std;
 	// trick to avoid saving a Text and a CData containing the same text, either as a string or a value converted to the good BaseGDL type.
 	// if dNode->CData() is non-nil, set savenode.Text to "" and save CData as copy.
 	if (dNode->CData() != NULL) {
-	  savenode.var=dNode->CData()->Convert2(dNode->CData()->Type(),BaseGDL::COPY);
+	  savenode.var.reset(dNode->CData()->Convert2(dNode->CData()->Type(),BaseGDL::COPY));
 	  savenode.Text = "";
 	} else  savenode.Text = dNode->getText(); 
-    nodes.push_back(savenode);
+    nodes.push_back(std::move(savenode));
   } 
 
   void process_leaves(RefDNode top, SCCStructV &nodes, SCCodeAddresses &addrList) {
@@ -117,7 +114,7 @@ void index_top(RefDNode top, SCCodeAddresses &addrList, int &i);
 void indexNodeAddress(RefDNode node, SCCodeAddresses &addrList, int &i) {
 // associate node address to an increasing number starting at 1
   DNode* ast = node.get();
-  addrList.insert(std::pair<DNode*,int>(ast, ++i)); //+1 as address 0 is special for all nodes
+  addrList.emplace(ast, ++i); //+1 as address 0 is special for all nodes
   }
 
 void index_leaves(RefDNode top, SCCodeAddresses &addrList, int &i) {
@@ -411,7 +408,6 @@ DSubUD::~DSubUD()
   var.clear();
   labelList.Clear();
   delete tree;
-  sccList.erase(this);
 }
 
 DSubUD::DSubUD(const string& n,const string& o,const string& f) : 
@@ -562,8 +558,6 @@ void DSubUD::SetTree( RefDNode n)
 #endif
 
 }
-//converts a SemiCompiledCode (chained list of DNodes) to a 'flat' vector of sccstruct and insert the vector in the map pointed by "sccList"
-
 void DSubUD::SetSCC(RefDNode n) {
   //first, walk RefDnode tree to associate right,down, and self addresses with a number in the list.
   SCCodeAddresses addrList;
@@ -571,11 +565,12 @@ void DSubUD::SetSCC(RefDNode n) {
   //serialize only the current PRO or FUN by using index_top and *not* index_tree.
   index_top(n, addrList, i);
   SCCStructV sccv;
+  sccv.reserve(addrList.size());
   process_top(n, sccv, addrList);
 	//PRO or FUNCTION top node may contain a 'wrong' right pointer in the first node, due to the way the whole .pro file is compiled at once.
 	//Remove it:
   sccv[0].right=0;
-  sccList.insert(std::pair<DSubUD*,SCCStructV >(this, sccv));
+  savedCode = std::move(sccv);
 }
 bool DSubUD::GetCommonVarName(const BaseGDL* p, std::string& varName)
 {

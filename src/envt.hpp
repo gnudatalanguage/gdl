@@ -284,6 +284,7 @@ public:
 
   // returns environment data, by value (but that by C++ reference)
   BaseGDL*& GetTheKW(SizeT ix) { return env[ix];}
+  BaseGDL* StealLocal(SizeT ix) { return env.StealLocal(ix);}
   BaseGDL* GetDefinedKW(SizeT ix);
 //  inline const BaseGDL* GetKW(SizeT ix) { return GetDefinedKW(ix);}
   inline BaseGDL* GetKW(SizeT ix) { return GetDefinedKW(ix);}

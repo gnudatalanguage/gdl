@@ -36,8 +36,7 @@ void GDLTreeParser::translation_unit(RefDNode _t) {
 	RefDNode retAST_AST = RefDNode(antlr::nullAST);
 	RefDNode retAST = RefDNode(antlr::nullAST);
 	
-	//    returnProgNodeP = _t;
-	bool mainStarted = false;
+	mainStarted = false;
 	
 	
 	try {      // for error handling
@@ -71,11 +70,7 @@ void GDLTreeParser::translation_unit(RefDNode _t) {
 				else if ((_t->getType() == COMMONDECL || _t->getType() == COMMONDEF)) {
 					
 					EnvBaseT* envBefore = comp.GetEnv();
-					if( !mainStarted)
-					{
-					comp.StartPro( "$MAIN$");                        
-					mainStarted = true;
-					}
+					// COMMON only adds declarations; it must not clear the main tree.
 					comp.ContinueMainPro();
 					
 					common_block(_t);
@@ -141,12 +136,8 @@ void GDLTreeParser::translation_unit(RefDNode _t) {
 		case XOR_OP_EQ:
 		{
 			
-			if( !mainStarted)
-			{
-			comp.StartPro( "$MAIN$");                        
+			comp.StartPro( "$MAIN$");
 			mainStarted = true;
-			}
-			comp.ContinueMainPro();
 			
 			retAST = (_t == ASTNULL) ? RefDNode(antlr::nullAST) : _t;
 			statement_list(_t);
@@ -947,13 +938,13 @@ void GDLTreeParser::interactive(RefDNode _t) {
 	catch ( antlr::NoViableAltException& e) {
 		
 		// SYNTAX ERROR
-		throw GDLException( e.getLine(), e.getColumn(), "Compiler syntax error: "+e.getMessage());
+		throw GDLException(e, "Compiler syntax error: "+e.getMessage());
 		
 	}
 	catch ( antlr::RecognitionException& e) {
 		
 		// SYNTAX ERROR
-		throw GDLException( e.getLine(), e.getColumn(), "General syntax error: "+e.getMessage());
+		throw GDLException(e, "General syntax error: "+e.getMessage());
 		
 	}
 	returnAST = interactive_AST;

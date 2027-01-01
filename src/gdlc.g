@@ -213,6 +213,7 @@ tokens {
     private:
     std::string subName; // name of procedure function to be compiled ("" -> all file)
     bool   searchForPro; // true -> procedure subName, false -> function subName 
+    bool   searchForEither = false;
     bool   SearchedRoutineFound; 
     unsigned int compileOpt=0;
 	bool allowInteractiveSyntax=false;
@@ -257,6 +258,9 @@ tokens {
     }
 
     public:
+    bool RoutineFound() const { return SearchedRoutineFound; }
+    void SetSearchForEither(bool value) { searchForEither = value; }
+
     GDLParser(antlr::TokenStream& selector, 
               const std::string& sName, 
               bool searchPro, // true -> search for procedure sName, false -> for function
@@ -513,22 +517,19 @@ relaxed=(fussy < 1);
         {
 	  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
             // PARSER SYNTAX ERROR
-            throw GDLException( e.getLine(), e.getColumn(), "Parser syntax error: "+
-                e.getMessage(), e.getFilename() );
+            throw GDLException(e, "Parser syntax error: "+e.getMessage());
 				}
         catch [ antlr::NoViableAltForCharException& e] 
         {
 	  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
             // LEXER SYNTAX ERROR
-            throw GDLException( e.getLine(), e.getColumn(), "Lexer syntax error: "+
-                e.getMessage(), e.getFilename() );
+            throw GDLException(e, "Lexer syntax error: "+e.getMessage());
         }
         catch [ antlr::RecognitionException& e]
 		{
 	  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
             // SYNTAX ERROR
-            throw GDLException( e.getLine(), e.getColumn(), 
-                "Lexer/Parser syntax error: "+e.getMessage(), e.getFilename() );
+            throw GDLException(e, "Lexer/Parser syntax error: "+e.getMessage());
 				}
        catch [ antlr::TokenStreamIOException& e] 
         {
@@ -670,7 +671,7 @@ procedure_def
 			recovery=false;
 //        	std::cerr<<"end pro "<<name<<" at "<<LastGoodPosition<<std::endl;
 			fussy=1; //set recoverable fussy mode
-            if( subName == name && searchForPro == true) SearchedRoutineFound=true;
+            if( subName == name && (searchForPro || searchForEither)) SearchedRoutineFound=true;
             #p->SetCompileOpt( compileOpt); 
             #p->MemorizeUncompiledPro(name); //in case the Parser has to know that a procedure thus named exists. 
 		    allowInteractiveSyntax=true;
@@ -695,7 +696,7 @@ function_def
         (COMMA! parameter_declaration)? end_unit
         (statement_list)? END!
         { 
-            if( subName == name && searchForPro == false) SearchedRoutineFound=true;
+            if( subName == name && (!searchForPro || searchForEither)) SearchedRoutineFound=true;
 			LastGoodPosition=mark();
 			recovery=false;
 //        	std::cerr<<"end fun "<<name<<" at "<<LastGoodPosition<<std::endl;

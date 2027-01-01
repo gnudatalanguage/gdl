@@ -19,5 +19,6 @@
 
 // called from readline
 int GDLEventHandler();
+int GDLWxEventHandler();
 
 #endif

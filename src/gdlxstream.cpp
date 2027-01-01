@@ -657,40 +657,67 @@ bool GDLXStream::PaintImage(unsigned char *idata, PLINT nx, PLINT ny, DLong *pos
 
   XwDev *dev = (XwDev *) pls->dev;
   XwDisplay *xwd = (XwDisplay *) dev->xwd;
-  
-  //how much do we need?
-  PLINT xoff = (PLINT) pos[0]; //(pls->wpxoff / 32767 * dev->width + 1);
-  PLINT yoff = (PLINT) pos[2]; //(pls->wpyoff / 24575 * dev->height + 1);
-  PLINT xmax = dev->width - xoff;
-  PLINT ymax = dev->height - yoff;
-  if (nx < xmax) xmax = nx;
-  if (ny < ymax) ymax = ny;
 
+
+  // rewrite by AC with help from ChatGPT 261215
+  // Use wider integers to avoid overflow during clipping
+  long long xoff = (long long)pos[0];
+  long long yoff = (long long)pos[2];
+
+  long long width  = dev->width;
+  long long height = dev->height;
+
+  // Validate dimensions
+  if (nx <= 0 || ny <= 0 || width <= 0 || height <= 0)
+    return false;
+
+  // Clip source image against display boundaries
+  long long xstart = std::max(0LL, -xoff);
+  long long xend   = std::min((long long)nx, width - xoff);
+  
+  long long ystart = std::max(0LL, -yoff);
+  long long yend   = std::min((long long)ny, height - yoff);
+
+  // Nothing visible
+  if (xend <= xstart || yend <= ystart)
+    return true;
+
+  // Clipped image dimensions
+  PLINT xmax = (PLINT)(xend - xstart);
+  PLINT ymax = (PLINT)(yend - ystart);
+
+  // Destination coordinates in X11 (top-left origin)
+  PLINT destX = (PLINT)(xoff + xstart);
+  PLINT destY = (PLINT)(height - yoff - yend);
+
+  // destX/destY propagated below ...
+  // end rewrite by AC with help from ChatGPT 261215
+  
   PLINT rint[ctSize], gint[ctSize], bint[ctSize];
   //load original table
   GDLCT* actCT = GraphicsDevice::GetCT();
   actCT->Get(rint,gint,bint,ctSize);
   DLong decomposed=GraphicsDevice::GetDevice()->GetDecomposed();
-//define & populate if necessary XImage img.  
+  //define & populate if necessary XImage img.  
   XImage *ximg = NULL;
   if (chan>0) { //we need to get the destination part of screen image back to write on it
     int x, y;
-//   XFlush(xwd->display); //could be overkill...
+    //   XFlush(xwd->display); //could be overkill...
 
     int (*oldErrorHandler)(Display*, XErrorEvent*);
     oldErrorHandler = XSetErrorHandler(GetImageErrorHandler);
     if (dev->write_to_pixmap == 1) {
-      ximg = XGetImage(xwd->display, dev->pixmap, xoff, dev->height-yoff-ymax, xmax, ymax, AllPlanes, ZPixmap);
+      ximg = XGetImage(xwd->display, dev->pixmap, destX, destY, xmax, ymax, AllPlanes, ZPixmap);
     } else {
-      ximg = XGetImage(xwd->display, dev->window, xoff, dev->height-yoff-ymax, xmax, ymax, AllPlanes, ZPixmap);
+      ximg = XGetImage(xwd->display, dev->window, destX, destY, xmax, ymax, AllPlanes, ZPixmap);
     }
     if (ximg == NULL) { //last chance!!!
-//      XSync(xwd->display, 0); //could be overkill...
+      //      XSync(xwd->display, 0); //could be overkill...
       x = 0;
       y = 0;
       if (dev->write_to_pixmap == 1) {
-        XCopyArea(xwd->display, dev->pixmap, dev->window, dev->gc, xoff, dev->height-yoff-ymax, xmax, ymax, x, y);
-//        XSync(xwd->display, 0); //could be overkill...
+        XCopyArea(xwd->display, dev->pixmap, dev->window, dev->gc, destX, destY, xmax, ymax, x, y);
+	//        XSync(xwd->display, 0); //could be overkill...
       }
     }
     XSetErrorHandler(oldErrorHandler);
@@ -699,21 +726,45 @@ bool GDLXStream::PaintImage(unsigned char *idata, PLINT nx, PLINT ny, DLong *pos
       return false;
     }
   } else {
+
+    /*  old version
     void *imgData=malloc(xmax*ymax*4); //too much size allocated, but keeps X11 happy (no need of scanline length computation)
     ximg = XCreateImage(xwd->display, xwd->visual, xwd->depth, ZPixmap, 0, (char*)imgData , xmax, ymax, 8, 0); //8 seems reasonable, see XCreateImage doc.
+    */
+    // new version AC + ChatGPT 261215 
+    
+    ximg = XCreateImage(xwd->display, xwd->visual, xwd->depth,
+                    ZPixmap, 0, NULL, xmax, ymax, 32, 0);
+
+    if (ximg == NULL) return false;
+
+    size_t imageSize = (size_t)ximg->bytes_per_line * (size_t)ximg->height;
+    
+    ximg->data = (char*)calloc(1, imageSize);
+
+    if (ximg->data == NULL) {
+      XDestroyImage(ximg);
+      return false;
+    }
+    
   }
 
+  // unchanged loop below, ChatGPT said we can gain a few ...
+  
   PLINT ix, iy;
   XColor curcolor;
   curcolor = xwd->fgcolor; //default
   PLINT iclr1, ired, igrn, iblu;
   for (ix = 0; ix < xmax; ++ix) {
     for (iy = 0; iy < ymax; ++iy) {
+      PLINT srcX = (PLINT)(xstart + ix);
+      PLINT srcY = (PLINT)(ystart + iy);
 
       if (xwd->color) {
         if (trueColorOrder == 0 && chan == 0) {
            
-          iclr1 = idata[iy * nx + ix];
+          iclr1 = idata[srcY * nx + srcX];
+
           if (decomposed == 1){
             curcolor.pixel = iclr1 * 256 * 256 + iclr1 * 256 + iclr1;
           } else {
@@ -731,32 +782,36 @@ bool GDLXStream::PaintImage(unsigned char *idata, PLINT nx, PLINT ny, DLong *pos
         } else {
           if (chan == 0) {
             if (trueColorOrder == 1) {
-              ired = idata[3 * (iy * nx + ix) + 0];
-              igrn = idata[3 * (iy * nx + ix) + 1];
-              iblu = idata[3 * (iy * nx + ix) + 2];
+	      PLINT idx = 3 * (srcY * nx + srcX);
+	      ired = idata[idx + 0];
+	      igrn = idata[idx + 1];
+	      iblu = idata[idx + 2];
             } else if (trueColorOrder == 2) {
-              ired = idata[nx * (iy * 3 + 0) + ix];
-              igrn = idata[nx * (iy * 3 + 1) + ix];
-              iblu = idata[nx * (iy * 3 + 2) + ix];
+	      ired = idata[nx * (srcY * 3 + 0) + srcX];
+	      igrn = idata[nx * (srcY * 3 + 1) + srcX];
+	      iblu = idata[nx * (srcY * 3 + 2) + srcX];
             } else if (trueColorOrder == 3) {
-              ired = idata[nx * (0 * ny + iy) + ix];
-              igrn = idata[nx * (1 * ny + iy) + ix];
-              iblu = idata[nx * (2 * ny + iy) + ix];
+	      ired = idata[nx * (0 * ny + srcY) + srcX];
+	      igrn = idata[nx * (1 * ny + srcY) + srcX];
+	      iblu = idata[nx * (2 * ny + srcY) + srcX];
             }
             curcolor.pixel = ired * 256 * 256 + igrn * 256 + iblu;
           } else { //channel mode -> ximg was got from display -> is reversed
             unsigned long pixel = XGetPixel(ximg, ix, ymax-1-iy);
             if (chan == 1) { //1 byte bitmap passed
               pixel &= 0x00ffff;
-              ired = idata[1 * (iy * nx + ix) + 0];
+	      ired = idata[srcY * nx + srcX];
+	      //ired = idata[1 * (iy * nx + ix) + 0];
               curcolor.pixel = ired * 256 * 256 + pixel;
             } else if (chan == 2) {
               pixel &= 0xff00ff;
-              igrn = idata[1 * (iy * nx + ix) + 0];
+	      igrn = idata[srcY * nx + srcX];
+	      //igrn = idata[1 * (iy * nx + ix) + 0];
               curcolor.pixel = igrn * 256 + pixel;
             } else if (chan == 3) {
               pixel &= 0xffff00;
-              iblu = idata[1 * (iy * nx + ix) + 0];
+	      iblu = idata[srcY * nx + srcX];
+	      //iblu = idata[1 * (iy * nx + ix) + 0];
               curcolor.pixel = iblu + pixel;
             }
           }
@@ -767,13 +822,13 @@ bool GDLXStream::PaintImage(unsigned char *idata, PLINT nx, PLINT ny, DLong *pos
   }
   if (dev->write_to_pixmap == 1)
     XPutImage(xwd->display, dev->pixmap, dev->gc, ximg, 0, 0,
-    xoff, dev->height-yoff-ymax, xmax, ymax);
+	      destX, destY, xmax, ymax);
 
   if (dev->write_to_window==1) //always write
     XPutImage(xwd->display, dev->window, dev->gc, ximg, 0, 0,
-    xoff, dev->height-yoff-ymax, xmax, ymax);
+	      destX, destY, xmax, ymax);
 
-  XDestroyImage(ximg);
+  if (ximg != NULL) XDestroyImage(ximg);
   return true;
 }
 

@@ -41,8 +41,12 @@ lines=[lines, 'a[0]=40', 'if a[0] ne 40 then EXIT, STATUS=4', $
        "print, 'COMPILE_OPT_SCOPE_OK'", 'EXIT, STATUS=0']
 TEST_COMPILE_OPT_SCOPE_WRITE, 'opt_commands_2261.pro', lines
 ;
+; GET_PATH_TO_EXE is slow on Windows (PowerShell): call it only once
+COMMON test_compile_opt_scope_exe, exe
+if N_ELEMENTS(exe) EQ 0 then exe=GET_PATH_TO_EXE()
+;
 if KEYWORD_SET(batch) then input=' ' else input=' < '
-SPAWN, GET_PATH_TO_EXE()+' -quiet'+input+'opt_commands_2261.pro', $
+SPAWN, exe+' -quiet'+input+'opt_commands_2261.pro', $
        out, err, EXIT_STATUS=status
 ;
 log=STRJOIN([out, err], STRING(10b))
@@ -65,12 +69,6 @@ pro TEST_COMPILE_OPT_SCOPE, help=help, test=test, no_exit=no_exit
 if KEYWORD_SET(help) then begin
    print, 'pro TEST_COMPILE_OPT_SCOPE, help=help, test=test, no_exit=no_exit'
    return
-endif
-;
-; GET_PATH_TO_EXE() and the input redirection need a Unix shell
-if (!version.os_family EQ 'Windows') then begin
-   MESSAGE, /continue, 'Not ready for MSwin - skipping'
-   EXIT, status=77
 endif
 ;
 ; a startup file could set main level options

@@ -20,13 +20,6 @@
 
 #include "envt.hpp"
 
-typedef struct _2D_POLY_ {
-        DLong  nc;            /* number of coefficients in px, py, c */
-        DLong* px;            /* powers of x                         */
-        DLong* py;            /* powers of y                         */
-        DFloat* c;           /* polynomial coefficients             */
-} poly2d ;
-
 namespace lib {
   BaseGDL* poly_2d_fun( EnvT* e);
 } // namespace

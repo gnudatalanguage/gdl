@@ -75,8 +75,8 @@ namespace lib {
 
 
   bool array_equal_bool(BaseGDL* p0, BaseGDL* p1,
-      bool notypeconv = false, bool not_equal = false,
-      bool quiet = true);
+    bool notypeconv = false, bool not_equal = false,
+    bool quiet = true, bool different_lengths = false);
 
   void help_item(std::ostream& os,
       BaseGDL* par, DString parString, bool doIndentation);
@@ -769,8 +769,7 @@ namespace lib {
             BaseGDL* eqRes = dataL->EqOp(dataR);
             if (eqRes->Type() != GDL_BYTE) {
               Guard<BaseGDL> eqResGuardTmp(eqRes);
-              eqRes = eqRes->Convert2(GDL_BYTE, BaseGDL::CONVERT);
-              eqResGuardTmp.Release();
+              eqRes = eqRes->Convert2(GDL_BYTE, BaseGDL::COPY);
             }
             Guard<BaseGDL> eqResGuard(eqRes);
             DByteGDL* eqResByte = static_cast<DByteGDL*> (eqRes);
@@ -805,8 +804,7 @@ namespace lib {
 
             if (eqRes->Type() != GDL_BYTE) {
               Guard<BaseGDL> eqResGuardTmp(eqRes);
-              eqRes = eqRes->Convert2(GDL_BYTE, BaseGDL::CONVERT);
-              eqResGuardTmp.Release();
+              eqRes = eqRes->Convert2(GDL_BYTE, BaseGDL::COPY);
             }
             Guard<BaseGDL> eqResGuard(eqRes);
             DByteGDL* eqResByte = static_cast<DByteGDL*> (eqRes);

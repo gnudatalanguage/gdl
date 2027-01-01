@@ -1151,7 +1151,7 @@ void GDLParser::procedure_def() {
 					recovery=false;
 		//        	std::cerr<<"end pro "<<name<<" at "<<LastGoodPosition<<std::endl;
 					fussy=1; //set recoverable fussy mode
-		if( subName == name && searchForPro == true) SearchedRoutineFound=true;
+		if( subName == name && (searchForPro || searchForEither)) SearchedRoutineFound=true;
 		p_AST->SetCompileOpt( compileOpt); 
 		p_AST->MemorizeUncompiledPro(name); //in case the Parser has to know that a procedure thus named exists. 
 				    allowInteractiveSyntax=true;
@@ -1277,7 +1277,7 @@ void GDLParser::function_def() {
 	match(END);
 	if ( inputState->guessing==0 ) {
 		
-		if( subName == name && searchForPro == false) SearchedRoutineFound=true;
+		if( subName == name && (!searchForPro || searchForEither)) SearchedRoutineFound=true;
 					LastGoodPosition=mark();
 					recovery=false;
 		//        	std::cerr<<"end fun "<<name<<" at "<<LastGoodPosition<<std::endl;
@@ -2120,8 +2120,7 @@ void GDLParser::interactive() {
 			
 				  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
 			// PARSER SYNTAX ERROR
-			throw GDLException( e.getLine(), e.getColumn(), "Parser syntax error: "+
-			e.getMessage(), e.getFilename() );
+			throw GDLException(e, "Parser syntax error: "+e.getMessage());
 							
 		} else {
 			throw;
@@ -2132,8 +2131,7 @@ void GDLParser::interactive() {
 			
 				  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
 			// LEXER SYNTAX ERROR
-			throw GDLException( e.getLine(), e.getColumn(), "Lexer syntax error: "+
-			e.getMessage(), e.getFilename() );
+			throw GDLException(e, "Lexer syntax error: "+e.getMessage());
 			
 		} else {
 			throw;
@@ -2144,8 +2142,7 @@ void GDLParser::interactive() {
 			
 				  // here (interactive mode) the solving of #59 is delayed to the catching function (support for implied print and line continuation specifics! argh! all this an ANTLR2 problem) 
 			// SYNTAX ERROR
-			throw GDLException( e.getLine(), e.getColumn(), 
-			"Lexer/Parser syntax error: "+e.getMessage(), e.getFilename() );
+			throw GDLException(e, "Lexer/Parser syntax error: "+e.getMessage());
 							
 		} else {
 			throw;

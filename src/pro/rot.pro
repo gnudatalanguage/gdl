@@ -96,22 +96,25 @@ endif else begin
    yCenter = (sz[2]-1)/2.
 endelse
 ;
-; input is an Angle in degrees CLOCKWISE.
-angle_Radian=(-angle mod 360)*!dpi/180
+; Map output pixels back to the input. Use exact quarter turns so
+; interpolation and MISSING see the same pixel centers as nearest sampling.
+degrees = (-double(angle)) mod 360d
+if (degrees mod 90d) eq 0 then begin
+   quadrant = (long(degrees/90d) + 4) mod 4
+   sine = [0d, 1d, 0d, -1d, 0d]
+   s = sine[quadrant]
+   c = sine[quadrant+1]
+endif else begin
+   radians = degrees * !dpi / 180d
+   s = sin(radians)
+   c = cos(radians)
+endelse
 ;
-c = COS(angle_Radian)*magnification
-s = SIN(angle_Radian)*magnification
-;
-; usual math. for rotation
-; http://en.wikipedia.org/wiki/Rotation_matrix
-kx = -xCenter+c*xNewCenter-s*yNewCenter
-ky = -yCenter+s*xNewCenter+c*yNewCenter
-knorm = 1./(1.+s^2/c^2)
-;
-;
-; rot. informations used in POLY_2D
-cx = knorm* [s/c^2*ky+kx/c, s/c^2, 1/c   ,0.]
-cy = knorm*[-s/c^2*kx+ky/c, 1/c  , -s/c^2,0.]
+; The inverse rotation is the transpose divided by the magnification.
+s = s / magnification
+c = c / magnification
+cx = [xNewCenter - c*xCenter - s*yCenter, s, c, 0d]
+cy = [yNewCenter + s*xCenter - c*yCenter, c, -s, 0d]
 ;
 ; which kind of options for POLY_2D ?
 ;

@@ -18,6 +18,8 @@
 #ifndef DATALISTT_HPP_
 #define DATALISTT_HPP_
 
+#include <utility>
+
 #include "nullgdl.hpp"
 
 struct EnvType
@@ -256,6 +258,14 @@ public:
   bool IsDefined( const SizeT ix)
   {
     return env[ix].IsDefined();
+  }
+  // As in IDL, a SHMVAR moves too: the caller gets the mapped view.
+  BaseGDL* StealLocal(SizeT ix)
+  {
+    auto& value = env[ix].PRef(); // null for a reference parameter
+    if (value == nullptr || value == NullGDL::GetSingleInstance())
+      return nullptr;
+    return std::exchange(value, nullptr);
   }
   BaseGDL*& operator[]( const SizeT ix)
   {

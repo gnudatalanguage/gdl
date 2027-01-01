@@ -1,10 +1,17 @@
 ;
 ; Testing *INDGEN family with keywords
 ;
+; Note by AC 2026 : Yes, some tests seems to be "trivial" but
+; experience shows even very basic/stupid test may help
+; to trigger and locate a regression
+;
 ; ----------------------------------------------------
 ; Modifications history :
 ;
 ; 2018-Jun-15 : AC: some rewriting
+; 2026-Dec-07 : AC:
+;   1. was not working when not in testsuite dir.
+;   2. RANDOM was not the good one ... test was KO on IDL and in FL
 ;
 ; ----------------------------------------------------
 ;
@@ -34,7 +41,9 @@ ERRORS_CUMUL, cumul_errors, nerr
 if KEYWORD_set(test) then STOP
 ;
 end
-;;
+;
+; --------------------------------------------------
+;
 pro TEST_INDGEN_BY_KEYWORD, cumul_errors, test=test
 ;
 nerr=0
@@ -60,6 +69,8 @@ ERRORS_CUMUL, cumul_errors, nerr
 if KEYWORD_set(test) then STOP
 ;
 end
+;
+; --------------------------------------------------
 ;
 pro TEST_INDGEN_N_ELEMENTS, cumul_errors, test=test
 ;;
@@ -87,7 +98,9 @@ ERRORS_CUMUL, cumul_errors, nerr
 if KEYWORD_set(test) then STOP
 ;
 end
-;;
+;
+; --------------------------------------------------
+;
 pro TEST_INDGEN_INCREMENT, cumul_errors, test=test
 ;
 nerr=0
@@ -98,7 +111,6 @@ if not ARRAY_EQUAL(INDGEN(6, start=5, increment=0.5), [5,5,6,6,7,7]) then ERRORS
 if not ARRAY_EQUAL(FINDGEN(6, start=5, increment=0.5), [5.0,5.5,6.0,6.5,7.0,7.5]) then ERRORS_ADD, nerr, 'FINDGEN(START=5, INCREMENT=0.5) yields wrong result'
 if not ARRAY_EQUAL(BINDGEN(6, start=5, increment=4), [5,9,13,17,21,25]) then ERRORS_ADD, nerr, 'BINDGEN(START=5, INCREMENT=4) yields wrong result'
 if not ARRAY_EQUAL(UINDGEN(2, start=2018), [2018, 2019]) then ERRORS_ADD, nerr, 'UINDGEN(START=2018) yields wrong result'
-;;
 ;
 ; ----- final ----
 ;
@@ -107,7 +119,9 @@ ERRORS_CUMUL, cumul_errors, nerr
 if KEYWORD_set(test) then STOP
 ;
 end
-
+;
+; --------------------------------------------------
+;
 pro TEST_INDGEN_INLINE, cumul_errors, test=test
 ;
 nerr=0
@@ -149,13 +163,33 @@ if KEYWORD_set(test) then STOP
 ;
 end
 ;
+; --------------------------------------------------
+;
 pro TEST_INDGEN_SAMPLE_CHECK, cumul_errors, test=test
 ;
 nerr=0
 ;
+input_file=FILE_SEARCH_FOR_TESTSUITE('indgen_sample.sav', /quiet)
+if ~FILE_TEST(input_file) then begin
+   ERRORS_ADD, nerr, 'the mandatory file <<indgen_sample.sav>> was not found'
+   goto, file_not_found
+endif
+;
 ;; Is our parallel indgen generation robust? Compare with sample.
-RESTORE, "indgen_sample.sav"   ; defines "sampleSIZE".
-b_gdl=RANDOMU(33,1000,/RAN1)*sampleSIZE  ; /RAN1 for compatiblity wit IDL8+ random numbers. See dSFMT
+RESTORE, input_file             ; defines "sampleSIZE".
+;
+; to prepare further tests ...
+if ISA(made_by) then print, 'File made by : ', made_by
+;
+; TBC AC 261207 something is broken in the logic of swithcing GDL
+; Random ...
+; /RAN1 for compatiblity wit IDL8+ random numbers. See dSFMT
+if (GDL_IDL_FL() EQ 'GDL') then begin
+   b_gdl=RANDOMU(33,1000,/RAN1)*sampleSIZE
+endif else begin
+   b_gdl=RANDOMU(33,1000)*sampleSIZE
+endelse
+;
 byt_gdl=BINDGEN(sampleSIZE,start=33.122,incr=0.017)
 f_gdl=FINDGEN(sampleSIZE,start=33.122,incr=0.017)
 i_gdl=INDGEN(sampleSIZE,start=33.122,incr=0.017)
@@ -175,18 +209,29 @@ if (TOTAL(dc_gdl[b]-dc) ne DCOMPLEX(0,0)) then ERRORS_ADD, nerr, 'parallel large
 ;
 ; ----- final ----
 ;
+file_not_found :
 BANNER_FOR_TESTSUITE, 'TEST_INDGEN_SAMPLE_CHECK', nerr, /status
 ERRORS_CUMUL, cumul_errors, nerr
 if KEYWORD_set(test) then STOP
 ;
 end
-
+;
+; --------------------------------------------------
+;
 pro TEST_INDGEN_SAMPLE_GENERATE, test=test
 ;
 ; for the record: how the sample is made:
 ;
 sampleSIZE=10000000LL
-b=RANDOMU(33,1000)*sampleSIZE
+;
+; with and without dSFMT, /ran1 in GDL gives same value that default
+; in IDL and FL (as tested by AC, 2026-12-07)
+if (GDL_IDL_FL() EQ 'GDL') then begin
+   b=RANDOMU(33,1000,/RAN1)*sampleSIZE
+endif else begin
+   b=RANDOMU(33,1000)*sampleSIZE
+endelse
+;
 b_idl=BINDGEN(sampleSIZE,start=33.122,incr=0.017)
 f_idl=FINDGEN(sampleSIZE,start=33.122,incr=0.017)
 i_idl=INDGEN(sampleSIZE,start=33.122,incr=0.017)
@@ -203,13 +248,16 @@ u=u_idl[b]
 c=c_idl[b]
 dc=dc_idl[b]
 ;
-SAVE, sampleSIZE, byt,f,d,i,u,c,dc,b, file="indgen_sample.sav"
+made_by=GDL_IDL_FL()
+;
+SAVE, sampleSIZE, byt,f,d,i,u,c,dc,b, made_by, file="indgen_sample.sav"
 ;
 if KEYWORD_SET(test) then stop
 ;
 end
-
-
+;
+; --------------------------------------------------
+;
 pro TEST_INDGEN, help=help, test=test, no_exit=no_exit
 ;
 cumul_errors=0

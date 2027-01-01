@@ -14,8 +14,8 @@ common ourtictoc,  NewReferenceTime
 ;
 if ~isa(NewReferenceTime) eq 0 then NewReferenceTime=0d
 if ~isa(tagname) then tagname=''
-; TOC must be alredy compiled when it will be called, so:
-resolve_routine, 'toc', /no_recompile, /either
+; Compile both forms of TOC before starting the timer.
+resolve_routine, 'toc', /no_recompile, /either, /compile_full_file
 
   time = systime(/seconds)
   return_value = {name: tagname, time: time}

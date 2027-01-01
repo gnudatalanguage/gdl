@@ -20,6 +20,17 @@
 
 #include "typedefs.hpp"
 
+// Regular (strided) description of an index:
+// element i (0 <= i < n[0]*...*n[rank-1]), written i = i0 + n[0]*(i1 + n[1]*(i2 + ...)),
+// is at  start + i0*step[0] + i1*step[1] + ...
+struct AllIxStridedT
+{
+  SizeT start;
+  SizeT rank;
+  SizeT n[MAXRANK];
+  SizeT step[MAXRANK];
+};
+
 class AllIxBaseT
 {
 public:
@@ -34,6 +45,8 @@ public:
   virtual SizeT InitSeqAccess() = 0;
   virtual SizeT SeqAccess() =0;
 
+  // true if the index is regular (see AllIxStridedT). Default: not regular (indexed).
+  virtual bool GetStrided( AllIxStridedT& s) const { return false;}
 };
 class AllIxT: public AllIxBaseT
 {
@@ -64,6 +77,9 @@ public:
 
   SizeT InitSeqAccess() { return ix;}
   SizeT SeqAccess() { assert(false); return 0;}
+
+  bool GetStrided( AllIxStridedT& s) const
+  { s.start = ix; s.rank = 1; s.n[0] = 1; s.step[0] = 1; return true;}
 
 //   SizeT max() const { return ix;}
 
@@ -156,6 +172,9 @@ public:
   SizeT InitSeqAccess() { seqIx = 0; return 0;}
   SizeT SeqAccess() { assert( (seqIx+1) < sz); return ++seqIx;}
 
+  bool GetStrided( AllIxStridedT& s) const
+  { s.start = 0; s.rank = 1; s.n[0] = sz; s.step[0] = 1; return true;}
+
   SizeT size() const { return sz;}
   SizeT max() const
   {
@@ -188,6 +207,9 @@ public:
   }
   SizeT InitSeqAccess() { seqIx = st; return st;}
   SizeT SeqAccess() { assert( (seqIx-st+1) < sz); return ++seqIx;}
+
+  bool GetStrided( AllIxStridedT& s) const
+  { s.start = st; s.rank = 1; s.n[0] = sz; s.step[0] = 1; return true;}
 
   SizeT size() const { return sz;}
   SizeT max() const
@@ -223,6 +245,9 @@ public:
   SizeT InitSeqAccess() { seqIx = st; return st;}
   SizeT SeqAccess() { assert( ((seqIx+stride-st)/stride) < sz); seqIx += stride; return seqIx;}
 
+  bool GetStrided( AllIxStridedT& s) const
+  { s.start = st; s.rank = 1; s.n[0] = sz; s.step[0] = stride; return true;}
+
   SizeT size() const { return sz;}
   SizeT max() const
   {
@@ -255,6 +280,9 @@ public:
   }
   SizeT InitSeqAccess() { seqIx = 0; return 0;}
   SizeT SeqAccess() { assert( ((seqIx+stride)/stride) < sz); seqIx += stride; return seqIx;}
+
+  bool GetStrided( AllIxStridedT& s) const
+  { s.start = 0; s.rank = 1; s.n[0] = sz; s.step[0] = stride; return true;}
 
   SizeT size() const { return sz;}
   SizeT max() const
@@ -529,6 +557,13 @@ public:
   SizeT InitSeqAccess();
   SizeT SeqAccess();
 	
+  bool GetStrided( AllIxStridedT& s) const
+  {
+    s.start = add; s.rank = acRank;
+    for( SizeT l=0; l<acRank; ++l) { s.n[l] = nIterLimit[l]; s.step[l] = ixListStride[l];}
+    return true;
+  }
+
   SizeT size() const { return nIx;}	
 };
 		
@@ -573,6 +608,14 @@ public:
   SizeT InitSeqAccess();
   SizeT SeqAccess();
 	
+  bool GetStrided( AllIxStridedT& s) const
+  {
+    s.start = add; s.rank = 2;
+    s.n[0] = nIterLimit[0]; s.step[0] = ixListStride[0];
+    s.n[1] = nIterLimit[1]; s.step[1] = ixListStride[1];
+    return true;
+  }
+
   SizeT size() const { return nIx;}	
 };
 		
@@ -620,6 +663,9 @@ public:
   SizeT InitSeqAccess();
   SizeT SeqAccess();
 	
+  bool GetStrided( AllIxStridedT& s) const
+  { s.start = add; s.rank = 1; s.n[0] = nIx; s.step[0] = ixListStride; return true;}
+
   SizeT size() const { return nIx;}	
 };
 

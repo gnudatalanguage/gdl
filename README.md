@@ -76,7 +76,7 @@ GDL has numerous dependencies, most of the optional but highly recommended if yo
 - [OpenMP](http://www.openmp.org/) optional, but speed will suffer if not present
 - [Magick++](https://imagemagick.org/) / [GraphicsMagick](http://graphicsmagick.org/) optional, but don't you want to read/write many image formats?
 - [wxWidgets](https://www.wxwidgets.org/) mandatory unless you do not want graphic outputs and widgets?
-- [Xlib/X11](https://sourceforge.net/projects/libx11/) not used unless you explictly ask for it (replaced by wxWidgets for sake of compatibility on Windows, linux and MacOSX. 
+- [Xlib/X11](https://sourceforge.net/projects/libx11/) not used unless you explicitly ask for it (replaced by wxWidgets for sake of compatibility on Windows, linux and MacOSX. 
 - [netCDF](https://www.unidata.ucar.edu/software/netcdf/) optional, but useful for reading this kind of data.
 - [HDF4](https://support.hdfgroup.org/products/hdf4/)  optional, but useful for reading this kind of data.
 - [HDF5](https://support.hdfgroup.org/HDF5/)   optional, but useful for reading this kind of data.
@@ -84,12 +84,20 @@ GDL has numerous dependencies, most of the optional but highly recommended if yo
 - [PROJ](http://proj.org/) optional but forget about mapping capabilities if absent.
 - [Shapelib](http://shapelib.maptools.org/) optional but forget about mapping capabilities if absent.
 - [Expat](https://libexpat.github.io/) optional but helps implement IDLffXMLSAX parser objects. 
+- [libcurl](https://curl.se/libcurl/) 7.32 or later is optional. With Expat and libcurl, `parser->ParseFile, url, /URL` streams HTTP and HTTPS into IDLffXMLSAX. CMake detects libcurl automatically. Use `-DCURL=OFF` or set `WITH_CURL=OFF` for `scripts/build_gdl.sh` to disable URL input.
 - [MPI](https://en.wikipedia.org/wiki/Message_Passing_Interface) optional but provides clustering facilities.
 - [Python](https://www.python.org/)/[NumPy](http://www.numpy.org/) optional but add python bridge and jupyter notebook.
 - [udunits](https://www.unidata.ucar.edu/software/udunits/) optional, units conversion
 - [Eigen](https://eigen.tuxfamily.org/) optional but provides inordinate speed enhancements...
 - [ecCodes](https://confluence.ecmwf.int/display/ECC/ecCodes+Home) optional, for GRIB support.
 - [GLPK](https://www.gnu.org/software/glpk/) optional, provides the SIMPLEX command.
+
+With `IDLffXMLSAX`, `StopParsing` cancels file and URL input immediately. An
+in-memory `/XML_STRING` continues through the document, including any errors.
+The parser skips external entities and external DTDs. It uses available DTD
+declarations to report undeclared elements and ignorable whitespace. Full DTD
+and XML Schema validation are unavailable. `SCHEMA_CHECKING` stores the
+requested level for compatibility.
 
 Besides, for optimal use (speed mainly), GDL incorporates slightly edited code of
 - [plplot](https://sourceforge.net/projects/plplot/) of which we keep only a bare minimum (and patched for bugs as the projects seems unmaintained now).

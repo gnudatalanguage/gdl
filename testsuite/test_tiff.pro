@@ -20,6 +20,9 @@
 ; - Maj for most Pro/Funct
 ; - This code is not working with FL Fawlty Language 0.79.43.1
 ;
+; 2026-12-24 : dasergatskov
+; - VERSION in QUERY_TIFF for both byte orders
+;
 ; ------------------------------------------
 ;
 function INTERNAL_GDL_TIFF
@@ -82,6 +85,16 @@ if QUERY_TIFF(file, info) eq 1 then begin
       ERRORS_ADD, nerr, 'Unexpected value of TILE_SIZE in ' + file
 
 endif else ERRORS_ADD, nerr, 'QUERY_TIFF failed to query ' + file
+;
+;; VERSION, checked in GDL only. One of these files has the byte order of this machine, the other has not.
+DEFSYSV, '!gdl', exists=is_gdl
+if is_gdl then begin
+   foreach name, ['8bit_gray_tiled.tif', '24bit_color.tif'] do begin ; little-endian, big-endian
+      file=FILE_SEARCH_for_testsuite('tiff/'+name)
+      if QUERY_TIFF(file, info) ne 1 then ERRORS_ADD, nerr, 'QUERY_TIFF failed to query ' + file $
+      else if info.version ne 42 then ERRORS_ADD, nerr, 'Unexpected value of VERSION in ' + file
+   endforeach
+endif
 ;
 ; ------
 ;

@@ -73,6 +73,7 @@ options {
     
     DCompiler       comp; // each tree parser has its own compiler
     
+    bool mainStarted = false;
     IDList          loopVarStack;
     
     bool LoopVar( RefDNode& lN)
@@ -173,6 +174,7 @@ private:
         setASTFactory( &DNodeFactory );
     }
 
+  bool MainStarted() const { return mainStarted; }
   bool ActiveProCompiled() const { return comp.ActiveProCompiled();} 
   int NCompileErrors() const { return comp.NCompileErrors();} 
 }
@@ -180,19 +182,14 @@ private:
 // file parsing
 translation_unit
 {
-//    returnProgNodeP = _t;
-    bool mainStarted = false;
+    mainStarted = false;
 }
 	: (   options {greedy=true;}: procedure_def
     | function_def
     | forward_function
     |   {
             EnvBaseT* envBefore = comp.GetEnv();
-            if( !mainStarted)
-                {
-                    comp.StartPro( "$MAIN$");                        
-                    mainStarted = true;
-                }
+            // COMMON only adds declarations; it must not clear the main tree.
             comp.ContinueMainPro();
         }
         common_block
@@ -204,12 +201,8 @@ translation_unit
     
     (
         {
-            if( !mainStarted)
-                {
-                    comp.StartPro( "$MAIN$");                        
-                    mainStarted = true;
-                }
-            comp.ContinueMainPro();
+            comp.StartPro( "$MAIN$");
+            mainStarted = true;
         }
         retAST:statement_list
         {
@@ -257,12 +250,12 @@ interactive
         catch [ antlr::NoViableAltException& e] 
         {
             // SYNTAX ERROR
-            throw GDLException( e.getLine(), e.getColumn(), "Compiler syntax error: "+e.getMessage());
+            throw GDLException(e, "Compiler syntax error: "+e.getMessage());
         }
         catch [ antlr::RecognitionException& e] 
         {
             // SYNTAX ERROR
-            throw GDLException( e.getLine(), e.getColumn(), "General syntax error: "+e.getMessage());
+            throw GDLException(e, "General syntax error: "+e.getMessage());
         }
   ;
 

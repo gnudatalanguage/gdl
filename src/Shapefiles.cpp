@@ -18,6 +18,10 @@
 #include "shapefil.h"
 
 #include "dinterpreter.hpp"
+#include "Shapefiles.hpp"
+
+#include <map>
+#include <memory>
 
 static DStructGDL* GetOBJ( BaseGDL* Objptr, EnvUDT* e)
   {
@@ -41,70 +45,56 @@ static DStructGDL* GetOBJ( BaseGDL* Objptr, EnvUDT* e)
   
 namespace lib {
 
+  namespace {
+    struct ShapeFiles {
+      std::unique_ptr<SHPInfo, decltype(&SHPClose)> shape{nullptr, SHPClose};
+      std::unique_ptr<DBFInfo, decltype(&DBFClose)> attributes{nullptr, DBFClose};
+    };
+
+    // Native handles belong to the session, including those of IDLffShape subclasses.
+    std::map<DObj, ShapeFiles> openShapeFiles;
+
+    BaseGDL* OpenShapeFile(EnvUDT* e, DStructGDL* self) {
+      BaseGDL* filename = e->GetParDefined(1);
+      if (filename->Type() != GDL_STRING) return new DLongGDL(1);
+
+      const DString& path = (*static_cast<DStringGDL*>(filename))[0];
+      ShapeFiles files;
+      files.shape.reset(SHPOpen(path.c_str(), "rb"));
+      files.attributes.reset(DBFOpen(path.c_str(), "rb"));
+      if (!files.shape || !files.attributes) return new DLongGDL(0);
+
+      int type;
+      SHPGetInfo(files.shape.get(), nullptr, &type, nullptr, nullptr);
+      const DObj id = (*static_cast<DObjGDL*>(e->GetParDefined(0)))[0];
+      auto& owner = openShapeFiles[id];
+      self->InitTag("FILENAME", *filename);
+      self->InitTag("SHAPEHANDLE", DLong64GDL(reinterpret_cast<DLong64>(files.shape.get())));
+      self->InitTag("DBFHANDLE", DLong64GDL(reinterpret_cast<DLong64>(files.attributes.get())));
+      self->InitTag("SHPTYPE", DIntGDL(type));
+      self->InitTag("ISOPEN", DIntGDL(1));
+      owner = std::move(files);
+      return new DLongGDL(1);
+    }
+  }
+
+  void CloseOpenShapeFiles() {
+    openShapeFiles.clear();
+  }
+
   BaseGDL* GDLffShape___Init(EnvUDT* e)
   {
-    SizeT nParam = e->NParam(1); //for (int i=0; i< nParam; ++i) std::cerr<<e->GetParString(i)<<std::endl;
-
-    if (nParam > 1) {
-      DStructGDL* self = GetOBJ(e->GetParDefined(0), e);
-      BaseGDL* filename = e->GetParDefined(1);
-      if (filename != NULL && filename->Type() == GDL_STRING) { //filename
-        SHPHandle shph;
-        const char* access = "rb";
-        DString f = (*static_cast<DStringGDL*> (filename))[0];
-        shph = SHPOpen(f.c_str(), access);
-        DBFHandle dbfh;
-        dbfh = DBFOpen(f.c_str(), access);
-
-        if (shph==NULL || dbfh==NULL) { //which is NOT allowed!!!
-          return new DLongGDL(0); //undefines object! marvelous!
-        }
-
-        int nShapeType, nEntities;
-        double adfMinBound[4], adfMaxBound[4];
-        SHPGetInfo(shph, &nEntities, &nShapeType, adfMinBound, adfMaxBound);
-        
-        self->InitTag("FILENAME", *filename);
-        self->InitTag("SHAPEHANDLE", DLong64GDL((DLong64) shph));
-        self->InitTag("ISOPEN", DIntGDL(1));
-        self->InitTag("DBFHANDLE", DLong64GDL((DLong64) dbfh));
-        self->InitTag("SHPTYPE", DIntGDL(nShapeType));
-      }
-    }
-    return new DLongGDL(1);
+    if (e->NParam(1) == 1) return new DLongGDL(1);
+    return OpenShapeFile(e, GetOBJ(e->GetParDefined(0), e));
   }
 
   BaseGDL* GDLffShape___Open(EnvUDT* e)
   {
-    SizeT nParam = e->NParam(1);
-    if (nParam < 2) e->Throw("No filename given.");
+    if (e->NParam(1) < 2) e->Throw("No filename given.");
     DStructGDL* self = GetOBJ(e->GetParDefined(0), e);
     BaseGDL* isopen = self->GetTag(self->Desc()->TagIndex("ISOPEN"));
-    if ((*static_cast<DIntGDL*> (isopen))[0] == 1) e->Throw("Shapefile already open.");
-    BaseGDL* filename = e->GetParDefined(1);
-    if (filename != NULL && filename->Type() == GDL_STRING) { //filename
-        SHPHandle shph;
-        const char* access = "rb";
-        DString f = (*static_cast<DStringGDL*> (filename))[0];
-        shph = SHPOpen(f.c_str(), access);
-        DBFHandle dbfh;
-        dbfh = DBFOpen(f.c_str(), access);
-
-        if (shph==NULL || dbfh==NULL) { //which is NOT allowed!!!
-          return new DLongGDL(0); //undefines object! marvelous!
-        }
-
-        int nShapeType, nEntities;
-        double adfMinBound[4], adfMaxBound[4];
-        SHPGetInfo(shph, &nEntities, &nShapeType, adfMinBound, adfMaxBound);
-        
-        self->InitTag("FILENAME", *filename);
-        self->InitTag("SHAPEHANDLE", DLong64GDL((DLong64) shph));
-        self->InitTag("ISOPEN", DIntGDL(1));
-        self->InitTag("DBFHANDLE", DLong64GDL((DLong64) dbfh));
-        self->InitTag("SHPTYPE", DIntGDL(nShapeType));
-    }
-    return new DLongGDL(1);
+    if ((*static_cast<DIntGDL*>(isopen))[0] == 1) e->Throw("Shapefile already open.");
+    return OpenShapeFile(e, self);
   }
 
   void GDLffShape___GetProperty(EnvUDT* e)
@@ -544,24 +534,15 @@ namespace lib {
 
   void GDLffShape___Close(EnvUDT * e)
   {
-    SHPHandle shph;
-    DBFHandle dbfh;
-    DStructGDL* self = GetOBJ(e->GetParDefined(0), e);
-    BaseGDL* open = self->GetTag(self->Desc()->TagIndex("ISOPEN"));
-    bool isopen = ((*static_cast<DIntGDL*> (open))[0] == 1);
-    if (isopen) {
-      (static_cast<DIntGDL*> (open))[0] = 0; //closed
-      BaseGDL* filenameGDL = self->GetTag(self->Desc()->TagIndex("FILENAME"));
-      (*static_cast<DStringGDL*> (filenameGDL))[0].clear();
-      BaseGDL* handleGDL = self->GetTag(self->Desc()->TagIndex("SHAPEHANDLE"));
-      shph = (SHPHandle) ((*static_cast<DLong64GDL*> (handleGDL))[0]);
-      if (shph != NULL) SHPClose(shph);
-      (*static_cast<DLong64GDL*> (handleGDL))[0] = 0;
-
-      BaseGDL* dbfhGDL = self->GetTag(self->Desc()->TagIndex("DBFHANDLE"));
-      dbfh = (DBFHandle) ((*static_cast<DLong64GDL*> (dbfhGDL))[0]);
-      if (dbfh != NULL) DBFClose(dbfh);
-      (*static_cast<DLong64GDL*> (dbfhGDL))[0] = 0;
+    BaseGDL* object = e->GetParDefined(0);
+    DStructGDL* self = GetOBJ(object, e);
+    auto* open = static_cast<DIntGDL*>(self->GetTag(self->Desc()->TagIndex("ISOPEN")));
+    if ((*open)[0] == 1) {
+      openShapeFiles.erase((*static_cast<DObjGDL*>(object))[0]);
+      (*open)[0] = 0;
+      self->InitTag("FILENAME", DStringGDL(""));
+      self->InitTag("SHAPEHANDLE", DLong64GDL(0));
+      self->InitTag("DBFHANDLE", DLong64GDL(0));
     }
   }
 

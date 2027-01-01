@@ -23,7 +23,7 @@
 
 #include "prognode.hpp"
 
-#include <antlr/ANTLRException.hpp>
+#include <antlr/RecognitionException.hpp>
 
 //using namespace std;
 
@@ -42,6 +42,7 @@ class GDLException: public antlr::ANTLRException
   SizeT col;
   std::string filename; //the filename (or "" for interactive $MAIN$) where the problem arised
   bool prefix;
+  bool reported = false;
   
   bool arrayexprIndexeeFailed;
   
@@ -52,6 +53,8 @@ private:
   EnvUDT* targetEnv; // where to stop (depending on ON_ERROR)
 
 public:
+  static constexpr DLong BAD_SYNTAX = -40; // IDL_M_BADSYNTAX
+
   static DInterpreter* Interpreter() { return interpreter;}
   static void SetInterpreter( DInterpreter* i) { interpreter = i;}
 
@@ -85,6 +88,11 @@ public:
   GDLException(const ProgNodeP eN, const std::string& s, bool decorate=true, bool overWriteNode=true);
   GDLException(SizeT l, SizeT c, const std::string& s, const std::string &file);
   GDLException(SizeT l, SizeT c, const std::string& s);
+  GDLException(const antlr::RecognitionException& cause, const std::string& detail)
+    : GDLException(cause.getLine(), cause.getColumn(), detail, cause.getFilename())
+  {
+    errorCode = BAD_SYNTAX;
+  }
 
   GDLException(DLong eC, const std::string& s, bool pre = true, bool decorate=true);
   GDLException(DLong eC, const RefDNode eN, const std::string& s);
@@ -139,6 +147,9 @@ public:
   }
 
   bool IsIOException() const { return ioException;}
+  void ClearIOException() { ioException = false;}
+  bool IsReported() const { return reported;}
+  void SetReported() { reported = true;}
 };
 
 // for ON_IOERROR

@@ -650,10 +650,16 @@ namespace lib {
 
   void hdf_close_pro( EnvT* e)
   {
-    SizeT nParam=e->NParam();
+    e->NParam(1);
 
     DLong hdf_id;
     e->AssureScalarPar<DLongGDL>( 0, hdf_id);
+
+    // HDF_OPEN returns -1 if it cannot open the file
+    char* name;
+    intn access, attached;
+    if (Hfidinquire(hdf_id, &name, &access, &attached) == FAIL)
+      e->Throw("Invalid file id, ID (" + i2s(hdf_id) + ").");
 
     Vend(hdf_id);
 
