@@ -9,6 +9,7 @@ GDLLexer.cpp
 GDLParser.cpp
 GDLTreeParser.cpp
 datatypes.cpp
+indgen.cpp
 )
  
 if(NOT ONE_DATAFILE)
@@ -237,6 +238,20 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND
    CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|amd64|AMD64)$")
   include(GdlCheckComplexConversion)
   gdl_check_complex_conversion()
+endif()
+
+# In the reference cases, IDL appears to round i * INCREMENT before adding START.
+# Disable contraction only for the index generation loops.
+if(MSVC)
+  set_source_files_properties(indgen.cpp PROPERTIES COMPILE_OPTIONS "/fp:strict"
+                              COMPILE_DEFINITIONS GDL_INDGEN_SEPARATE_ROUNDING)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "^(GNU|Clang|AppleClang)$")
+  set_source_files_properties(indgen.cpp PROPERTIES COMPILE_OPTIONS "-ffp-contract=off"
+                              COMPILE_DEFINITIONS GDL_INDGEN_SEPARATE_ROUNDING)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    # GCC can contract these operations again during link-time optimization.
+    set_property(SOURCE indgen.cpp APPEND PROPERTY COMPILE_OPTIONS -fno-lto)
+  endif()
 endif()
 
 #whereami

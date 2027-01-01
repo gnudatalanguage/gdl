@@ -48,6 +48,10 @@ foreach(TEST ${TESTS})
   endif()
 endforeach(TEST TESTS)
 
+add_test(NAME test_indgen_range_warnings COMMAND "${CMAKE_COMMAND}"
+  "-DGDL=${GDL_BINARY}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/indgen_range_warnings.cmake")
+set_tests_properties(test_indgen_range_warnings PROPERTIES ENVIRONMENT "GDL_STARTUP=;IDL_STARTUP=")
+
 set_tests_properties(${TESTS} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 120) # autoconf's setting
 if(TEST test_finite.pro)
   set_tests_properties(test_finite.pro PROPERTIES TIMEOUT 300)

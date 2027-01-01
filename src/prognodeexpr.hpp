@@ -326,6 +326,7 @@ public:
   {}
   
   BaseGDL* Eval();
+  BaseGDL* Eval(BaseGDL::Convert2Mode mode);
 };
 
 class STRUCNode: public DefaultNode
