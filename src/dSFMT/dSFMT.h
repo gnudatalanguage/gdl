@@ -31,13 +31,6 @@
  * PRIu64 and PRIx64 are used for printf function to print 64-bit
  * unsigned int and 64-bit unsigned int in hexadecimal format.
  */
-/* Intrinsic declarations for this to work "automatically" withing GDL */
-#if defined(__SSE2__)
-#define HAVE_SSE2
-#elif defined(__ALTIVEC__)
-#define HAVE_ALTIVEC
-#endif
-
 #ifndef DSFMT_H
 #define DSFMT_H
 #if defined(__cplusplus)
@@ -76,8 +69,8 @@ extern "C" {
 #if _BYTE_ORDER == _BIG_ENDIAN
 #define DSFMT_BIG_ENDIAN 1
 #endif
-#elif defined(__BYTE_ORDER__) && defined(__BIG_ENDIAN__)
-#if __BYTE_ORDER__ == __BIG_ENDIAN__
+#elif defined(__BYTE_ORDER__) && defined(__ORDER_BIG_ENDIAN__)
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 #define DSFMT_BIG_ENDIAN 1
 #endif
 #elif defined(BYTE_ORDER) && defined(BIG_ENDIAN)
@@ -92,6 +85,17 @@ extern "C" {
 
 #if defined(DSFMT_BIG_ENDIAN) && defined(__amd64)
 #undef DSFMT_BIG_ENDIAN
+#endif
+
+/* GDL enables SIMD automatically. The AltiVec masks assume big-endian
+   byte order, even when the build explicitly requests HAVE_ALTIVEC. */
+#if defined(__SSE2__) && !defined(HAVE_SSE2)
+#define HAVE_SSE2
+#endif
+#if !defined(DSFMT_BIG_ENDIAN)
+#undef HAVE_ALTIVEC
+#elif defined(__ALTIVEC__) && !defined(HAVE_ALTIVEC)
+#define HAVE_ALTIVEC
 #endif
 
 #if defined(__STDC_VERSION__) && (__STDC_VERSION__ >= 199901L)
