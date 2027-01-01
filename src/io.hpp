@@ -54,6 +54,11 @@ const std::string StreamInfo( std::ios* searchStream);
 bool InputRecordEnded(std::istream& is);
 // After a CR: skips the LF of a CR LF. Does not wait for it on a socket or a pipe.
 void SkipLF( std::istream& is);
+// Reads the rest of the line, including its end.
+void DiscardRecord( std::istream& is);
+// For READ, READF and READS: a string after the end of the input is an error.
+// Without this, for example in the table widget, it is an empty string.
+void MissingStringIsError( std::istream& is);
 
 const SizeT defaultStreamWidth = 80; // used by open_lun
 

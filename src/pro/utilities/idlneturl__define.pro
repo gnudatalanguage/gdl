@@ -294,10 +294,10 @@ fin:
      if (verbose) then print, 'here we are ..', filename
      n=1
      istext=strpos(self.content_type,'text/') ge 0
-     if istext then n=file_lines(filename)
+     if istext then n=1>file_lines(filename)
      s="" & resp=strarr(n)
      openr,lun,filename,/get
-     for i=0,n-1 do begin & readf,lun,s & resp[i]=s & end
+     if ~eof(lun) then for i=0,n-1 do begin & readf,lun,s & resp[i]=s & end
      free_lun,lun
      ;; AC 2025-Dec-06 : we need to keep "idl.dat"
      ;; file_delete,filename

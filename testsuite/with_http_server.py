@@ -34,6 +34,7 @@ BINARY = "application/octet-stream"
 PAGES = {
     "/idlneturl4gdl.txt": (TEXT, b"AC 22 Feb 2017\n"),
     "/bytes": (BINARY, bytes(range(256))),
+    "/empty": (TEXT, b""),
     "/lines": (TEXT, b"one\ntwo\n1 rest of the line\n2 3\n4 5\nlast"),
     "/records": (BINARY, b"41\nnext\n" + bytes(range(256)) * 40 + b"last\n42\rend\r\n"),
     "/xmlsax/ok": (XML, b"<r>" + b"x" * 70000 + "€</r>".encode()),

@@ -350,18 +350,17 @@ int inet_pton(int af, const char *src, void *dst) {
 using namespace std;
 
 const string StreamInfo(ios* searchStream) {
-  if (dynamic_cast<istringstream*> (searchStream) != NULL)
+  if (dynamic_cast<istringstream*> (searchStream) != nullptr)
     return "Unit: 0, <stdin> (redirected)";
 
   if (searchStream == &cin) return "Unit: 0, <stdin>";
   if (searchStream == &cout) return "Unit: -1, <stdout>";
   if (searchStream == &cerr) return "Unit: -2, <stderr>";
   for (SizeT i = 0; i < fileUnits.size(); i++) {
-    if (fileUnits[ i].anyStream != NULL && fileUnits[ i].anyStream->FStream() == searchStream) {
-      return "Unit: " + i2s(i + 1) + ", File: " + fileUnits[ i].Name();
-    }
-    if (fileUnits[i].socketInput.get() == searchStream)
-      return "Unit: " + i2s(i + 1) + ", File: " + fileUnits[i].Name();
+    const auto& unit = fileUnits[i];
+    const bool found = unit.socketInput.get() == searchStream ||
+      (unit.anyStream && (unit.anyStream->FStream() == searchStream || unit.anyStream->IgzStream() == searchStream));
+    if (found) return "Unit: " + i2s(i + 1) + ", File: " + unit.name;
   }
   return "Internal error: Stream not found.";
 }

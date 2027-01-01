@@ -185,6 +185,9 @@ test_read_stdin.pro
 test_read_ascii.pro
 test_readf_with_crlf.pro
 test_readf.pro
+test_readf_conversion.pro
+test_readf_errors.pro
+test_readf_struct.pro
 test_reads.pro
 test_readu_swap.pro
 test_rebin.pro

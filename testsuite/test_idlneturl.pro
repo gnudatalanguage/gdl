@@ -20,6 +20,8 @@
 ;  in a private directory. New TEST_IDLNETURL_HTTP : status, headers,
 ;  redirection, binary data, POST.
 ;
+; - 2026-Dec-31 : an empty page
+;
 ; ---------------------------------------
 ;
 ; IDLnetURL object for a page of the local server
@@ -202,6 +204,13 @@ OBJ_DESTROY, oUrl
 oUrl = IDLNETURL_FOR_PAGE('redirect')
 content = oUrl->Get(/string_array)
 if (content[0] NE 'AC 22 Feb 2017') then ERRORS_ADD, errors, 'Bad content after redirection'
+OBJ_DESTROY, oUrl
+;
+; an empty page
+;
+oUrl = IDLNETURL_FOR_PAGE('empty')
+content = oUrl->Get(/string_array)
+if (N_ELEMENTS(content) NE 1 or content[0] NE '') then ERRORS_ADD, errors, 'Bad content of an empty page'
 OBJ_DESTROY, oUrl
 ;
 ; the server sends the request back

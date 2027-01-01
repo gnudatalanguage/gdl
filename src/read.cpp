@@ -18,6 +18,7 @@
 
 #include "includefirst.hpp"
 
+#include <memory>
 #include <string>
 #include <iostream>
 
@@ -36,135 +37,6 @@
 #define isatty _isatty
 #endif
 
-//For STRINGS: LF is the end of the line and must be preserved.
-std::stringstream accept_comma_and_complex_default_format_string(std::stringstream & is, BaseGDL* parIn) {
-  if (parIn->Type() == GDL_STRING) return std::stringstream(is.str());
-
-  bool debug = false;
-  if (debug) std::cout << "the raw full input (1):" << is.str() << std::endl;
-
-  // for Complex, counting cases is complex since (12) eq (12,12) eq 12 ... count 1
-  int flag_cplx = 0;
-  if ((parIn->Type() == GDL_COMPLEX) || (parIn->Type() == GDL_COMPLEXDBL)) flag_cplx = 1;
-  SizeT NToTransfer=parIn->N_Elements();
-  if (parIn->Type() == GDL_STRUCT) NToTransfer=parIn->ToTransfer();
-  std::stringstream temp;
-  char c;
-  int loop = 0;
-  int open_brace = 0;
-  //repeat as many elements necessary, but no more!
-  //for (SizeT ielem=0; ielem < (*par)->N_Elements(); ++ielem ) {
-  if (debug) std::cout << "nb elems : " << NToTransfer << std::endl;
-
-  for (int ielem = 0; ielem < NToTransfer; ++ielem) {
-
-	loop++;
-	while (is.get(c)) { //remove starting blanks, commas, tabs
-	  if (c == '\n') {
-		temp.put(c);
-		if (ielem==NToTransfer-1) return temp;
-      }
-      if (c == '(') open_brace++;
-	  if (c == ')') open_brace--;
-	  if (c != ',' && c != ' ' && c != '\t' && c != '\r') {
-		temp.put(c);
-		break;
-	  }
-	}
-	if (debug) std::cout << "after first while : " << temp.str() << std::endl;
-
-	while (is.get(c)) { //copy until new separator appears.
-	  if (c != ',' && c != ' ' && c != '\t' && c != '\r') {
-		if (c == '(') open_brace++;
-		if (c == ')') open_brace--;
-		temp.put(c);
-	  } else {
-		if (c != '\r' ) is.unget(); //remove cr if cr/lf
-		break;
-	  }
-	}
-	if (debug) std::cout << "after second while : " << temp.str() << std::endl;
-	if (flag_cplx && (open_brace > 0)) ielem--;
-	if (debug) std::cout << "ielem : " << ielem << std::endl;
-
-	//	  if ((ielem > 10) || (ielem < -10)) break;
-
-	temp.put(' '); //put a separator between values
-
-	// this is a security if the input is really badly formatted 
-	if (loop > 5 * NToTransfer) break;
-
-  } // for loop
-
-  // the way to output the content of "temp" :
-  if (debug) std::cout << "what is transmitted to processing : \"" << temp.str() <<"\"" << std::endl;
-  //	cout << "what remaind to be processed : " << is.str() << endl;
-
-  return temp;
-}
-//for FILES:
-std::stringstream accept_comma_and_complex_default_format_file(std::istream *is, BaseGDL* parIn, bool& endsWithCR) {
-  assert (parIn->Type() != GDL_STRING);
-
-  bool debug = false;
-  if (debug) std::cout << "the raw full input (2):" << is << std::endl;
-
-  // for Complex, counting cases is complex since (12) eq (12,12) eq 12 ... count 1
-  int flag_cplx = 0;
-  if ((parIn->Type() == GDL_COMPLEX) || (parIn->Type() == GDL_COMPLEXDBL)) flag_cplx = 1;
-  SizeT NToTransfer=parIn->N_Elements();
-  if (parIn->Type() == GDL_STRUCT) NToTransfer=parIn->ToTransfer();
-  std::stringstream temp;
-  char c;
-  int loop = 0;
-  int open_brace = 0;
-  //repeat as many elements necessary, but no more!
-  //for (SizeT ielem=0; ielem < (*par)->N_Elements(); ++ielem ) {
-  if (debug) std::cout << "nb elems : " << NToTransfer << std::endl;
-
-  for (int ielem = 0; ielem < NToTransfer; ++ielem) {
-
-	endsWithCR = false;
-	loop++;
-	while (is->get(c)) { //remove starting blanks, commas, tabs, newlines
-	  if (c == '(') open_brace++;
-	  if (c == ')') open_brace--;
-	  if (c != ',' && c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-		temp.put(c);
-		break;
-	  }
-	}
-	if (debug) std::cout << "after first while : " << temp.str() << std::endl;
-
-	while (is->get(c)) { //copy until new separator appears.
-	  if (c != ',' && c != ' ' && c != '\t' && c != '\n' && c != '\r') {
-		if (c == '(') open_brace++;
-		if (c == ')') open_brace--;
-		temp.put(c);
-	  } else {
-		endsWithCR = c == '\r';
-		if (!endsWithCR) is->unget(); //remove cr if cr/lf
-		break;
-	  }
-	}
-	if (debug) std::cout << "after second while : " << temp.str() << std::endl;
-	if (flag_cplx && (open_brace > 0)) ielem--;
-	if (debug) std::cout << "ielem : " << ielem << std::endl;
-
-	//	  if ((ielem > 10) || (ielem < -10)) break;
-
-	temp.put(' '); //put a separator between values
-
-	// this is a security if the input is really badly formatted 
-	if (loop > 5 * NToTransfer) break;
-
-  } // for loop
-
-  // the way to output the content of "temp" :
-  if (debug) std::cout << "what is transmitted to processing : \"" << temp.str() <<"\"" << std::endl;
-
-  return temp;
-}
 namespace lib {
   
   using namespace std;
@@ -206,225 +78,170 @@ namespace lib {
     read_is( &cin, e, 0);
   }
   
+  // The format of the FORMAT keyword, without "$": it is not used for input.
+  static RefFMTNode InputFormat(EnvT* e) {
+	DString format;
+	e->AssureScalarKW<DStringGDL>(0, format);
+	const auto dollar = format.find('$');
+	if (dollar != std::string::npos) format.erase(dollar, 1);
+	return GetFMTAST(format);
+  }
+
+  // The variable that gets the input. If it is undefined, it is a FLOAT.
+  static BaseGDL* InputVariable(EnvT* e, SizeT i) {
+	BaseGDL*& par = e->GetPar(i);
+	if (par == nullptr) {
+	  if (e->LocalPar(i))
+		throw GDLException(e->CallingNode(), "Internal error: Input: UNDEF is local.");
+	  par = new DFloatGDL(0.0);
+	  return par;
+	}
+	if (!e->GlobalPar(i))
+	  throw GDLException(e->CallingNode(),
+		"Expression must be named variable in this context: " + e->GetParString(i));
+
+	// a number is not a valid pointer or object
+	const DType type = par->Type();
+	if (type == GDL_PTR || type == GDL_OBJ)
+	  throw GDLException(e->CallingNode(),
+		par->TypeStr() + " expression not allowed in this context: " + e->GetParString(i));
+	if (type == GDL_STRUCT && static_cast<DStructGDL*>(par)->Desc()->ContainsPtrObject())
+	  throw GDLException(e->CallingNode(),
+		"Structure with pointers or objects not allowed in this context: " + e->GetParString(i));
+	return par;
+  }
+
 void read_is(istream* is, EnvT* e, int parOffset) {
 	// PROMPT keyword
 	BaseGDL* prompt = e->GetKW(4);
-	if (prompt != NULL && !prompt->Scalar())
+	if (prompt != nullptr && !prompt->Scalar())
 	  throw GDLException(e->CallingNode(),
 	  "PROMPT keyword expression must be a scalar in this context.");
 
-	bool discardRemainder = false;
-	bool endsWithCR = false; // a CR after a number is consumed, a following LF is not
+	// FORMAT keyword
+	if (e->GetKW(0) != nullptr) {
+	  FMTIn Formatter(InputFormat(e), is, e, parOffset, prompt);
+	  return;
+	}
+
+	// default-format input
+	bool noPrompt = true;
+	bool lineEnded = true;
+	MissingStringIsError(*is);
+
+	ostringstream oss;
+	auto showPrompt = [](const std::string& text) {
+	  actualPrompt = text;
+#if defined(HAVE_LIBREADLINE)
+	  cout << flush;
+#else
+	  cout << text << flush;
+#endif
+	};
+
+	const SizeT nParam = e->NParam();
+	for (SizeT i = parOffset; i < nParam; i++) {
+	  BaseGDL* par = e->GetPar(i);
+	  // without PROMPT, READ shows an expression as the prompt
+	  if (par != nullptr && !e->GlobalPar(i) && prompt == nullptr) {
+		if (is == &cin) {
+		  par->ToStream(oss);
+		  showPrompt(oss.str());
+		  noPrompt = false;
+		}
+		continue;
+	  }
+	  par = InputVariable(e, i);
+
+	  if (is == &cin && noPrompt) {
+		if (prompt != nullptr) {
+		  prompt->ToStream(oss);
+		  showPrompt(oss.str());
+		} else {
+		  showPrompt(": ");
+		}
+	  }
+
+#if defined(HAVE_LIBREADLINE)
+	  if (is == &cin && isatty(0)) {
+		string line;
+		string strTrimLine;
+
+		do {
+		  lineEdit = true;
+		  //report last math exceptions
+		  GDLCheckFPExceptionsAtLineLevel();
+		  // both functions allocate the line with malloc()
+		  const std::unique_ptr<char, decltype(&free)> cline(SysVar::Edit_Input() != 0 ?
+			readline(actualPrompt.c_str()) :
+			e->Interpreter()->NoReadline(actualPrompt.c_str()), &free);
+		  lineEdit = false;
+
+		  if (!cline) {
+			cout << '\n';
+			e->Throw("Error encountered reading from: Unit: 0, <stdin> (redirected).");
+		  }
+		  line = cline.get();
+
+		  strTrimLine = line;
+		  StrTrim(strTrimLine);
+		} while (strTrimLine.empty() && par->Type() != GDL_STRING);
+
+		istringstream iss(line + "\n");
+		par->FromStream(iss);
+
+		if (sigControlC) return;
+		continue;
+	  }
+#endif
+
+	  try {
+		par->FromStream(*is);
+	  } catch (const GDLConversionException&) { // the next READF starts on the next line
+		if (!InputRecordEnded(*is)) DiscardRecord(*is);
+		throw;
+	  }
+	  lineEnded = InputRecordEnded(*is);
+	}
+	// read until end of line
+	if (!lineEnded) DiscardRecord(*is);
+}
+
+  void reads(EnvT* e) {
+	const SizeT nParam = e->NParam();
+	if (nParam < 1) throw GDLException(e->CallingNode(), "READS: Incorrect number of arguments.");
+
+	BaseGDL* p = e->GetPar(0);
+	if (p == nullptr) throw GDLException(e->CallingNode(), "Parameter undefined: " + e->GetParString(0));
+
+	if (nParam == 1) return;
+
+	stringstream is;
+	{
+	  //not optimal if already string, but simplifies code
+	  const std::unique_ptr<DStringGDL> lines(static_cast<DStringGDL*> (p->Convert2(GDL_STRING, BaseGDL::COPY)));
+	  const SizeT nLines = lines->N_Elements();
+	  for (SizeT i = 0; i < nLines; i++) is << (*lines)[i] << '\n';
+	}
 
 	// FORMAT keyword
-	if (e->GetKW(0) != NULL) {
-	  DString fmtString;
-	  e->AssureScalarKW<DStringGDL>(0, fmtString);
-
-	  // removing "$" in input format : not used
-	  std::size_t found = fmtString.find("$");
-	  if (found != std::string::npos)
-		fmtString.erase(found, 1);
-
-	  RefFMTNode fmtAST = GetFMTAST(fmtString);
-
-	  FMTIn Formatter(fmtAST, is, e, parOffset, prompt);
-	} else // default-format input
-	{
-	  bool noPrompt = true;
-
-	  int nParam = e->NParam();
-	  if (nParam == parOffset) return;
-
-	  ostringstream oss;
-
-	  BaseGDL* parIn;
-	  for (SizeT i = parOffset; i < nParam; i++) {
-		BaseGDL** par = &e->GetPar(i);
-		if ((*par) != NULL) {
-		  if (e->GlobalPar(i)) { // defined global
-			parIn = *par;
-		  } else { // defined local
-			if (prompt != NULL) { // prompt keyword there -> error
-			  throw GDLException(e->CallingNode(),
-				"Expression must be named variable "
-				"in this context: " + e->GetParString(i));
-			} else { // prompt not there -> put out or ignore
-			  if (is == &cin) {
-				(*par)->ToStream(oss);
-				actualPrompt = oss.str();
-#if defined(HAVE_LIBREADLINE)
-			    cout << flush;
-#else
-				cout << oss.str() << flush;
-#endif
-				noPrompt = false;
-			  }
-			  continue;
-			}
-		  }
-		} else { // undefined
-		  if (e->LocalPar(i))
-			throw GDLException(e->CallingNode(),
-			"Internal error: Input: UNDEF is local.");
-
-		  (*par) = new DFloatGDL(0.0);
-		  parIn = *par;
-		}
-
-		if (is == &cin && noPrompt) {
-		  if (prompt != NULL) {
-			prompt->ToStream(oss);
-			actualPrompt = oss.str();
-#if defined(HAVE_LIBREADLINE)
-		    cout << flush;
-#else
-			cout << oss.str() << flush;
-#endif
-		  } else {
-			actualPrompt = ": ";
-#if defined(HAVE_LIBREADLINE)
-		    cout << flush;
-#else
-			cout << ": " << flush;
-#endif
-		  }
-		}
-		
-#if defined(HAVE_LIBREADLINE)
-	    if( is == &cin  && isatty(0))
-	      {
-			string line;
-			string strTrimLine;
-
-			int edit_input = SysVar::Edit_Input(); // && isatty(0);
-
-			do {
-			  char *cline;
-
-			  lineEdit = true;
-			  //report last math exceptions
-			  GDLCheckFPExceptionsAtLineLevel();
-			  if (edit_input != 0)
-				cline = readline(actualPrompt.c_str());
-			  else
-				cline = e->Interpreter()->NoReadline(actualPrompt.c_str());
-
-			  lineEdit = false;
-
-			  if (!cline) {
-				// 						if (isatty(0))
-				cout << '\n';
-				e->Throw("Error encountered reading from: Unit: 0, <stdin> (redirected).");
-			  } else
-				// make a string
-				line = cline;
-
-			  free(cline); // done here for compatibility with readline
-
-			  strTrimLine = line;
-			  StrTrim(strTrimLine);
-			} while (strTrimLine == "" && parIn->Type() != GDL_STRING);
-
-			stringstream iss(line + "\n");
-			if (parIn->Type() != GDL_STRING && parIn->Type() != GDL_STRUCT) { //special treatment for decoding commas
-			  std::stringstream temp=accept_comma_and_complex_default_format_string(iss,parIn);
-			  parIn->FromStream(temp);
-			} else { //so much simpler
-			  parIn->FromStream(iss);
-			}
-
-			if (sigControlC)
-			  return;
-		  } 
-		  else
-#endif
-		  {
-
-			if (parIn->Type() != GDL_STRING && parIn->Type() != GDL_STRUCT) { //special treatment for decoding commas
-			  std::stringstream temp=accept_comma_and_complex_default_format_file(is, parIn, endsWithCR);
-			  parIn->FromStream(temp);
-			  discardRemainder = true;
-			} else {
-			  parIn->FromStream(*is);
-			  discardRemainder = !InputRecordEnded(*is);
-			  endsWithCR = false;
-			}
-		  }
-		}
-	  }
-	  // read until end of line
-	  if (endsWithCR) {
-		SkipLF(*is);
-	  } else if (discardRemainder && !is->eof())
-	  {
-		DStringGDL gdlString("");
-		gdlString.FromStream(*is);
-	  }
+	if (e->GetKW(0) != nullptr) {
+	  FMTIn Formatter(InputFormat(e), &is, e, 1, nullptr);
+	  return;
 	}
 
-	void reads(EnvT * e) {
-	  SizeT nParam = e->NParam();
-	  if (nParam < 1) throw GDLException(e->CallingNode(), "READS: Incorrect number of arguments.");
-
-	  BaseGDL* p = e->GetPar(0);
-	  if (p == NULL) throw GDLException(e->CallingNode(), "Parameter undefined: " + e->GetParString(0));
-
-	  if (nParam == 1) return;
-
-	  //  Guard<DStringGDL> guard;
-	  stringstream is;
-	  bool hasFormat = (e->GetKW(0) != NULL);
-	  DStringGDL* iStr;
-
-	  //not optimal if already string, but simplifies code: iStr can be safely deleted.
-	  iStr = static_cast<DStringGDL*> (p->Convert2(GDL_STRING, BaseGDL::COPY));
-	  SizeT nStr = iStr->N_Elements();
-	  for (SizeT i = 0; i < nStr; i++) is << (*iStr)[ i] << '\n';
-	  delete iStr;
-
-	  // FORMAT keyword
-	  if (hasFormat) {
-		DString fmtString;
-		e->AssureScalarKW<DStringGDL>(0, fmtString);
-
-		// removing "$" in input format : not used
-		std::size_t found = fmtString.find("$");
-		if (found != std::string::npos)
-		  fmtString.erase(found, 1);
-
-		RefFMTNode fmtAST = GetFMTAST(fmtString);
-
-		FMTIn Formatter(fmtAST, &is, e, 1, NULL);
-	  } else { // default-format input
-		BaseGDL* parIn;
-		for (SizeT i = 1; i < nParam; i++) {
-		  BaseGDL** par = &e->GetPar(i);
-		  if ((*par) != NULL) {
-			if (e->GlobalPar(i)) { // defined global
-			  parIn = *par;
-			} else { // defined local
-			  throw GDLException(e->CallingNode(),
-				"Expression must be named variable "
-				"in this context: " + e->GetParString(i));
-			}
-		  } else { // undefined
-			if (e->LocalPar(i))
-			  throw GDLException(e->CallingNode(),
-			  "Internal error: Input: UNDEF is local.");
-
-			(*par) = new DFloatGDL(0.0);
-			parIn = *par;
-		  }
-
-		  if (parIn->Type() != GDL_STRING && parIn->Type() != GDL_STRUCT) { //special treatment for decoding commas
-			std::stringstream temp=accept_comma_and_complex_default_format_string(is,parIn);
-			parIn->FromStream(temp);
-		  } else { //so much simpler
-			parIn->FromStream(is);
-		  }
-		}
+	// default-format input
+	MissingStringIsError(is);
+	for (SizeT i = 1; i < nParam; i++) {
+	  BaseGDL* par = InputVariable(e, i);
+	  try {
+		par->FromStream(is);
+	  } catch (const GDLConversionException&) {
+		throw;
+	  } catch (const GDLIOException&) {
+		throw GDLIOException("End of input data encountered: " + e->GetParString(0));
 	  }
 	}
+  }
 
-  } // namespace
+} // namespace

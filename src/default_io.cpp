@@ -36,47 +36,23 @@
 
 using namespace std;
 
-#define GET_NEXT_CHAR     c = is.get(); \
-    if ((is.rdstate() & ifstream::failbit) != 0) {\
-      if ((is.rdstate() & ifstream::eofbit) != 0)  throw GDLIOException("End of file encountered. " +  StreamInfo(&is));\
-      if ((is.rdstate() & ifstream::badbit) != 0)  throw GDLIOException("Error reading stream. " +     StreamInfo(&is));\
-      is.clear();\
-      return;\
-    }
-
-#define GET_NEXT_CHAR_RETURN_BUF_AT_LF_OR_EOF     c = is.get(); \
-    if ((is.rdstate() & ifstream::failbit) != 0) {\
-      if ((is.rdstate() & ifstream::badbit) != 0)  throw GDLIOException("Error reading stream. " +     StreamInfo(&is));\
-      is.clear();\
-      is.iword(recordEnded) = 1;\
-      return buf;\
-    }
-
-void SkipWS( istream& is) {
-  if (is.eof())
-    throw GDLIOException("End of file encountered. " +  StreamInfo(&is));
-  char c;
-  do {
-    GET_NEXT_CHAR
-  } while (c == ' ' || c == '\t' || c == '\n' || c == '\r'); //special check if line is terminated with <CR><LF>:
-#ifndef _WIN32
-  if (c == '\r') {
-    int c = is.peek();
-    if (c != EOF) {
-      char next = is.get();
-      if (next != '\n') is.unget(); //CRLF case: gobble the \cr of crlf if not WIN32 
-    }
-  }
-#endif
-  is.unget();
-}
-
 // The last field of a structure can consume its line ending. Keep that
 // information on the input stream so READF never has to rewind a socket.
 static const int recordEnded = ios_base::xalloc();
 
 bool InputRecordEnded(istream& is) {
   return is.iword(recordEnded) != 0;
+}
+
+static const int missingStringIsError = ios_base::xalloc();
+
+void MissingStringIsError(istream& is) {
+  is.iword(missingStringIsError) = 1;
+}
+
+// Between two numbers. A line end separates them too.
+static bool IsSeparator(char c) {
+  return c == ' ' || c == '\t' || c == ',';
 }
 
 static bool EndOfRecord(istream& is, char c) {
@@ -86,74 +62,80 @@ static bool EndOfRecord(istream& is, char c) {
   return true;
 }
 
-const string ReadStringElement(istream& is) {
-//  SkipWS(is); //blanks are part of strings, and returned string can be ""
-
-  string buf;
-  char c;
-  for (;;) {
-    GET_NEXT_CHAR_RETURN_BUF_AT_LF_OR_EOF
-
-    if (EndOfRecord(is, c)) return buf;
-    buf.push_back(c); //grows buf with not line-ending chars
-  }
-
-  if (!is.good()) throw GDLIOException("Error reading stream. " + StreamInfo(&is));
-
-  return buf;
-
+// Returns false at the end of the input.
+static bool NextChar(istream& is, char& c) {
+  if (is.get(c)) return true;
+  if (is.bad()) throw GDLIOException("Error reading stream. " + StreamInfo(&is));
+  return false;
 }
-const string ReadElement(istream& is) {
-  SkipWS(is); //not string: skip until a non-blank, non \lf char appears. 
 
-  string buf;
-  char c;
-  for (;;) {
-    GET_NEXT_CHAR_RETURN_BUF_AT_LF_OR_EOF
-
-    if (EndOfRecord(is, c)) return buf;
-    if( c == ' ' || c == '\t') { //Element is cut at whitespace
-      is.iword(recordEnded) = 0;
-      is.unget(); //whitespace pertains to the next section of is (can be a string).
-      return buf;
-    } 
-    buf.push_back(c); //grows buf with not line-ending chars
-  }
-
-  if (!is.good()) throw GDLIOException("Error reading stream. " + StreamInfo(&is));
-
-  return buf;
-
+[[noreturn]] static void ThrowEndOfFile(istream& is) {
+  throw GDLIOException("End of file encountered. " + StreamInfo(&is));
 }
-// no skip of WS
-const string ReadComplexElement(istream& is) {
 
-  SkipWS(is);
-
-  string buf;
+// Reads up to the end of the line, or up to a character for which ISEND is true.
+// The line end is read too, the other character stays in the stream.
+template<typename Predicate>
+static string ReadText(istream& is, Predicate isEnd) {
+  string text;
   char c;
-  GET_NEXT_CHAR_RETURN_BUF_AT_LF_OR_EOF
-
-  bool brace = (c == '(');
-
-  if (!brace) {
-    is.unget();
-    return ReadElement(is);
-  }
-
-  buf.push_back(c);
-  for (;;) {
-    GET_NEXT_CHAR_RETURN_BUF_AT_LF_OR_EOF
-
-    if (EndOfRecord(is, c)) return buf;
-
-    buf.push_back(c);
-
-    if (c == ')') {
+  while (NextChar(is, c)) {
+    if (EndOfRecord(is, c)) return text;
+    if (isEnd(c)) {
+      is.unget();
       is.iword(recordEnded) = 0;
-      return buf;
+      return text;
     }
+    text.push_back(c);
   }
+  // the last line can end without LF
+  is.clear();
+  is.iword(recordEnded) = 1;
+  return text;
+}
+
+static string ReadLine(istream& is) {
+  return ReadText(is, [](char) { return false; });
+}
+
+void DiscardRecord(istream& is) {
+  ReadLine(is);
+}
+
+// Blanks are part of a string, and it can be empty.
+static string ReadStringElement(istream& is) {
+  if (is.iword(missingStringIsError) && is.peek() == EOF && !is.bad()) {
+    is.clear();
+    ThrowEndOfFile(is);
+  }
+  return ReadLine(is);
+}
+
+// Goes to the first character of the next number, which can be on another line.
+static void SkipToNumber(istream& is) {
+  if (is.eof()) ThrowEndOfFile(is);
+  char c;
+  do {
+    if (!NextChar(is, c)) ThrowEndOfFile(is);
+  } while (IsSeparator(c) || c == '\n' || c == '\r');
+  is.unget();
+}
+
+static string ReadElement(istream& is) {
+  SkipToNumber(is);
+  return ReadText(is, IsSeparator);
+}
+
+// A complex number: one number, or one or two numbers in parentheses.
+static string ReadComplexElement(istream& is) {
+  SkipToNumber(is);
+  if (is.peek() != '(') return ReadText(is, IsSeparator);
+  bool closed = false;
+  return ReadText(is, [&closed](char c) {
+    if (closed) return true;
+    closed = c == ')';
+    return false;
+  });
 }
 
 inline void InsNL(ostream& o, SizeT* actPosPtr)
@@ -184,194 +166,101 @@ ostream& operator<<(ostream& os, const CheckNL& c)
 } 
 
 // *** the default input functions
-template< class Sp>
-istream& Data_<Sp>::FromStream( istream& i) 
-{ i >> *this; return i;}
 
-// integer types
-template<class Sp> 
-istream& operator>>(istream& i, Data_<Sp>& data_) 
-{
-  long int nTrans =  data_.dd.size();
-  SizeT assignIx = 0;
+// As in C, text after a number is ignored: "1x" is 1.
+static long ReadInteger(istream& is) {
+  const string text = ReadElement(is);
+  char* end;
+  const long value = strtol(text.c_str(), &end, 10);
+  if (end == text.c_str()) throw GDLConversionException();
+  return value;
+}
 
-  while( nTrans > 0)
-    {
-      const string segment = ReadElement( i);
+// uses StrToD (character D in string)
+static double ReadDouble(istream& is) {
+  const string text = ReadElement(is);
+  char* end;
+  const double value = StrToD(text.c_str(), &end);
+  if (end == text.c_str()) throw GDLConversionException();
+  return value;
+}
 
-      const char* cStart=segment.c_str();
-      char* cEnd;
-      data_[ assignIx] = strtol( cStart, &cEnd, 10);
-      if( cEnd == cStart)
-	{
-	  data_[ assignIx]= -1;
-	  ThrowGDLException("Input conversion error.");
-	}
-	  
-      assignIx++;
-      nTrans--;
-    }
+// "1", "(1)", "(1,)", "(1,2)", "(1 2)" or "(1-2)". The second number can only be
+// missing before ')', the first one never.
+static DComplexDbl ReadComplex(istream& is) {
+  const string text = ReadComplexElement(is);
+  const char* pos = text.c_str();
+  const bool brace = *pos == '(';
+  if (brace) ++pos;
+  char* end;
+  const double re = StrToD(pos, &end);
+  if (end == pos) throw GDLConversionException();
+  if (!brace) return DComplexDbl(re, 0.0);
 
-  return i;
+  pos = end;
+  double im = StrToD(pos, &end);
+  if (end == pos) { // no number yet: skip the rest of the first one and a comma
+    while (*pos != '\0' && *pos != ')' && !IsSeparator(*pos)) ++pos;
+    while (*pos == ' ' || *pos == '\t') ++pos;
+    if (*pos == ',') ++pos;
+    while (*pos == ' ' || *pos == '\t') ++pos;
+    if (*pos == ')') return DComplexDbl(re, 0.0);
+    im = StrToD(pos, &end);
+    if (end == pos) throw GDLConversionException();
+  }
+  return DComplexDbl(re, im);
+}
+
+// Numbers that cannot be read are 0.
+template<class Sp, typename Read>
+static istream& ReadNumbers(istream& is, Data_<Sp>& data, Read readNumber) {
+  static_assert(Sp::IS_NUMERIC, "Clear() would lose the references of pointers and objects");
+  data.Clear();
+  const SizeT nEl = data.N_Elements();
+  for (SizeT i = 0; i < nEl; ++i) data[i] = readNumber(is);
+  return is;
 }
 
 // integer types
-template<> 
-istream& operator>>(istream& i, Data_<SpDString>& data_) 
-{
-  long int nTrans =  data_.dd.size();
-  SizeT assignIx = 0;
+template<class Sp>
+istream& Data_<Sp>::FromStream(istream& is) { return ReadNumbers(is, *this, ReadInteger); }
 
-  while( nTrans > 0)
-    {
-      const string segment = ReadStringElement( i);
+template<>
+istream& Data_<SpDFloat>::FromStream(istream& is) { return ReadNumbers(is, *this, ReadDouble); }
 
-      data_[ assignIx] = segment;
-	  
-      assignIx++;
-      nTrans--;
-    }
+template<>
+istream& Data_<SpDDouble>::FromStream(istream& is) { return ReadNumbers(is, *this, ReadDouble); }
 
-  return i;
-}
-// float : uses StrToD (character D in string)
-template<> 
-istream& operator>>(istream& i, Data_<SpDFloat>& data_) 
-{
-  long int nTrans =  data_.dd.size();
-  SizeT assignIx = 0;
+template<>
+istream& Data_<SpDComplex>::FromStream(istream& is) { return ReadNumbers(is, *this, ReadComplex); }
 
-  while( nTrans > 0)
-    {
-      const string segment = ReadElement( i);
-      const char* cStart=segment.c_str();
-      char* cEnd;
-      data_[ assignIx] = StrToD( cStart, &cEnd);
-      if( cEnd == cStart)
-	{
-	  data_[ assignIx]= -1;
-	  ThrowGDLException("Input conversion error.");
-	}
-	  
-      assignIx++;
-      nTrans--;
-    }
+template<>
+istream& Data_<SpDComplexDbl>::FromStream(istream& is) { return ReadNumbers(is, *this, ReadComplex); }
 
-  return i;
-}
-// double : uses StrToD (character D in string)
-template<> 
-istream& operator>>(istream& i, Data_<SpDDouble>& data_) 
-{
-  long int nTrans =  data_.dd.size();
-  SizeT assignIx = 0;
-
-  while( nTrans > 0)
-    {
-      const string segment = ReadElement( i);
-      const char* cStart=segment.c_str();
-      char* cEnd;
-      data_[ assignIx] = StrToD( cStart, &cEnd);
-      if( cEnd == cStart)
-	{
-	  data_[ assignIx]= -1;
-	  ThrowGDLException("Input conversion error.");
-	}
-      
-      assignIx++;
-      nTrans--;
-    }
-
-  return i;
+template<>
+istream& Data_<SpDString>::FromStream(istream& is) {
+  const SizeT nEl = N_Elements();
+  for (SizeT i = 0; i < nEl; ++i) (*this)[i] = ReadStringElement(is);
+  return is;
 }
 
-// complex
-template<> 
-istream& operator>>(istream& i, Data_<SpDComplex>& data_) 
-{
-  long int nTrans =  data_.dd.size();
-  SizeT assignIx = 0;
-
-  while( nTrans > 0)
-    {
-      const string& actLine = ReadComplexElement( i);
-      SizeT strLen = actLine.length();
-      SizeT skip=0;
-      if( actLine[ 0] == '(') skip=1;
-		const char* cstring=actLine.c_str(); //actline is 1 or 2 numeric values, but the eventual comma ',' has disappeared.
-		char* pos=(char*)cstring;
-		pos+=skip; //skip eventual "("
-		char* oldpos=pos;
-		double re=StrToD( pos, &pos);
-		if (pos==oldpos) {
-		  data_[ assignIx]= DComplex(0.0,0.0);
-		  ThrowGDLException("Input conversion error.");
-		} 
-		oldpos=pos;
-		double im=StrToD( pos, &pos);
-		if (pos==oldpos) {
-		  data_[ assignIx]= DComplex(re,0.0); //no exception in this case see IDL: a=complex(20,10) & s="(12,)"& reads,s,a
-		}
-		data_[ assignIx] = DComplex( re, im);
-	  
-      assignIx++;
-      nTrans--;
-    }
-
-  return i;
-}
-// double complex
-template<> 
-istream& operator>>(istream& i, Data_<SpDComplexDbl>& data_) 
-{
-  long int nTrans =  data_.dd.size();
-  SizeT assignIx = 0;
-
-  while( nTrans > 0)
-    {
-      const string& actLine = ReadComplexElement( i);
-      SizeT strLen = actLine.length();
-	SizeT skip = 0;
-	if (actLine[ 0] == '(') skip = 1;
-	const char* cstring = actLine.c_str(); //actline is 1 or 2 numeric values, but the eventual comma ',' has disappeared.
-	char* pos = (char*) cstring;
-	pos += skip; //skip eventual "("
-	char* oldpos = pos;
-	double re = StrToD(pos, &pos);
-	if (pos == oldpos) {
-	  data_[ assignIx] = DComplexDbl(0.0, 0.0);
-	  ThrowGDLException("Input conversion error.");
-	}
-	oldpos = pos;
-	double im = StrToD(pos, &pos);
-	if (pos == oldpos) {
-	  data_[ assignIx] = DComplexDbl(re, 0.0); //no exception in this case see IDL: a=complex(20,10) & s="(12,)"& reads,s,a
-	}
-	data_[ assignIx] = DComplexDbl(re, im);
-      assignIx++;
-      nTrans--;
-    }
-
-  return i;
+// A number is not a valid pointer or object.
+template<>
+istream& Data_<SpDPtr>::FromStream(istream&) {
+  throw GDLException("Pointer expression not allowed in this context.");
 }
 
-istream& operator>>(istream& i, DStructGDL& data_)
-{
-  SizeT nTags = data_.NTags();
-  SizeT nEl   = data_.N_Elements();
+template<>
+istream& Data_<SpDObj>::FromStream(istream&) {
+  throw GDLException("Object expression not allowed in this context.");
+}
 
-  for( SizeT e=0; e<nEl; ++e)
-    {
-      for( SizeT tIx=0; tIx<nTags; ++tIx)
-	{
-	  BaseGDL* actEl = data_.GetTag( tIx, e);
-	  if( actEl == NULL)
-	    throw 
-	      GDLException("Internal error: Input of UNDEF struct element.");
-	  actEl->FromStream( i);
-	}
-    }
-  return i;
+istream& DStructGDL::FromStream(istream& is) {
+  const SizeT nEl = N_Elements();
+  const SizeT nTags = NTags();
+  for (SizeT i = 0; i < nEl; ++i)
+    for (SizeT t = 0; t < nTags; ++t) GetTag(t, i)->FromStream(is);
+  return is;
 }
 
 // end input *********************************************************

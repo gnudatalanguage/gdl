@@ -417,15 +417,13 @@ public:
 
   //***
 //   friend std::ostream& operator<<(std::ostream& o, DStructGDL& data_);
-  friend std::istream& operator>>(std::istream& i, DStructGDL& data_);
   
   std::ostream& ToStream(std::ostream& o, SizeT width = 0, SizeT* actPosPtr = NULL);
   //  std::ostream& ToStream(std::ostream& o)
   //  { o << *this; return o;}
   std::ostream& ToStreamRaw(std::ostream& o);
 
-  std::istream& FromStream(std::istream& i)
-  { i >> *this; return i;}
+  std::istream& FromStream(std::istream& i);
   
 
   void AddParent( DStructDesc* p);
