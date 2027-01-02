@@ -141,6 +141,41 @@ end
 ;
 ; -----------------------------------
 ;
+; correlation matrix of more than two variables :
+; each element must be the correlation of one pair of variables
+;
+pro TEST_CORRELATE_MATRIX, cumul_errors, verbose=verbose, test=test
+;
+errors=0
+;
+data = [[65,63,67,64], [3,5,2,8], [1,9,4,4], [7,1,0,5], [2,2,6,1]]
+nx = 4
+;
+expected = DBLARR(nx, nx)
+for i=0, nx-1 do for j=0, nx-1 do $
+   expected[i,j] = CORRELATE(data[i,*], data[j,*], /double)
+;
+res = CORRELATE(data)
+if MAX(ABS(res-expected)) gt 1e-5 then ERRORS_ADD, errors, 'Matrix, integer'
+;
+res = CORRELATE(DOUBLE(data))
+if MAX(ABS(res-expected)) gt 1e-5 then ERRORS_ADD, errors, 'Matrix, double'
+;
+if KEYWORD_SET(verbose) then begin
+   print, 'expected :', expected
+   print, 'computed :', res
+endif
+;
+; ----- final ----
+;
+BANNER_FOR_TESTSUITE, 'TEST_CORRELATE_MATRIX', errors, /short
+ERRORS_CUMUL, cumul_errors, errors
+if KEYWORD_set(test) then STOP
+;
+end
+;
+; -----------------------------------
+;
 pro TEST_CORRELATE, no_exit=no_exit, help=help, verbose=verbose, test=test
 ;
 if KEYWORD_SET(help) then begin
@@ -155,6 +190,8 @@ TEST_CORRELATE_BASIC, cumul_errors, verbose=verbose, test=test
 TEST_CORRELATE_COYOTE, cumul_errors, verbose=verbose, test=test
 TEST_CORRELATE_COYOTE, cumul_errors, translate=1, verbose=verbose, test=test
 TEST_CORRELATE_COYOTE, cumul_errors, translate=2, verbose=verbose, test=test
+;
+TEST_CORRELATE_MATRIX, cumul_errors, verbose=verbose, test=test
 ;
 ; ----------------- final message ----------
 ;
