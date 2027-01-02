@@ -65,7 +65,8 @@ endif else if N_PARAMS() eq 1 then begin
     ;;
     if KEYWORD_SET(covariance) then return, cov / (dims[1]-1)
     ;;
-    for i = 0, nx - 1 do tmp[i, *] = SQRT(TOTAL((x[i, *] - tmp[i])^2, double=double) / (nx - 1.))
+    ;; the diagonal holds the sum of squares of each variable
+    tmp = SQRT(cov[LINDGEN(nx)*(nx + 1)])
     for i = 0, nx - 1 do begin
         cov[i, *] /= tmp[i]
         cov[*, i] /= tmp[i]
